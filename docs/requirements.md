@@ -24,7 +24,10 @@ resources, has no island bonuses, and targets 12 points. Foggy World and
 Mystery World hide the entire map under fixed per-cell discoveries and target
 12 points; Mystery World rolls its terrain mix per map. Custom World lets the
 players configure every terrain count (42 tiles, at least 8 land) with an
-optional whole-map fog mode and targets 12 points. All use randomized
+optional whole-map fog mode, optional Sabotage and Tornado rules, and targets
+12 points. The tornado starts on a random resource or gold hex and moves to one
+random adjacent hex on every 7, downgrading cities and destroying settlements
+and routes where it lands while blocking that hex's production. All use randomized
 42-hex scenario layouts shared by three- and four-player tables; Fog Islands
 starts on 19 revealed land hexes across one to four varied islands, with every
 other tile concealed by fog. Human and computer players use the same

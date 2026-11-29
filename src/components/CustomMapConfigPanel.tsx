@@ -7,6 +7,7 @@ import {
   customMapConfigLandCount,
   isCustomMapConfig,
   isCustomSabotageEnabled,
+  isCustomTornadoEnabled,
   type CustomMapConfig,
   type CustomMapCountField,
 } from "../game/types";
@@ -16,7 +17,7 @@ import { useBoardTheme, type BoardTheme } from "../themes";
 import { boardTranslations } from "../translations/board";
 import { customMapTranslations } from "../translations/customMap";
 import { Dialog, PieceIcon, ResourceIcon } from "./GameUi";
-import { DesertIcon, FogIcon, GoldIcon, MinusIcon, PlusIcon, SeaIcon } from "./Icons";
+import { DesertIcon, FogIcon, GoldIcon, MinusIcon, PlusIcon, SeaIcon, TornadoIcon } from "./Icons";
 
 const TERRAIN_LABELS: Record<CustomMapCountField, "wood" | "brick" | "wool" | "grain" | "ore" | "Gold" | "Volcano" | "Desert" | "Sea"> = {
   wood: "wood", brick: "brick", wool: "wool", grain: "grain", ore: "ore",
@@ -136,6 +137,7 @@ export function CustomMapConfigDialog({ value, onChange, onClose, disabled = fal
   const land = customMapConfigLandCount(value);
   const valid = isCustomMapConfig(value);
   const sabotageEnabled = isCustomSabotageEnabled(value);
+  const tornadoEnabled = isCustomTornadoEnabled(value);
   const statusText = remaining > 0
     ? translateText(remaining === 1 ? "{count} tile left to assign." : "{count} tiles left to assign.", { count: remaining })
     : land < CUSTOM_LAND_MINIMUM
@@ -231,8 +233,8 @@ export function CustomMapConfigDialog({ value, onChange, onClose, disabled = fal
         ))}
       </div>
 
-      <h3 className="eyebrow mb-1.5 mt-3">{translateText("Options")}</h3>
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+      <h3 className="eyebrow mb-1.5 mt-2">{translateText("Options")}</h3>
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
         <CustomMapOptionCard
           icon={<FogIcon className="h-4 w-4 text-[#477c91]" />}
           label={translateBoardText("Fog")}
@@ -245,15 +247,24 @@ export function CustomMapConfigDialog({ value, onChange, onClose, disabled = fal
         <CustomMapOptionCard
           icon={<span className="inline-flex h-4 w-4 items-center justify-center text-[#8a2f22] [&>svg]:h-4 [&>svg]:w-4"><PieceIcon piece="sabotage" /></span>}
           label={translateText("Sabotage")}
-          description={translateText("Sabotage spends 1 of each resource to destroy 1 opponent road or ship, destroy a settlement, or reduce a city.")}
+          description={translateText("Spends 1 of each resource to destroy an opponent's piece or reduce a city.")}
           checked={sabotageEnabled}
           disabled={disabled}
           onChange={sabotage => onChange({ ...value, sabotage })}
           accentClassName="peer-checked:bg-[#8a2f22]"
         />
+        <CustomMapOptionCard
+          icon={<TornadoIcon className="h-4 w-4 text-[#477c91]" />}
+          label={translateText("Tornado")}
+          description={translateText("Moves to a random adjacent hex on every 7 and wrecks the hex it lands on.")}
+          checked={tornadoEnabled}
+          disabled={disabled}
+          onChange={tornado => onChange({ ...value, tornado })}
+          accentClassName="peer-checked:bg-[#477c91]"
+        />
       </div>
 
-      <div className="mt-3 flex justify-end border-t border-line pt-3">
+      <div className="mt-2 flex justify-end border-t border-line pt-2">
         <button type="button" className="button-primary" onClick={onClose}>
           {translateText("Done")}
         </button>

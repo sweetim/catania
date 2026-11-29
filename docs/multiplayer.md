@@ -40,7 +40,8 @@ The shared screen hosts the game without occupying a player seat.
    **Custom World** under **Game version**; Original is the default.
    Changing the version regenerates the preview and synchronizes the choice to all
    phones without changing the roster. With **Custom World** selected, the
-   **Customize the map** dialog opens to edit terrain counts, fog, and sabotage
+    **Customize the map** dialog opens to edit terrain counts, fog, sabotage, and
+    the tornado
    without taking space from the island preview (reopen it anytime via the
    **Customize** button in the map's bottom toolbar or by choosing **Custom
    World** again); phones receive the configuration with the snapshot but cannot
@@ -142,6 +143,10 @@ bank-shortage production filtering is applied. The shared screen has no regular
 build controls, private hands, or view tabs.
 In Seafarers, the map footer includes the free road/ship choice when needed and
 the pirate's off-board move during robber/pirate movement.
+With the Custom World tornado enabled, a seven makes the shared board show the
+tornado sliding to its neighbouring hex and the destruction where it lands. A
+tornado under fog is neither drawn on the shared board nor published in phone
+snapshots until its cell is revealed.
 Build selection, turn guidance, rolls, and private actions remain on players' phones.
 
 ## Private Player Screen
@@ -247,7 +252,8 @@ five seconds on-screen or on manual dismissal. Off-screen notices wait until
 scrolled into view.
 Robbery and Monopoly show the resource and signed count beneath their titles.
 The **Sabotage** notice names the attacker and explains what happened in one
-sentence beside the affected piece.
+sentence beside the affected piece. Tornado damage never raises a Sabotage
+notice.
 The trade receipt shows **You gave** and **You received** side by side.
 Public log entries remain generic and the shared
 board receives no private theft details. Theft events and notice dismissals survive

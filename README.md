@@ -31,8 +31,8 @@ assets are local.
   Volcano Islands adds erupting volcanoes (off-limits to the robber) that strike 1 to 3
   random corners—damaging buildings and destroying connected roads—while granting gold
   to surviving neighbors; and Custom World lets you
-  set every terrain count yourself (including volcanoes), with optional whole-map fog
-  and Sabotage. Victory targets are 13 for New Shores and 12 for the other scenarios.
+  set every terrain count yourself (including volcanoes), with optional whole-map fog,
+  Sabotage, and a tornado that walks one hex on every 7. Victory targets are 13 for New Shores and 12 for the other scenarios.
   When a fog game is won, the whole map is revealed so everyone can view the full island.
 - Six board themes, responsive layouts, and keyboard-accessible placement controls.
 - Installable as a progressive web app: add Catania to a home screen and launch it

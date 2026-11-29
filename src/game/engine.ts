@@ -1,6 +1,6 @@
 import { match } from "ts-pattern";
-import { createBoard, edgeTiles, isLand, isPortRevealed, isResource, pirateStartTileId, randomInteger, relocateFoggyWorldPorts, secureRandom, shuffle } from "./board";
-import { isCustomMapConfig, isCustomSabotageEnabled, isFogBoard, isGameVariant, isSeafarers, isVictoryPointsToWin } from "./types";
+import { adjacentTiles, createBoard, edgeTiles, isLand, isPortRevealed, isResource, pirateStartTileId, randomInteger, relocateFoggyWorldPorts, secureRandom, shuffle, tornadoStartTileId, underlyingTerrain } from "./board";
+import { isCustomMapConfig, isCustomSabotageEnabled, isCustomTornadoEnabled, isFogBoard, isGameVariant, isSeafarers, isVictoryPointsToWin } from "./types";
 import { GameError } from "./messages";
 import type { GameMessage } from "./messages";
 import type { Board, CustomMapConfig, DevelopmentKind, FogDiscovery, GameAction, GameState, GameVariant, Player, Resource, Resources, Tile, Vertex } from "./types";
@@ -78,6 +78,7 @@ export function createGame(profiles: Pick<Player, "name" | "color" | "control">[
   })), random);
   const board = selectedBoard ? structuredClone(selectedBoard) : createBoard(random, variant, customMapConfig);
   const sabotageEnabled = variant === "custom-world" && isCustomSabotageEnabled(customMapConfig);
+  const tornadoEnabled = variant === "custom-world" && isCustomTornadoEnabled(customMapConfig);
   const developmentDeck = shuffle<DevelopmentKind>([
     ...Array<DevelopmentKind>(14).fill("knight"), ...Array<DevelopmentKind>(5).fill("victory-point"),
     "road-building", "road-building", "year-of-plenty", "year-of-plenty", "monopoly", "monopoly",
@@ -92,6 +93,7 @@ export function createGame(profiles: Pick<Player, "name" | "color" | "control">[
     ...(variant === "four-islands" ? { startingIslandIds: Object.fromEntries(players.map(player => [player.id, []])) } : {}),
     turnNumber: 0, dice: null, diceRollTotals: Array.from({ length: 11 }, () => 0), robberTileId: board.tiles.find(tile => tile.terrain === "desert")?.id ?? "",
     pirateTileId: pirateStartTileId(board, random),
+    ...(tornadoEnabled ? { tornadoEnabled: true, tornadoTileId: tornadoStartTileId(board, random) } : {}),
     shipMoved: false, shipsBuiltThisTurn: [],
     awards: { longestRoad: null, largestArmy: null, ...(sabotageEnabled ? { masterSaboteur: null } : {}) }, winnerId: null,
     log: [{ key: "{player} begins the first settlement placement.", parameters: { player: players[0]!.name } }], thefts: [], monopolies: [],
@@ -242,9 +244,9 @@ export function legalSabotageVertices(state: PlacementState & Pick<GameState, "s
   return sabotageableVertices(state.board, playerId);
 }
 
-export function legalRobberOrPirateTiles(state: Pick<GameState, "board" | "variant" | "robberTileId" | "pirateTileId">): string[] {
+export function legalRobberOrPirateTiles(state: Pick<GameState, "board" | "variant" | "robberTileId" | "pirateTileId" | "tornadoTileId">): string[] {
   return state.board.tiles
-    .filter(tile => tile.terrain !== "fog" && (tile.terrain === "sea"
+    .filter(tile => tile.id !== state.tornadoTileId && tile.terrain !== "fog" && (tile.terrain === "sea"
       ? isSeafarers(state.variant) && tile.id !== state.pirateTileId
       : tile.terrain !== "volcano" && tile.id !== state.robberTileId))
     .map(tile => tile.id);
@@ -388,7 +390,7 @@ function produce(state: GameState, number: number, random: () => number): Record
   const claims = Object.fromEntries(state.players.map(player => [player.id, emptyResources()]));
   const gold: Record<string, number> = {};
   for (const tile of state.board.tiles) {
-    if (tile.id === state.robberTileId || tile.number !== number) continue;
+    if (tile.id === state.robberTileId || tile.id === state.tornadoTileId || tile.number !== number) continue;
     if (tile.terrain === "volcano") {
       const maximumStrikes = Math.max(1, Math.floor(tile.vertexIds.length / 2));
       const strikeCount = 1 + randomInteger(maximumStrikes, random);
@@ -530,6 +532,50 @@ function exploreFog(state: GameState, playerId: string, edgeId: string): void {
   resolveExplorationGold(state, playerId, discoverFogTiles(state, playerFor(state, playerId), tiles));
 }
 
+function moveTornado(state: GameState, random: () => number): void {
+  const current = state.board.tiles.find(tile => tile.id === state.tornadoTileId);
+  if (!current) return;
+  const candidates = adjacentTiles(state.board, current).filter(tile => {
+    const terrain = underlyingTerrain(state.board, tile);
+    return terrain !== undefined && terrain !== "volcano" && tile.id !== state.robberTileId && tile.id !== state.pirateTileId;
+  });
+  if (candidates.length === 0) return;
+  const destination = candidates[randomInteger(candidates.length, random)]!;
+  state.tornadoTileId = destination.id;
+  if (destination.terrain === "fog") return;
+  let affected = false;
+  for (const vertexId of destination.vertexIds) {
+    const vertex = state.board.vertices.find(vertex => vertex.id === vertexId)!;
+    const building = vertex.building;
+    if (!building) continue;
+    affected = true;
+    const victim = playerFor(state, building.playerId);
+    if (building.kind === "city") {
+      vertex.building = { playerId: victim.id, kind: "settlement" };
+      state.log.push({ key: "The tornado reduces {victim}'s city to a settlement.", parameters: { victim: victim.name } });
+    } else if (pieceCount(state, victim.id, "settlement") + pieceCount(state, victim.id, "city") >= 2) {
+      vertex.building = null;
+      state.log.push({ key: "The tornado destroys {victim}'s settlement.", parameters: { victim: victim.name } });
+    } else {
+      state.log.push({ key: "The tornado spares {victim}'s last settlement.", parameters: { victim: victim.name } });
+    }
+  }
+  const destroyedEdgeIds: string[] = [];
+  for (const edge of state.board.edges) {
+    if (edge.playerId === null || !edge.vertexIds.every(id => destination.vertexIds.includes(id))) continue;
+    const ship = edge.kind === "ship";
+    state.log.push({
+      key: ship ? "The tornado destroys {victim}'s ship." : "The tornado destroys {victim}'s road.",
+      parameters: { victim: playerFor(state, edge.playerId).name },
+    });
+    destroyedEdgeIds.push(edge.id);
+    edge.playerId = null;
+    delete edge.kind;
+  }
+  if (destroyedEdgeIds.length > 0) state.shipsBuiltThisTurn = state.shipsBuiltThisTurn.filter(id => !destroyedEdgeIds.includes(id));
+  if (!affected && destroyedEdgeIds.length === 0) state.log.push({ key: "A tornado touches down harmlessly." });
+}
+
 function placeSettlement(state: GameState, player: Player, vertex: Vertex, setup: boolean): void {
   vertex.building = { playerId: player.id, kind: "settlement" };
   if (setup) {
@@ -649,6 +695,7 @@ export function applyAction(
       state.diceRollTotals[total - 2]!++;
       state.log.push({ key: "{player} rolls {first} + {second} = {total}.", parameters: { player: player.name, first: state.dice[0], second: state.dice[1], total } });
       if (total === 7) {
+        if (state.tornadoEnabled) moveTornado(state, random);
         const required = Object.fromEntries(state.players.filter(player => resourceTotal(player.resources) > 7)
           .map(player => [player.id, Math.floor(resourceTotal(player.resources) / 2)]));
         const canMoveRobberOrPirate = legalRobberOrPirateTiles(state).length > 0 || (isSeafarers(state.variant) && state.pirateTileId !== null);
@@ -716,7 +763,7 @@ export function applyAction(
       if (!pirate && tile?.terrain === "volcano") {
         throw new GameError("The robber cannot be placed on a volcano.");
       }
-      requireRule(tile && (pirate
+      requireRule(tile && tile.id !== state.tornadoTileId && (pirate
         ? isSeafarers(state.variant) && tile.terrain === "sea" && tile.id !== state.pirateTileId
         : isLand(tile.terrain) && tile.terrain !== "volcano" && tile.id !== state.robberTileId), pirate
           ? "Move the pirate to a different sea hex."

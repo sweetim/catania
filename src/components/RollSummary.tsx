@@ -70,6 +70,7 @@ export function RollSummary({ outcome, stage = "complete", viewerId, seafarers =
     result,
     outcome?.totalReceived && outcome.pendingGold ? translateText("{count} resource choices await gold production.", { count: outcome.pendingGold }) : "",
     outcome?.blockedTileIds.length ? translateText("The robber blocked a matching hex.") : "",
+    outcome?.tornadoBlockedTileIds?.length ? translateText("The tornado blocked a matching hex.") : "",
     outcome?.shortages.length
       ? translateText("Bank shortage: {resources}. Not all resources could be supplied.", { resources: outcome.shortages.map(resource => resourceName(language, resource)).join(language === "ja" ? "、" : ", ") })
       : "",

@@ -53,6 +53,7 @@ type SabotageBurst = {
   horizontal: number;
   vertical: number;
   rotation: number;
+  tornado?: boolean;
 };
 
 type BuildingSnapshot = {
@@ -75,6 +76,7 @@ type BoardMotionTracker = {
   lastBoard: BoardState | null;
   lastRobberTileId: string | undefined;
   lastPirateTileId: string | null | undefined;
+  lastTornadoTileId: string | undefined;
   lastRolledNumber: number | undefined;
   lastProducingKey: string;
   lastEruptionId: number | null;
@@ -94,6 +96,8 @@ type BoardMotionTracker = {
   robberTravel: CoordinateOffset | null;
   pirateTravel: CoordinateOffset | null;
   pirateEnterGeneration: number | null;
+  tornadoTravel: CoordinateOffset | null;
+  tornadoEnterGeneration: number | null;
   blockedRollGeneration: number | null;
   harvestBursts: HarvestBurst[];
   sabotageBursts: SabotageBurst[];
@@ -118,6 +122,7 @@ function createBoardMotionTracker(): BoardMotionTracker {
     lastBoard: null,
     lastRobberTileId: undefined,
     lastPirateTileId: undefined,
+    lastTornadoTileId: undefined,
     lastRolledNumber: undefined,
     lastProducingKey: "",
     lastEruptionId: null,
@@ -137,6 +142,8 @@ function createBoardMotionTracker(): BoardMotionTracker {
     robberTravel: null,
     pirateTravel: null,
     pirateEnterGeneration: null,
+    tornadoTravel: null,
+    tornadoEnterGeneration: null,
     blockedRollGeneration: null,
     harvestBursts: [],
     sabotageBursts: [],
@@ -652,6 +659,7 @@ export function Board({
   players,
   robberTileId,
   pirateTileId,
+  tornadoTileId,
   routeMode,
   sabotageMode = false,
   lastEruption = null,
@@ -684,6 +692,7 @@ export function Board({
   players: Pick<Player, "id" | "name" | "color" | "control">[];
   robberTileId?: string;
   pirateTileId?: string | null;
+  tornadoTileId?: string | null;
   routeMode?: "road" | "ship" | "move-ship" | null;
   sabotageMode?: boolean;
   lastEruption?: VolcanoEruption | null;
@@ -816,6 +825,7 @@ export function Board({
   if (motionReference.current === null) motionReference.current = createBoardMotionTracker();
   const [, setMotionRevision] = useState(0);
   const producingKey = producingTileIds.join(",");
+  const visibleTornadoTile = tornadoTileId ? board.tiles.find(tile => tile.id === tornadoTileId && tile.terrain !== "fog") : undefined;
   const completeMotionKey = (key: string) => {
     const tracker = motionReference.current!;
     if (tracker.completedKeys.has(key)) return;
@@ -828,6 +838,7 @@ export function Board({
       tracker.lastBoard === board &&
       tracker.lastRobberTileId === robberTileId &&
       tracker.lastPirateTileId === pirateTileId &&
+      tracker.lastTornadoTileId === visibleTornadoTile?.id &&
       tracker.lastRolledNumber === rolledNumber &&
       tracker.lastProducingKey === producingKey;
 
@@ -897,7 +908,14 @@ export function Board({
         removedShips[0]!.snapshot.playerId === addedShips[0]!.snapshot.playerId;
 
       const removedNonMovedShips = validSingleShipMove ? [] : removedShips;
-      const totalDestroyedCount = removedBuildings.length + removedRoads.length + removedNonMovedShips.length;
+      const tornadoLanded = Boolean(visibleTornadoTile) && visibleTornadoTile!.id !== tracker.lastTornadoTileId;
+      const tornadoStruckVertexIds = new Set(tornadoLanded ? visibleTornadoTile!.vertexIds : []);
+      const tornadoRouteEdgeIds = new Set(tornadoLanded
+        ? edgeGeometry.filter(({ edge }) => edge.vertexIds.every(id => visibleTornadoTile!.vertexIds.includes(id))).map(({ edge }) => edge.id)
+        : []);
+      const tornadoRemovedCount = removedBuildings.filter(({ vertexId }) => tornadoStruckVertexIds.has(vertexId)).length +
+        [...removedRoads, ...removedNonMovedShips].filter(({ edgeId }) => tornadoRouteEdgeIds.has(edgeId)).length;
+      const totalDestroyedCount = removedBuildings.length + removedRoads.length + removedNonMovedShips.length - tornadoRemovedCount;
       const sabotageRemoval = totalDestroyedCount > 0 &&
         totalDestroyedCount <= 2 &&
         addedRoads.length === 0 &&
@@ -924,6 +942,8 @@ export function Board({
         tracker.robberTravel = null;
         tracker.pirateTravel = null;
         tracker.pirateEnterGeneration = null;
+        tracker.tornadoTravel = null;
+        tracker.tornadoEnterGeneration = null;
         tracker.blockedRollGeneration = null;
         tracker.harvestBursts = [];
         tracker.sabotageBursts = [];
@@ -965,6 +985,7 @@ export function Board({
             horizontal: snapshot.horizontal,
             vertical: snapshot.vertical,
             rotation: 0,
+            ...(tornadoStruckVertexIds.has(vertexId) ? { tornado: true } : {}),
           });
         }
         for (const { vertexId, snapshot } of downgradedCities) {
@@ -978,6 +999,7 @@ export function Board({
             horizontal: snapshot.horizontal,
             vertical: snapshot.vertical,
             rotation: 0,
+            ...(tornadoStruckVertexIds.has(vertexId) ? { tornado: true } : {}),
           });
         }
         for (const { edgeId, snapshot } of [...removedRoads, ...removedNonMovedShips]) {
@@ -993,6 +1015,7 @@ export function Board({
             horizontal: snapshot.horizontal,
             vertical: snapshot.vertical,
             rotation: snapshot.rotation,
+            ...(tornadoRouteEdgeIds.has(edgeId) ? { tornado: true } : {}),
           });
         }
         tracker.sabotageBursts = pendingSabotageBursts;
@@ -1057,6 +1080,27 @@ export function Board({
           tracker.pirateEnterGeneration = null;
         }
 
+        if (visibleTornadoTile && tornadoLanded) {
+          const nextCoordinate = currentTileCoordinates.get(visibleTornadoTile.id);
+          const previousCoordinate = tracker.lastTornadoTileId
+            ? tracker.tileCoordinates.get(tracker.lastTornadoTileId)
+            : undefined;
+          if (previousCoordinate && nextCoordinate) {
+            tracker.tornadoTravel = {
+              horizontal: previousCoordinate.horizontal - nextCoordinate.horizontal,
+              vertical: previousCoordinate.vertical - nextCoordinate.vertical,
+              generation: ++tracker.generation,
+            };
+            tracker.tornadoEnterGeneration = null;
+          } else {
+            tracker.tornadoTravel = null;
+            tracker.tornadoEnterGeneration = ++tracker.generation;
+          }
+        } else if (!visibleTornadoTile) {
+          tracker.tornadoTravel = null;
+          tracker.tornadoEnterGeneration = null;
+        }
+
         const rollActivated = rolledNumber !== undefined &&
           (tracker.lastRolledNumber !== rolledNumber || (producingKey !== "" && tracker.lastProducingKey !== producingKey));
 
@@ -1075,6 +1119,7 @@ export function Board({
               ? board.tiles.filter(tile => producingTileIds.includes(tile.id) && (isResource(tile.terrain) || tile.terrain === "gold" || tile.terrain === "volcano"))
               : board.tiles.filter(tile =>
                 tile.id !== robberTileId &&
+                tile.id !== tornadoTileId &&
                 tile.number === rolledNumber &&
                 (isResource(tile.terrain) || tile.terrain === "gold" || tile.terrain === "volcano"),
               );
@@ -1117,6 +1162,7 @@ export function Board({
       tracker.lastBoard = board;
       tracker.lastRobberTileId = robberTileId;
       tracker.lastPirateTileId = pirateTileId;
+      tracker.lastTornadoTileId = visibleTornadoTile?.id;
       tracker.lastRolledNumber = rolledNumber;
       tracker.lastProducingKey = producingKey;
       tracker.lastEruptionId = lastEruption?.id ?? null;
@@ -1128,7 +1174,7 @@ export function Board({
     }
 
     return tracker;
-  }, [board, robberTileId, pirateTileId, rolledNumber, producingKey, lastEruption]);
+  }, [board, robberTileId, pirateTileId, visibleTornadoTile, rolledNumber, producingKey, lastEruption]);
   const isMotionActive = (key: string | null): key is string =>
     key !== null && !boardMotion.completedKeys.has(key);
   const blockedRollKey = boardMotion.blockedRollGeneration === null
@@ -1289,6 +1335,7 @@ export function Board({
         probability,
       });
     if (tile.terrain !== "fog" && robberTileId === tile.id) description = translateText("{description}, blocked by the robber", { description });
+    if (tile.terrain !== "fog" && tile.terrain !== "sea" && tornadoTileId === tile.id) description = translateText("{description}, blocked by the tornado", { description });
     if (tile.terrain !== "fog" && producingTileIds.includes(tile.id)) description = translateText("{description}, produced resources this roll", { description });
     return description;
   }
@@ -1468,6 +1515,11 @@ export function Board({
                 <stop offset="0.5" stopColor="#313f39" />
                 <stop offset="1" stopColor="#1b2621" />
               </linearGradient>
+              <linearGradient id={`${illustrationId}-tornado`} x1="15%" y1="0%" x2="85%" y2="100%">
+                <stop offset="0" stopColor="#b3c5cf" />
+                <stop offset="0.5" stopColor="#7f98a8" />
+                <stop offset="1" stopColor="#4f6b7b" />
+              </linearGradient>
               <pattern
                 id={`${illustrationId}-texture`}
                 width={theme.id === "illustrated" ? 17 : 24}
@@ -1644,7 +1696,7 @@ export function Board({
                 .join(" ");
               const number = tile.terrain === "fog" ? null : tile.number;
               const matchesRoll = number !== null && number === rolledNumber;
-              const blocked = matchesRoll && robberTileId === tile.id;
+              const blocked = matchesRoll && (robberTileId === tile.id || tornadoTileId === tile.id);
               const raised = raisedTileIds.has(tile.id);
               const peekingThisTile = peekedTileId === tile.id && hiddenNumberIds.has(tile.id);
               const fogRevealGeneration = fogReveals.generations.get(tile.id);
@@ -1712,6 +1764,14 @@ export function Board({
                       points={points}
                       fill="#1c2a24"
                       fillOpacity="0.22"
+                      pointerEvents="none"
+                    />
+                  )}
+                  {tile.terrain !== "fog" && tile.terrain !== "sea" && tornadoTileId === tile.id && (
+                    <polygon
+                      points={points}
+                      fill="#233540"
+                      fillOpacity="0.2"
                       pointerEvents="none"
                     />
                   )}
@@ -1954,7 +2014,7 @@ export function Board({
                   y={peekedTile.y}
                   number={peekedTile.number}
                   matchesRoll={peekedTile.number === rolledNumber}
-                  blocked={peekedTile.number === rolledNumber && robberTileId === peekedTile.id}
+                  blocked={peekedTile.number === rolledNumber && (robberTileId === peekedTile.id || tornadoTileId === peekedTile.id)}
                   blockedShake={peekedTile.number === rolledNumber && robberTileId === peekedTile.id && blockedRollActive}
                   popIn
                   illustrationId={illustrationId}
@@ -2855,6 +2915,88 @@ export function Board({
                 );
               })}
 
+            {visibleTornadoTile && (() => {
+              const tornadoTravel = boardMotion.tornadoTravel;
+              const tornadoTravelKey = tornadoTravel === null
+                ? null
+                : `${boardMotion.version}:tornado-travel:${tornadoTravel.generation}`;
+              const tornadoTravelActive = isMotionActive(tornadoTravelKey);
+              const tornadoEnterKey = boardMotion.tornadoEnterGeneration === null
+                ? null
+                : `${boardMotion.version}:tornado-enter:${boardMotion.tornadoEnterGeneration}`;
+              const tornadoEnterActive = isMotionActive(tornadoEnterKey);
+              const tornadoRingKey = tornadoTravel === null
+                ? null
+                : `${boardMotion.version}:tornado-ring:${tornadoTravel.generation}`;
+              const tornadoRingActive = isMotionActive(tornadoRingKey);
+              const anchorX = visibleTornadoTile.x - 32;
+              const anchorY = visibleTornadoTile.y + 2 - (raisedTileIds.has(visibleTornadoTile.id) ? tileElevation : 0);
+              return (
+                <g
+                  key="tornado"
+                  pointerEvents="none"
+                  data-tornado-tile={visibleTornadoTile.id}
+                  data-tornado-motion={tornadoTravelActive ? "moving" : tornadoEnterActive ? "entering" : "idle"}
+                >
+                  {tornadoRingActive && (
+                    <circle
+                      key={tornadoRingKey}
+                      cx={visibleTornadoTile.x}
+                      cy={visibleTornadoTile.y}
+                      r="28"
+                      className="board-tornado-wind-ring"
+                      aria-hidden="true"
+                      onAnimationEnd={event => {
+                        if (event.animationName === "board-tornado-wind-ring") completeMotionKey(tornadoRingKey);
+                      }}
+                    />
+                  )}
+                  <g
+                    key={tornadoTravelActive ? tornadoTravelKey : tornadoEnterActive ? tornadoEnterKey : "tornado-still"}
+                    className={tornadoTravelActive ? "board-tornado-travel" : tornadoEnterActive ? "board-tornado-enter" : undefined}
+                    style={tornadoTravelActive ? ({
+                      "--travel-from-x": `${tornadoTravel!.horizontal}px`,
+                      "--travel-from-y": `${tornadoTravel!.vertical}px`,
+                    } as CSSProperties) : tornadoEnterActive ? { transformOrigin: `${anchorX}px ${anchorY}px` } : undefined}
+                    onAnimationEnd={event => {
+                      if (tornadoTravelKey && event.animationName === "board-tornado-travel") completeMotionKey(tornadoTravelKey);
+                      if (tornadoEnterKey && event.animationName === "board-tornado-enter") completeMotionKey(tornadoEnterKey);
+                    }}
+                  >
+                    <g
+                      transform={`translate(${anchorX} ${anchorY}) scale(0.85)`}
+                      role="img"
+                      aria-label={translateText(visibleTornadoTile.terrain === "sea"
+                        ? "Tornado on sea; corners and routes at risk"
+                        : visibleTornadoTile.number === null
+                          ? "Tornado on {resource}; production blocked"
+                          : "Tornado on {resource} {number}; production blocked", {
+                        resource: terrainResourceName(visibleTornadoTile.terrain),
+                        number: visibleTornadoTile.number ?? "",
+                      })}
+                    >
+                      <ellipse cy="14" rx="16" ry="4.5" fill="#1a2c26" opacity="0.26" />
+                      <ellipse cy="12" rx="13.5" ry="4.2" fill="#e3ecf0" opacity="0.85" />
+                      <path
+                        d="M-19 -24Q0 -16 19 -24L8 8Q0 13 -8 8Z"
+                        fill={`url(#${illustrationId}-tornado)`}
+                        stroke="#fff6dd"
+                        strokeWidth="2.1"
+                        strokeLinejoin="round"
+                      />
+                      <g className="board-tornado-spin" fill="none" stroke="#ffffff" strokeOpacity="0.58" strokeWidth="1.7" strokeLinecap="round">
+                        <path d="M-15.5 -19Q0 -12.5 16 -19.5" />
+                        <path d="M-12 -10.5Q0 -5 13 -11.5" />
+                        <path d="M-8.5 -2Q1 3 9.5 -3" />
+                        <path d="M-5 6.5Q0 10 6 5.5" />
+                      </g>
+                      <ellipse cy="-24" rx="19" ry="5.5" fill="#e4edf1" stroke="#fff6dd" strokeWidth="2.1" />
+                    </g>
+                  </g>
+                </g>
+              );
+            })()}
+
             {board.vertices
               .filter((vertex) => legalVertices.has(vertex.id))
               .map((vertex) => {
@@ -3018,58 +3160,71 @@ export function Board({
                 { horizontal: -12, vertical: -32, rotate: -25 },
                 { horizontal: 14, vertical: 28, rotate: 38 },
               ];
+              const piece = (
+                <g className="board-sabotage-piece">
+                  {burst.kind === "road" ? (
+                    <g transform={`rotate(${burst.rotation})`}>
+                      <rect x="-22" y="-5" width="44" height="10" rx="4" fill={burst.color} stroke="#3b1610" strokeWidth="1.5" />
+                      <path d="M-3 -6 L2 0 L-2 6" fill="none" stroke="#fff7ed" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                    </g>
+                  ) : burst.kind === "ship" ? (
+                    <g transform={`rotate(${burst.rotation})`}>
+                      <path d="M-16 3 L16 3 L11 10 L-11 10 Z" fill={burst.color} stroke="#3b1610" strokeWidth="1.5" />
+                      <path d="M0 -13 L12 1 L0 1 Z" fill={burst.color} fillOpacity=".82" stroke="#3b1610" strokeWidth="1.2" />
+                      <path d="M-4 -10 L3 0 L-3 9" fill="none" stroke="#fff7ed" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                    </g>
+                  ) : burst.kind === "city" ? (
+                    <path d={CITY_SILHOUETTE_PATH} fill={burst.color} stroke="#3b1610" strokeWidth="1.6" />
+                  ) : (
+                    <path d={SETTLEMENT_SILHOUETTE_PATH} fill={burst.color} stroke="#3b1610" strokeWidth="1.6" />
+                  )}
+                </g>
+              );
+
               return (
                 <g
                   key={burst.key}
+                  className={burst.tornado ? "board-tornado-burst" : undefined}
                   transform={`translate(${burst.horizontal} ${burst.vertical})`}
                   pointerEvents="none"
                   aria-hidden="true"
-                  data-sabotage-burst={burst.kind}
+                  data-sabotage-burst={burst.tornado ? undefined : burst.kind}
+                  data-tornado-burst={burst.tornado ? burst.kind : undefined}
                 >
-                  <circle className="board-sabotage-ring" r="28" fill="none" stroke="#d9483b" strokeWidth="3.2" />
-                  <circle className="board-sabotage-ring board-sabotage-ring-secondary" r="20" fill="none" stroke="#f59e0b" strokeWidth="2.4" />
-                  <g className="board-sabotage-piece">
-                    {burst.kind === "road" ? (
-                      <g transform={`rotate(${burst.rotation})`}>
-                        <rect x="-22" y="-5" width="44" height="10" rx="4" fill={burst.color} stroke="#3b1610" strokeWidth="1.5" />
-                        <path d="M-3 -6 L2 0 L-2 6" fill="none" stroke="#fff7ed" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-                      </g>
-                    ) : burst.kind === "ship" ? (
-                      <g transform={`rotate(${burst.rotation})`}>
-                        <path d="M-16 3 L16 3 L11 10 L-11 10 Z" fill={burst.color} stroke="#3b1610" strokeWidth="1.5" />
-                        <path d="M0 -13 L12 1 L0 1 Z" fill={burst.color} fillOpacity=".82" stroke="#3b1610" strokeWidth="1.2" />
-                        <path d="M-4 -10 L3 0 L-3 9" fill="none" stroke="#fff7ed" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-                      </g>
-                    ) : burst.kind === "city" ? (
-                      <path d={CITY_SILHOUETTE_PATH} fill={burst.color} stroke="#3b1610" strokeWidth="1.6" />
-                    ) : (
-                      <path d={SETTLEMENT_SILHOUETTE_PATH} fill={burst.color} stroke="#3b1610" strokeWidth="1.6" />
-                    )}
-                  </g>
-                  {shards.map((shard, index) => (
-                    <polygon
-                      key={index}
-                      className="board-sabotage-shard"
-                      points="-4,-2 4,-3 2,3 -3,2"
-                      fill={index % 2 === 0 ? burst.color : "#f59e0b"}
-                      stroke="#3b1610"
-                      strokeWidth="0.9"
-                      style={{
-                        "--shard-x": `${shard.horizontal}px`,
-                        "--shard-y": `${shard.vertical}px`,
-                        "--shard-rotate": `${shard.rotate}deg`,
-                      } as CSSProperties}
-                    />
-                  ))}
-                  <g
-                    className="board-sabotage-emblem"
-                    onAnimationEnd={event => {
-                      if (event.animationName === "board-sabotage-emblem") completeMotionKey(burst.key);
-                    }}
-                  >
-                    <circle r="13" fill="#8a2f22" stroke="#fff7ed" strokeWidth="2.2" />
-                    <path d="M-4.5 -5.5 L0.5 -0.5 L-2.5 0.5 L4.5 6" fill="none" stroke="#fde047" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
-                    <path d="M-5 5 L5 -5" fill="none" stroke="#fff7ed" strokeWidth="1.8" strokeLinecap="round" opacity=".85" />
+                  {burst.tornado && piece}
+                  <g className={burst.tornado ? "board-tornado-impact" : undefined}>
+                    <circle className="board-sabotage-ring" r="28" fill="none" stroke={burst.tornado ? "#7d94a3" : "#d9483b"} strokeWidth="3.2" />
+                    <circle className="board-sabotage-ring board-sabotage-ring-secondary" r="20" fill="none" stroke={burst.tornado ? "#e8f1f5" : "#f59e0b"} strokeWidth="2.4" />
+                    {!burst.tornado && piece}
+                    {shards.map((shard, index) => (
+                      <polygon
+                        key={index}
+                        className="board-sabotage-shard"
+                        points="-4,-2 4,-3 2,3 -3,2"
+                        fill={index % 2 === 0 ? burst.color : "#f59e0b"}
+                        stroke="#3b1610"
+                        strokeWidth="0.9"
+                        style={{
+                          "--shard-x": `${shard.horizontal}px`,
+                          "--shard-y": `${shard.vertical}px`,
+                          "--shard-rotate": `${shard.rotate}deg`,
+                        } as CSSProperties}
+                      />
+                    ))}
+                    <g
+                      className="board-sabotage-emblem"
+                      onAnimationEnd={event => {
+                        if (event.animationName === "board-sabotage-emblem") completeMotionKey(burst.key);
+                      }}
+                    >
+                      <circle r="13" fill={burst.tornado ? "#477c91" : "#8a2f22"} stroke="#fff7ed" strokeWidth="2.2" />
+                      {burst.tornado ? (
+                        <path d="M-6.5 -5.5H6.5M-4.5 -1.5H5M-2.5 2.5H3.5M0.5 6H2.5" fill="none" stroke="#fde047" strokeWidth="2" strokeLinecap="round" />
+                      ) : (
+                        <path d="M-4.5 -5.5 L0.5 -0.5 L-2.5 0.5 L4.5 6" fill="none" stroke="#fde047" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+                      )}
+                      <path d="M-5 5 L5 -5" fill="none" stroke="#fff7ed" strokeWidth="1.8" strokeLinecap="round" opacity=".85" />
+                    </g>
                   </g>
                 </g>
               );

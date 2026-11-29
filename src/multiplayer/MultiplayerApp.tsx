@@ -51,7 +51,7 @@ import { CollapsibleSection } from "../components/CollapsibleSection";
 import { CustomMapConfigDialog } from "../components/CustomMapConfigPanel";
 import { COSTS, emptyResources, hasLegalSabotageTarget, legalCityVertices, legalRoadEdges, legalSettlementVertices, legalShipEdges, legalShipDestinations, movableShipEdges, RESOURCES, resourceTotal } from "../game/engine";
 import { pirateStartTileId, seededRandom } from "../game/board";
-import { DEFAULT_CUSTOM_MAP_CONFIG, isCustomMapConfig, isCustomSabotageEnabled, isSeafarers, type DevelopmentKind, type GameAction, type GameVariant, type Resources } from "../game/types";
+import { DEFAULT_CUSTOM_MAP_CONFIG, isCustomMapConfig, isCustomSabotageEnabled, isCustomTornadoEnabled, isSeafarers, type DevelopmentKind, type GameAction, type GameVariant, type Resources } from "../game/types";
 import { formatGameMessage } from "../game/messages";
 import { pieceName, resourceName, type TranslationParameters } from "../i18n";
 import { useLanguage, useTranslation } from "../localization";
@@ -1651,7 +1651,7 @@ export function MultiplayerApp() {
                 <SharedBoardPhaseBanner game={game} buildMode={snapshot.buildMode} />
                 <SharedBoardEventToast event={activeSharedEvent} variant={game.variant} />
               </div>
-              <Board board={game.board} players={game.players} robberTileId={game.robberTileId} pirateTileId={game.pirateTileId} fit
+              <Board board={game.board} players={game.players} robberTileId={game.robberTileId} pirateTileId={game.pirateTileId} tornadoTileId={game.tornadoTileId} fit
                 victoryTarget={game.victoryPointsToWin}
                 routeMode={snapshot.buildMode === "ship" || snapshot.buildMode === "move-ship" || snapshot.buildMode === "road" ? snapshot.buildMode : null}
                 sabotageMode={snapshot.buildMode === "sabotage"}
@@ -1792,7 +1792,7 @@ export function MultiplayerApp() {
           {invitationLink}
         </div>
       </Dialog>}
-      {dialog === "help" && <HelpDialog variant={game?.variant ?? snapshot?.variant ?? "original"} victoryPointsToWin={game?.victoryPointsToWin ?? snapshot?.victoryPointsToWin} sabotageEnabled={game ? game.sabotageEnabled === true : isCustomSabotageEnabled(snapshot?.customMapConfig)} multiplayer onClose={() => setDialog(null)} />}
+      {dialog === "help" && <HelpDialog variant={game?.variant ?? snapshot?.variant ?? "original"} victoryPointsToWin={game?.victoryPointsToWin ?? snapshot?.victoryPointsToWin} sabotageEnabled={game ? game.sabotageEnabled === true : isCustomSabotageEnabled(snapshot?.customMapConfig)} tornadoEnabled={game ? game.tornadoEnabled === true : isCustomTornadoEnabled(snapshot?.customMapConfig)} multiplayer onClose={() => setDialog(null)} />}
       {dialog === "settings" && <BoardSettingsDialog {...boardSettings} onClose={() => setDialog(null)} />}
       {dialog === "reset" && host && game && <Dialog title={translateText("Reset this game?")} onClose={() => setDialog(null)}>
         <p className="mb-5 text-sm leading-6">{translateText("Restart from the first settlement on the same island with the same players. All current progress will be lost.")}</p>

@@ -101,6 +101,7 @@ import {
   DEFAULT_CUSTOM_MAP_CONFIG,
   isCustomMapConfig,
   isCustomSabotageEnabled,
+  isCustomTornadoEnabled,
   isGameVariant,
   isSeafarers,
 } from "./game/types";
@@ -149,6 +150,7 @@ function phaseDescription(state: GameState, language: Language) {
 
 function customMapConfigFromParameters(parameters: URLSearchParams): CustomMapConfig | null {
   const sabotageParameter = parameters.get("sabotage");
+  const tornadoParameter = parameters.get("tornado");
   const candidate = {
     ...Object.fromEntries(CUSTOM_MAP_COUNT_FIELDS.map(field => [
       field,
@@ -156,6 +158,7 @@ function customMapConfigFromParameters(parameters: URLSearchParams): CustomMapCo
     ])),
     fog: parameters.get("fog") === "1",
     ...(sabotageParameter !== null ? { sabotage: sabotageParameter !== "0" && sabotageParameter !== "false" } : {}),
+    ...(tornadoParameter !== null ? { tornado: tornadoParameter !== "0" && tornadoParameter !== "false" } : {}),
   };
   return isCustomMapConfig(candidate) ? candidate : null;
 }
@@ -1178,6 +1181,7 @@ export function App() {
                 players={game.players}
                 robberTileId={game.robberTileId}
                 pirateTileId={game.pirateTileId}
+                tornadoTileId={game.tornadoTileId}
                 showBlockedSettlementLocations={showBlockedSettlementLocations}
                 fillBoardWithWater={fillBoardWithWater}
                 interactive={false}
@@ -1274,6 +1278,7 @@ export function App() {
                     players={game.players}
                     robberTileId={game.robberTileId}
                     pirateTileId={game.pirateTileId}
+                    tornadoTileId={game.tornadoTileId}
                     routeMode={buildMode === "ship" || buildMode === "move-ship" || buildMode === "road" ? buildMode : null}
                     sabotageMode={buildMode === "sabotage"}
                     lastEruption={game.lastEruption ?? null}
@@ -1795,6 +1800,7 @@ export function App() {
         {dialog === "help" && <HelpDialog
           variant={game?.variant ?? variant}
           sabotageEnabled={game ? game.sabotageEnabled === true : variant === "custom-world" && isCustomSabotageEnabled(customMapConfig)}
+          tornadoEnabled={game ? game.tornadoEnabled === true : variant === "custom-world" && isCustomTornadoEnabled(customMapConfig)}
           onClose={() => setDialog(null)}
         />}
         {dialog === "scan" && !game && <ScanToJoin onClose={() => setDialog(null)} />}

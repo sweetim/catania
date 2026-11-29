@@ -151,6 +151,7 @@ export const gameplayTranslations = {
   "The island supplied {count} resource cards.": "島から資源カードが{count}枚供給されました。",
   "No resources produced this roll.": "この出目では資源は産出されませんでした。",
   "The robber blocked a matching hex.": "出目に対応するタイルが盗賊に封鎖されています。",
+  "The tornado blocked a matching hex.": "出目に対応するタイルが竜巻に封鎖されています。",
   "Bank shortage: {resources}. Not all resources could be supplied.": "銀行の在庫不足：{resources}。すべての資源を供給できませんでした。",
   "Roll announcement": "出目のお知らせ",
   "Roll result": "サイコロの結果",

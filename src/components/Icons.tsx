@@ -766,3 +766,15 @@ export function FogIcon({ className = "h-4 w-4 shrink-0", label }: IconPropertie
     </StrokeIcon>
   );
 }
+
+export function TornadoIcon({ className = "h-4 w-4 shrink-0", label }: IconProperties) {
+  return (
+    <StrokeIcon className={className} label={label}>
+      <path d="M3.5 4.5h17" />
+      <path d="M6.5 9h12.5" />
+      <path d="M8.5 13.5h8" />
+      <path d="M10.5 18h4.5" />
+      <path d="M13 18c-1.6.7-2.4 1.5-2.4 2.5" />
+    </StrokeIcon>
+  );
+}

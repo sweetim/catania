@@ -20,13 +20,17 @@ export const CUSTOM_MAP_TILES = 42;
 export const CUSTOM_LAND_MINIMUM = 8;
 export const CUSTOM_MAP_COUNT_FIELDS = ["wood", "brick", "wool", "grain", "ore", "gold", "volcano", "desert", "sea"] as const;
 export type CustomMapCountField = typeof CUSTOM_MAP_COUNT_FIELDS[number];
-export type CustomMapConfig = Record<CustomMapCountField, number> & { fog: boolean; sabotage?: boolean };
+export type CustomMapConfig = Record<CustomMapCountField, number> & { fog: boolean; sabotage?: boolean; tornado?: boolean };
 export const DEFAULT_CUSTOM_MAP_CONFIG: CustomMapConfig = {
-  wood: 6, brick: 4, wool: 6, grain: 6, ore: 4, gold: 2, volcano: 0, desert: 1, sea: 13, fog: false, sabotage: true,
+  wood: 6, brick: 4, wool: 6, grain: 6, ore: 4, gold: 2, volcano: 0, desert: 1, sea: 13, fog: false, sabotage: true, tornado: false,
 };
 
 export function isCustomSabotageEnabled(config: Pick<CustomMapConfig, "sabotage"> | undefined): boolean {
   return config?.sabotage === true;
+}
+
+export function isCustomTornadoEnabled(config: Pick<CustomMapConfig, "tornado"> | undefined): boolean {
+  return config?.tornado === true;
 }
 
 function customMapCounts(value: unknown): Record<CustomMapCountField, number> | null {
@@ -34,10 +38,12 @@ function customMapCounts(value: unknown): Record<CustomMapCountField, number> | 
     Object.getPrototypeOf(value) !== Object.prototype) return null;
   const candidate = value as Record<string, unknown>;
   const hasSabotage = Object.hasOwn(candidate, "sabotage");
+  const hasTornado = Object.hasOwn(candidate, "tornado");
   const hasVolcano = Object.hasOwn(candidate, "volcano");
-  const expectedKeys = CUSTOM_MAP_COUNT_FIELDS.length - (hasVolcano ? 0 : 1) + 1 + (hasSabotage ? 1 : 0);
+  const expectedKeys = CUSTOM_MAP_COUNT_FIELDS.length - (hasVolcano ? 0 : 1) + 1 + (hasSabotage ? 1 : 0) + (hasTornado ? 1 : 0);
   if (Object.keys(candidate).length !== expectedKeys || typeof candidate.fog !== "boolean") return null;
   if (hasSabotage && typeof candidate.sabotage !== "boolean") return null;
+  if (hasTornado && typeof candidate.tornado !== "boolean") return null;
   const counts = {} as Record<CustomMapCountField, number>;
   for (const field of CUSTOM_MAP_COUNT_FIELDS) {
     if (field === "volcano" && !hasVolcano) {
@@ -186,6 +192,8 @@ export type GameState = {
   variant: GameVariant;
   victoryPointsToWin: number;
   sabotageEnabled?: boolean;
+  tornadoEnabled?: boolean;
+  tornadoTileId?: string | null;
   board: Board;
   players: Player[];
   bank: Resources;

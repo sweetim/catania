@@ -16,5 +16,7 @@ export const customMapTranslations = {
   "Decrease {terrain} tiles": "{terrain}タイルを1枚減らす",
   "Fog hides the whole map until discovered.": "霧をオンにすると、発見されるまでマップ全体が隠されます。",
   "Sabotage": "破壊工作",
-  "Sabotage spends 1 of each resource to destroy 1 opponent road or ship, destroy a settlement, or reduce a city.": "破壊工作は各資源1枚ずつを使い、相手の街道や船を1つ破壊するか、開拓地を破壊、または都市を開拓地に格下げします。",
+  "Spends 1 of each resource to destroy an opponent's piece or reduce a city.": "各資源1枚ずつで、相手の街道・船・開拓地を1つ破壊、または都市を開拓地に格下げします。",
+  "Tornado": "竜巻",
+  "Moves to a random adjacent hex on every 7 and wrecks the hex it lands on.": "7が出るたびに隣接するランダムなタイルへ1つ移動し、着地したタイルを破壊します。",
 } satisfies TranslationCatalog;

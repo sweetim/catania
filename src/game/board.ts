@@ -587,3 +587,19 @@ export function pirateStartTileId(board: Board, random: () => number = secureRan
   const seaTiles = board.tiles.filter(tile => tile.terrain === "sea");
   return seaTiles.length === 0 ? null : seaTiles[randomInteger(seaTiles.length, random)]!.id;
 }
+
+export function underlyingTerrain(board: Board, tile: Tile): Terrain | undefined {
+  return tile.terrain === "fog" ? board.fogDiscoveriesByTileId?.[tile.id]?.terrain : tile.terrain;
+}
+
+export function adjacentTiles(board: Board, tile: Tile): Tile[] {
+  return board.tiles.filter(other => other.id !== tile.id && tile.vertexIds.filter(id => other.vertexIds.includes(id)).length === 2);
+}
+
+export function tornadoStartTileId(board: Board, random: () => number = secureRandom): string | null {
+  const candidates = board.tiles.filter(tile => {
+    const terrain = underlyingTerrain(board, tile);
+    return terrain !== undefined && (isResource(terrain) || terrain === "gold");
+  });
+  return candidates.length === 0 ? null : candidates[randomInteger(candidates.length, random)]!.id;
+}

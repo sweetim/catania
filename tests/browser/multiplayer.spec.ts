@@ -556,6 +556,44 @@ test("Custom World lobby lets the host shape the island and share it with phones
   await screenshot(host, testInfo, "custom-world-lobby");
 });
 
+test("Custom World tornado appears on the shared board and in phone snapshots", { tag: "@desktop-only" }, async ({ multiplayer }, testInfo) => {
+  const host = await multiplayer.newPage("Host");
+  const invitation = await hostGame(host);
+  const phone = await multiplayer.newPage("Alex", true);
+  await requestSeat(phone, invitation, "Alex");
+  await host.getByRole("button", { name: "Admit Alex", exact: true }).click();
+  await selectGameVersion(host, "custom-world");
+  const dialog = host.getByRole("dialog", { name: "Customize the map", exact: true });
+  const tornadoCheckbox = dialog.getByRole("checkbox", { name: "Tornado", exact: true });
+  await expect(tornadoCheckbox).not.toBeChecked();
+  await tornadoCheckbox.check();
+  await expect.poll(async () => (await latestSnapshot(phone)).customMapConfig).toEqual({ ...DEFAULT_CUSTOM_MAP_CONFIG, tornado: true });
+  await dialog.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await host.getByRole("button", { name: "Add computer", exact: true }).click();
+  await host.getByRole("button", { name: "Add computer", exact: true }).click();
+  await host.clock.install({ time: new Date("2030-01-01T00:00:00Z") });
+  await host.clock.pauseAt(new Date("2030-01-01T00:00:01Z"));
+  await host.getByRole("button", { name: "Start game", exact: true }).click();
+
+  const board = host.getByRole("region", { name: "Shared game board", exact: true });
+  const token = board.locator("g[data-tornado-tile]");
+  await expect(token).toBeVisible();
+  await expect(token).toHaveAttribute("data-tornado-motion", "idle");
+  const tornadoTileId = (await token.getAttribute("data-tornado-tile"))!;
+  const snapshot = await latestSnapshot(phone);
+  expect(snapshot.game!.tornadoEnabled).toBe(true);
+  await expect.poll(async () => (await latestSnapshot(phone)).game?.tornadoTileId).toBe(tornadoTileId);
+  expect(["wood", "brick", "wool", "grain", "ore", "gold"]).toContain(snapshot.game!.board.tiles.find(tile => tile.id === tornadoTileId)!.terrain);
+  expect(snapshot.game!.robberTileId).not.toBe(tornadoTileId);
+  await expect(board.getByRole("img", { name: /^Tornado on .+; production blocked$/ })).toBeVisible();
+  await expect(board.getByRole("img", { name: /, blocked by the tornado$/ })).toHaveCount(1);
+  await expect(board.getByRole("img", { name: "Robber on desert; production blocked", exact: true })).toBeVisible();
+  await expect(phone.getByTestId("game-phase")).toHaveAttribute("data-phase", "setup-settlement");
+  await noHorizontalOverflow(host);
+  await screenshot(host, testInfo, "custom-world-tornado-start");
+});
+
 test("multiplayer admission, actions and reset work without randomUUID", { tag: "@desktop-only" }, async ({ multiplayer }) => {
   const host = await multiplayer.newPage("Host");
   await host.addInitScript(() => {

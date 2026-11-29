@@ -31,6 +31,10 @@ function publicBoard(board: Board): PublicGame["board"] {
   return visibleBoard;
 }
 
+function revealedTornadoTileId(game: GameState): string | null {
+  return game.board.tiles.find(tile => tile.id === game.tornadoTileId)?.terrain === "fog" ? null : game.tornadoTileId ?? null;
+}
+
 export function publicGame(game: GameState, players: RoomPlayer[], gameId: string): PublicGame {
   const phase = match(game.phase)
     .with({ type: "setup-settlement" }, phase => ({ type: "setup-settlement", ...(phase.tileId ? { tileId: phase.tileId } : {}) } as const))
@@ -46,7 +50,8 @@ export function publicGame(game: GameState, players: RoomPlayer[], gameId: strin
     .with({ type: "finished" }, () => ({ type: "finished" } as const))
     .exhaustive();
   return structuredClone({
-    variant: game.variant, victoryPointsToWin: game.victoryPointsToWin, ...(game.sabotageEnabled ? { sabotageEnabled: true } : {}), gameId, pirateTileId: game.pirateTileId, shipMoved: game.shipMoved, shipsBuiltThisTurn: game.shipsBuiltThisTurn,
+    variant: game.variant, victoryPointsToWin: game.victoryPointsToWin, ...(game.sabotageEnabled ? { sabotageEnabled: true } : {}),
+    ...(game.tornadoEnabled ? { tornadoEnabled: true, tornadoTileId: revealedTornadoTileId(game) } : {}), gameId, pirateTileId: game.pirateTileId, shipMoved: game.shipMoved, shipsBuiltThisTurn: game.shipsBuiltThisTurn,
     board: publicBoard(game.board), bank: game.bank, activePlayerId: game.activePlayerId,
     turnNumber: game.turnNumber, dice: game.dice, diceRollTotals: game.diceRollTotals, robberTileId: game.robberTileId,
     awards: game.awards, winnerId: game.winnerId, trade: game.trade,

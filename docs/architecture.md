@@ -27,7 +27,7 @@ CSS v4 foundation without a database or runtime external assets.
 | `src/components/PlayerSeat.tsx` | Shared player identity, card counts, public score, turn/leader styling, and award indicators. |
 | `src/components/TurnInstructions.tsx` | Shared phase headings, guidance, and instruction-panel presentation. |
 | `src/components/GameVariantSelector.tsx` | Shared setup choices for every game version, including Custom World. |
-| `src/components/CustomMapConfigPanel.tsx` | Custom World modal dialog with terrain-count steppers, fog toggle, and sabotage toggle, shared by local setup and the host lobby. |
+| `src/components/CustomMapConfigPanel.tsx` | Custom World modal dialog with terrain-count steppers, fog, sabotage, and tornado toggles, shared by local setup and the host lobby. |
 | `src/components/SeafarersControls.tsx` | Shared free road/ship choices and finite-bank gold-resource selection. |
 | `src/components/DevelopmentHand.tsx` | Shared grouped development-card list and eligible-copy selection. |
 | `src/themes.ts` | Six presentation-only theme palettes and shared React theme context. |
@@ -55,6 +55,11 @@ Knight-triggered robber phases retain the played card, its hand position, and
 previous Largest Army holder for the validated `cancel-knight` action. Confirming
 the robber move drops this cancellation state; immediate Knight victories remain
 final. Tile-preview cancellation does not undo a Knight.
+Custom World's optional tornado is resolved entirely inside the `roll` action on
+a seven: the engine picks one random neighbouring hex from the injected random
+source, applies the landing damage, and stores `tornadoTileId`, adding no phase,
+action, or computer decision. The host publishes the tornado's position only
+while its cell is revealed, so a tornado under fog stays hidden on phones.
 
 The Seafarers board carries its variant and land-island identifiers on the same
 hex graph as Original. Sea hexes extend that graph; optional edge kinds distinguish
