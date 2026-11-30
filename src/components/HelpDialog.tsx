@@ -5,12 +5,13 @@ import { helpTranslations } from "../translations/help";
 import { getDevelopmentNames, getDevelopmentDescriptions } from "./GameplayDialogs";
 import { CardTypeIcon, Cost, DevelopmentCardIcon, Dialog, PieceIcon } from "./GameUi";
 
-export function HelpDialog({ onClose, multiplayer = false, variant = "original", victoryPointsToWin = victoryTarget(variant), sabotageEnabled = false }: { onClose: () => void; multiplayer?: boolean; variant?: GameVariant; victoryPointsToWin?: number; sabotageEnabled?: boolean }) {
+export function HelpDialog({ onClose, multiplayer = false, variant = "original", victoryPointsToWin = victoryTarget(variant), sabotageEnabled = false, tornadoEnabled = false }: { onClose: () => void; multiplayer?: boolean; variant?: GameVariant; victoryPointsToWin?: number; sabotageEnabled?: boolean; tornadoEnabled?: boolean }) {
   const { language } = useLanguage();
   const translateText = useTranslation(helpTranslations);
   const developmentNames = getDevelopmentNames(language);
   const developmentDescriptions = getDevelopmentDescriptions(language, variant, victoryPointsToWin);
   const showSabotage = variant === "custom-world" && sabotageEnabled;
+  const showTornado = variant === "custom-world" && tornadoEnabled;
   const scenarioRules = variant === "four-islands"
     ? "Start on any of the four islands. Your first settlement on each island not occupied by either of your two starting settlements earns 2 extra points, even if another player settled there first. Reach {points} points on your own turn to win."
     : variant === "fog-islands"
@@ -22,7 +23,7 @@ export function HelpDialog({ onClose, multiplayer = false, variant = "original",
         : variant === "volcano-islands"
           ? "Three active Volcano hexes sit across the main and outlying islands. The robber cannot be placed on a volcano. When a volcano's number is rolled, it erupts: lava strikes 1 to 3 random corners, downgrading cities to settlements, destroying settlements (sparing a player's last building), and destroying roads connected to struck corners. All other adjacent buildings harvest gold (1 per settlement, 2 per city). Reach {points} points on your own turn to win."
         : variant === "custom-world"
-          ? "Pick every terrain count yourself before starting: resources, gold, desert, sea, whether fog hides the whole map, and whether Sabotage is enabled. Without fog, you settle one connected island of your own design with nine harbors along its coasts. With fog, terrain and numbers are fixed before play and hidden; choose a hidden cell for your first settlement, reveal only that cell, and uncover the rest as your roads and ships explore. Sea discoveries let you choose again; each resource discovery grants one matching bank card, and gold grants one resource choice. Neither robber nor pirate may enter fog, and there are no island bonuses. Reach {points} points on your own turn to win."
+          ? "Pick every terrain count yourself before starting: resources, gold, desert, sea, whether fog hides the whole map, and whether Sabotage and the tornado are enabled. Without fog, you settle one connected island of your own design with nine harbors along its coasts. With fog, terrain and numbers are fixed before play and hidden; choose a hidden cell for your first settlement, reveal only that cell, and uncover the rest as your roads and ships explore. Sea discoveries let you choose again; each resource discovery grants one matching bank card, and gold grants one resource choice. Neither robber nor pirate may enter fog, and there are no island bonuses. Reach {points} points on your own turn to win."
           : "Start on the main island. Your first settlement on each small island earns 2 extra points, even if another player settled there first. Reach {points} points on your own turn to win.";
   return (
     <Dialog title={translateText("Help")} onClose={onClose} wide>
@@ -129,6 +130,12 @@ export function HelpDialog({ onClose, multiplayer = false, variant = "original",
             <strong className="text-ink">{translateText("Seven and the robber.")}</strong>{" "}
             {translateText("A seven produces no resources. Every player with more than seven resource cards chooses half, rounded down, to return to the bank; development cards do not count. After all discards, the active player moves the robber to a different hex, including the desert, and chooses one opponent with an adjacent settlement or city to steal one random resource from. An empty hand gives nothing; if no opponent is adjacent, skip theft. The robber stays and blocks production until moved again.")}
           </p>
+          {showTornado && (
+            <p>
+              <strong className="text-ink">{translateText("The tornado.")}</strong>{" "}
+              {translateText("A tornado starts on a random resource or gold hex. On every seven it moves to one random adjacent hex, never onto a volcano or a hex holding the robber or pirate. Where it lands, every city becomes a settlement, every settlement, road, and ship on that hex is destroyed (a player's last building is spared), and nothing produces there until it moves on. The robber and pirate cannot move onto its hex. In fog, the tornado stays hidden and harmless until it steps onto a revealed hex.")}
+            </p>
+          )}
           <p>
             <strong className="text-ink">{translateText("Trading and ports.")}</strong>{" "}
             {translateText("After rolling, the active player can exchange four of one resource for one different resource available in the bank (4:1). Their settlement or city on a generic port improves this to 3:1; a matching resource port allows 2:1 for that resource. Player trades must involve the active player. Request cards and compare prices, or make an exact offer. Both sides must give resources, with no resource appearing on both sides. No gifts or development-card trades. Nothing moves until the active player confirms one exchange and both players still have the cards.")}

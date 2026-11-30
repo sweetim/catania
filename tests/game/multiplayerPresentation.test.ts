@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { HostRoom } from "../../src/multiplayer/state";
 import { computeSharedRollProduction, detectPlayerSabotages, detectSharedPublicEvents } from "../../src/multiplayer/presentation";
+import { DEFAULT_CUSTOM_MAP_CONFIG } from "../../src/game/types";
 
 function startedRoom(variant: "original" | "seafarers" = "original") {
   const room = new HostRoom("presentation-secret");
@@ -103,6 +104,33 @@ describe("shared board public event detection", () => {
     expect(detectSharedPublicEvents(beforeSabotageSteal, afterSabotageSteal, allocateId)).toEqual([
       expect.objectContaining({ kind: "award", award: "master-saboteur", playerName: "Grace", previousHolderName: "Ada" }),
     ]);
+  });
+});
+
+describe("shared board roll production with the tornado", () => {
+  test("excludes a hex blocked by the tornado", () => {
+    const room = new HostRoom("presentation-secret");
+    room.setVariant("custom-world");
+    room.setCustomMapConfig({ ...DEFAULT_CUSTOM_MAP_CONFIG, tornado: true });
+    for (const [index, name] of ["Ada", "Grace", "Linus"].entries()) {
+      room.join(`connection-${index + 1}`, { type: "join", name, secret: "presentation-secret" });
+      room.admit(`connection-${index + 1}`);
+    }
+    room.start();
+    const game = room.game!;
+    const targetTile = game.board.tiles.find(tile => tile.terrain === "wood" && tile.number !== null && tile.id !== game.robberTileId)!;
+    for (const tile of game.board.tiles) {
+      if (tile.id !== targetTile.id && tile.number === targetTile.number) tile.number = tile.number === 12 ? 2 : 12;
+    }
+    game.board.vertices.find(vertex => vertex.id === targetTile.vertexIds[0])!.building = { playerId: "player-1", kind: "city" };
+    const previous = room.snapshot().game!;
+    game.dice = [Math.min(6, targetTile.number! - 1), targetTile.number! - Math.min(6, targetTile.number! - 1)];
+    game.bank.wood -= 2;
+    expect(computeSharedRollProduction(previous, room.snapshot().game!).producingTileIds).toEqual([targetTile.id]);
+    game.tornadoTileId = targetTile.id;
+    expect(computeSharedRollProduction(previous, room.snapshot().game!).producingTileIds).not.toContain(targetTile.id);
+    expect(room.snapshot().game!.tornadoTileId).toBe(targetTile.id);
+    expect(room.snapshot().game!.tornadoEnabled).toBe(true);
   });
 });
 

@@ -123,6 +123,11 @@ edge mixes from minimum land to a full-land frame, cycled number tokens for
 dense maps, per-cell fog discoveries matching the configuration, the fog setup
 flow, map-code-and-configuration determinism, full computer games in both fog
 modes, and host-lobby configuration including draft rejection.
+Tornado tests in `tests/browser/tornado.spec.ts` cover the option toggle with
+its Help text and deep link, the token with its blocked-hex label in English and
+Japanese at desktop and 320px widths, the robber exclusion, the sliding move
+with its destruction bursts, and the hidden tornado under fog; the shared
+multiplayer board and phone snapshots are covered in `tests/browser/multiplayer.spec.ts`.
 Fog reveal regressions cover setup discoveries across private handoffs without
 replaying completed veils. Menu checks include tabbing out of the document, and
 short desktop lobbies retain a map at least 400 pixels tall with inline version labels.

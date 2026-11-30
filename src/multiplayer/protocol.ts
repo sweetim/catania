@@ -224,10 +224,12 @@ function volcanoEruption(value: unknown): boolean {
   );
 }
 function publicGame(value: unknown): boolean {
-  if (!record(value) || !fields(value, ["variant", "victoryPointsToWin", "gameId", "pirateTileId", "shipMoved", "shipsBuiltThisTurn", "board", "bank", "activePlayerId", "turnNumber", "dice", "diceRollTotals", "robberTileId", "awards", "winnerId", "trade", "log", "developmentPlayed", "players", "phase", "canCancelKnight", "developmentRemaining"], ["sabotageEnabled", "lastEruption"])) return false;
+  if (!record(value) || !fields(value, ["variant", "victoryPointsToWin", "gameId", "pirateTileId", "shipMoved", "shipsBuiltThisTurn", "board", "bank", "activePlayerId", "turnNumber", "dice", "diceRollTotals", "robberTileId", "awards", "winnerId", "trade", "log", "developmentPlayed", "players", "phase", "canCancelKnight", "developmentRemaining"], ["sabotageEnabled", "tornadoEnabled", "tornadoTileId", "lastEruption"])) return false;
   const trade = value.trade;
   return isGameVariant(value.variant) && isVictoryPointsToWin(value.victoryPointsToWin) &&
     (!Object.hasOwn(value, "sabotageEnabled") || typeof value.sabotageEnabled === "boolean") &&
+    (!Object.hasOwn(value, "tornadoEnabled") || typeof value.tornadoEnabled === "boolean") &&
+    (!Object.hasOwn(value, "tornadoTileId") || value.tornadoTileId === null || identifier(value.tornadoTileId, "tile")) &&
     (!Object.hasOwn(value, "lastEruption") || volcanoEruption(value.lastEruption)) && token(value.gameId) &&
     (value.pirateTileId === null || identifier(value.pirateTileId, "tile")) && typeof value.shipMoved === "boolean" &&
     array(value.shipsBuiltThisTurn, 15, value => identifier(value, "edge")) &&

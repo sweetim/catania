@@ -9,6 +9,7 @@ export type RollOutcome = {
   gains: Record<string, Resources>;
   producingTileIds: string[];
   blockedTileIds: string[];
+  tornadoBlockedTileIds?: string[];
   shortages: Resource[];
   totalReceived: number;
   pendingGold?: number;
@@ -34,11 +35,12 @@ export function getRollOutcome(previous: GameState, next: GameState): RollOutcom
   const demand = emptyResources();
   const producingTileIds: string[] = [];
   const blockedTileIds: string[] = [];
+  const tornadoBlockedTileIds: string[] = [];
   if (rolledNumber !== 7) {
     for (const tile of next.board.tiles) {
       if (tile.number !== rolledNumber || (!isResource(tile.terrain) && tile.terrain !== "gold")) continue;
-      if (tile.id === next.robberTileId) {
-        blockedTileIds.push(tile.id);
+      if (tile.id === next.robberTileId || tile.id === next.tornadoTileId) {
+        (tile.id === next.robberTileId ? blockedTileIds : tornadoBlockedTileIds).push(tile.id);
         continue;
       }
       let produced = false;
@@ -60,6 +62,7 @@ export function getRollOutcome(previous: GameState, next: GameState): RollOutcom
     id: `${next.turnNumber}-${next.activePlayerId}`,
     playerName: next.players.find(player => player.id === next.activePlayerId)!.name,
     dice, gains, producingTileIds, blockedTileIds,
+    ...(tornadoBlockedTileIds.length ? { tornadoBlockedTileIds } : {}),
     shortages: RESOURCES.filter(resource => demand[resource] > paid[resource]),
     totalReceived,
     ...(next.phase.type === "gold" ? { pendingGold: Object.values(next.phase.required).reduce((total, count) => total + count, 0) } : {}),

@@ -251,8 +251,8 @@ Custom World hands the map design to the players. Selecting it opens the
 **Customize the map** dialog (and adds a **Customize** trigger beside **Game
 version** in local setup and in the board toolbar for the island preview and
 multiplayer host lobby) with a stepper for every terrain type — wood, brick,
-wool, grain, ore, gold, volcano, desert, and sea — plus a fog toggle and a
-**Sabotage** toggle (default on). Assign exactly 42 tiles with at least 8 land
+wool, grain, ore, gold, volcano, desert, and sea — plus fog, **Sabotage** (default
+on), and **Tornado** (default off) toggles. Assign exactly 42 tiles with at least 8 land
 hexes; the dialog header tracks the tiles left, and the game cannot start until
 the mix is complete.
 
@@ -273,9 +273,20 @@ the mix is complete.
   opponent city to a settlement. Longest Route and victory checks recalculate
   immediately, and the board plays a visible destruction animation for all
   players.
+- **Tornado:** when enabled, a tornado starts on a random resource or gold hex.
+  On every rolled 7 it moves to one random adjacent hex — never a volcano and
+  never a hex holding the robber or pirate — and stays there. Where it lands,
+  every city on that hex's corners becomes a settlement, and every settlement,
+  road, and ship on that hex is destroyed (a player's last building is spared).
+  A landing on a sea hex hits the coastal buildings and routes on that hex. The
+  hex produces nothing (resources and gold) until the tornado moves on. The
+  robber and pirate cannot move onto its hex, and a Knight does not move it.
+  With fog, the tornado is hidden and harmless while its cell is under fog; it
+  appears when it steps onto a revealed hex or when its cell is explored. The
+  board shows the tornado sliding to its new hex and a destruction animation.
 
 The map code together with the configuration rebuilds the identical island:
-deep links carry both (`?map=…&variant=custom-world&wood=…&fog=1&sabotage=1`), and
+deep links carry both (`?map=…&variant=custom-world&wood=…&fog=1&sabotage=1&tornado=1`), and
 finished games record the configuration in the winner's profile history so
 **Replay map** restores it. Win at 12 points on your own turn.
 

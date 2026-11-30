@@ -30,7 +30,7 @@ export function computeSharedRollProduction(previous: PublicGame, next: PublicGa
 
   const producingTileIds: string[] = [];
   for (const tile of next.board.tiles) {
-    if (tile.number !== rolledNumber || tile.id === next.robberTileId) continue;
+    if (tile.number !== rolledNumber || tile.id === next.robberTileId || tile.id === next.tornadoTileId) continue;
     if (!isResource(tile.terrain) && tile.terrain !== "gold") continue;
     let hasAdjacentBuilding = false;
     for (const vertexId of tile.vertexIds) {
@@ -196,7 +196,7 @@ export function detectPlayerSabotages(
   playerId: string,
   allocateId: () => number,
 ): SabotageNoticeEvent[] {
-  if (previous.gameId !== next.gameId || next.activePlayerId === playerId) return [];
+  if (previous.gameId !== next.gameId || previous.tornadoTileId !== next.tornadoTileId || next.activePlayerId === playerId) return [];
   const events: SabotageNoticeEvent[] = [];
 
   for (const previousVertex of previous.board.vertices) {
