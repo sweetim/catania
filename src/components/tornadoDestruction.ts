@@ -30,7 +30,9 @@ export type TornadoBurstInput =
 export type TornadoImpactPuff = { horizontal: number; vertical: number; radius: number; delay: number };
 
 export const TORNADO_TRAVEL_DURATION = 800;
-export const TORNADO_FUNNEL_GROUND_OFFSET = 29;
+export const TORNADO_ENTER_DURATION = 520;
+export const TORNADO_FUNNEL_GROUND_HORIZONTAL_OFFSET = 15.6;
+export const TORNADO_FUNNEL_GROUND_OFFSET = 29.5;
 export const TORNADO_IMPACT_LIFETIME = 1150;
 export const TORNADO_BURST_LIFETIME = 1850;
 export const TORNADO_FRAGMENT_OUTLINE = "#3b1610";

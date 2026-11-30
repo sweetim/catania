@@ -4252,6 +4252,20 @@
   }
 }
 
+.board-tornado-downgrade-reveal {
+  animation: board-tornado-downgrade-reveal 1ms steps(1, end) calc(var(--piece-delay, 0ms) + 130ms) both;
+}
+
+@keyframes board-tornado-downgrade-reveal {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
 .board-tornado-fragments {
   animation: board-tornado-fragments-reveal 1ms steps(1, end) var(--piece-delay, 0ms) both;
 }
