@@ -3913,26 +3913,154 @@
   }
 }
 
-.board-tornado-spin {
+.board-tornado-sway {
   transform-box: fill-box;
-  transform-origin: center;
-  animation: board-tornado-spin 1.1s ease-in-out infinite;
+  transform-origin: 50% 100%;
+  animation: board-tornado-sway 3.2s ease-in-out infinite alternate;
 }
 
-@keyframes board-tornado-spin {
+@keyframes board-tornado-sway {
+  from {
+    transform: rotate(-1.3deg);
+  }
 
-  0%,
+  to {
+    transform: rotate(1.3deg);
+  }
+}
+
+.board-tornado-cap {
+  animation: board-tornado-cap-bob 2.4s ease-in-out infinite alternate;
+}
+
+@keyframes board-tornado-cap-bob {
+  from {
+    transform: translateY(-0.6px);
+  }
+
+  to {
+    transform: translateY(0.8px);
+  }
+}
+
+.board-tornado-streak {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: board-tornado-streak var(--streak-duration, 1.5s) linear var(--streak-delay, 0s) infinite;
+}
+
+@keyframes board-tornado-streak {
+  0% {
+    transform: translateX(calc(var(--sweep, 10px) * -1)) scaleX(0.55);
+    opacity: 0;
+  }
+
+  22% {
+    opacity: 1;
+  }
+
+  78% {
+    opacity: 1;
+  }
+
   100% {
-    transform: translateX(-2.2px) scaleX(0.94);
+    transform: translateX(var(--sweep, 10px)) scaleX(0.55);
+    opacity: 0;
+  }
+}
+
+.board-tornado-streak-dark {
+  animation-timing-function: ease-in-out;
+}
+
+.board-tornado-orbit {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: board-tornado-orbit var(--orbit-duration, 2.4s) linear infinite;
+}
+
+@keyframes board-tornado-orbit {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.board-tornado-dust {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: board-tornado-dust-breathe 2.6s ease-in-out infinite alternate;
+}
+
+@keyframes board-tornado-dust-breathe {
+  from {
+    transform: scale(0.94);
+    opacity: 0.72;
   }
 
-  50% {
-    transform: translateX(2.2px) scaleX(1.06);
+  to {
+    transform: scale(1.1);
+    opacity: 1;
   }
+}
+
+.board-tornado-halo {
+  animation: board-tornado-halo 2.2s ease-in-out infinite alternate;
+}
+
+@keyframes board-tornado-halo {
+  from {
+    opacity: 0.1;
+  }
+
+  to {
+    opacity: 0.2;
+  }
+}
+
+.board-tornado-cap-curl {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: board-tornado-cap-curl 2.8s ease-in-out infinite alternate;
+}
+
+@keyframes board-tornado-cap-curl {
+  from {
+    transform: translateX(-2px) scaleX(0.9);
+    opacity: 0.3;
+  }
+
+  to {
+    transform: translateX(2px) scaleX(1.05);
+    opacity: 0.6;
+  }
+}
+
+.board-tornado-cap-curl-late {
+  animation-delay: -1.3s;
+}
+
+.board-tornado-wisp {
+  animation: board-tornado-wisp 2.4s ease-in-out infinite alternate;
+}
+
+@keyframes board-tornado-wisp {
+  from {
+    opacity: 0.35;
+    transform: translate(0, 0);
+  }
+
+  to {
+    opacity: 0.8;
+    transform: translate(1.5px, -1px);
+  }
+}
+
+.board-tornado-wisp-late {
+  animation-delay: -1.1s;
 }
 
 .board-tornado-travel {
-  animation: board-tornado-travel 880ms cubic-bezier(0.45, 0.05, 0.55, 0.95) both;
+  animation: board-tornado-travel 800ms cubic-bezier(0.45, 0.05, 0.55, 0.95) both;
 }
 
 @keyframes board-tornado-travel {
@@ -3945,8 +4073,40 @@
   }
 }
 
+.board-tornado-lean {
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+  animation: board-tornado-lean 800ms ease-in-out both;
+}
+
+@keyframes board-tornado-lean {
+  0% {
+    transform: rotate(0deg);
+  }
+
+  30% {
+    transform: rotate(var(--tornado-lean, 0deg));
+  }
+
+  70% {
+    transform: rotate(var(--tornado-lean, 0deg));
+  }
+
+  100% {
+    transform: rotate(0deg);
+  }
+}
+
+.board-tornado-trail-puff {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: board-tornado-puff 460ms cubic-bezier(0.22, 0.8, 0.32, 1) var(--trail-delay, 0ms) both;
+}
+
 .board-tornado-enter {
-  animation: board-tornado-enter 520ms ease-out both;
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+  animation: board-tornado-enter 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 @keyframes board-tornado-enter {
@@ -3961,38 +4121,11 @@
   }
 }
 
-.board-tornado-wind-ring {
-  fill: none;
-  stroke: #eef4f6;
-  stroke-width: 3;
-  transform-box: fill-box;
-  transform-origin: center;
-  pointer-events: none;
-  animation: board-tornado-wind-ring 950ms cubic-bezier(0.16, 1, 0.3, 1) 800ms both;
+.board-tornado-hex-tint {
+  animation: board-tornado-hex-tint 160ms ease-out var(--impact-delay, 0ms) both;
 }
 
-@keyframes board-tornado-wind-ring {
-  0% {
-    opacity: 0;
-    transform: scale(0.5);
-  }
-
-  14% {
-    opacity: 0.9;
-    transform: scale(0.62);
-  }
-
-  100% {
-    opacity: 0;
-    transform: scale(2.5);
-  }
-}
-
-.board-tornado-impact {
-  animation: board-tornado-impact-reveal 1ms linear 800ms both;
-}
-
-@keyframes board-tornado-impact-reveal {
+@keyframes board-tornado-hex-tint {
   from {
     opacity: 0;
   }
@@ -4002,18 +4135,227 @@
   }
 }
 
-.board-tornado-burst .board-sabotage-ring,
-.board-tornado-burst .board-sabotage-piece,
-.board-tornado-burst .board-sabotage-emblem {
-  animation-delay: 800ms;
+.board-tornado-hex-shake {
+  animation: board-tornado-hex-shake 260ms linear var(--impact-delay, 0ms) both;
 }
 
-.board-tornado-burst .board-sabotage-shard {
-  animation-delay: 880ms;
+@keyframes board-tornado-hex-shake {
+  0% {
+    transform: translate(0, 0);
+  }
+
+  15% {
+    transform: translate(-2px, 0.8px);
+  }
+
+  35% {
+    transform: translate(2px, -1px);
+  }
+
+  55% {
+    transform: translate(-1.4px, 0.6px);
+  }
+
+  75% {
+    transform: translate(0.8px, -0.4px);
+  }
+
+  100% {
+    transform: translate(0, 0);
+  }
 }
 
-.board-tornado-burst .board-sabotage-ring-secondary {
-  animation-delay: 910ms;
+.board-tornado-dust-ring {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: board-tornado-dust-ring 680ms cubic-bezier(0.16, 1, 0.3, 1) var(--impact-delay, 0ms) both;
+}
+
+@keyframes board-tornado-dust-ring {
+  0% {
+    transform: scale(0.25);
+    opacity: 0;
+    stroke-width: 3.2;
+  }
+
+  12% {
+    opacity: 0.85;
+  }
+
+  100% {
+    transform: scale(1.9);
+    opacity: 0;
+    stroke-width: 0.6;
+  }
+}
+
+.board-tornado-dust-ring-late {
+  animation-delay: calc(var(--impact-delay, 0ms) + 90ms);
+  animation-duration: 720ms;
+}
+
+.board-tornado-puff {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: board-tornado-puff var(--puff-duration, 600ms) cubic-bezier(0.22, 0.8, 0.32, 1) var(--puff-delay, var(--impact-delay, 0ms)) both;
+}
+
+@keyframes board-tornado-puff {
+  0% {
+    transform: scale(0.3);
+    opacity: 0;
+  }
+
+  8% {
+    opacity: 0.85;
+  }
+
+  100% {
+    transform: scale(1.7);
+    opacity: 0;
+  }
+}
+
+.board-tornado-ghost {
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+  animation:
+    board-tornado-ghost-jolt 140ms ease-out var(--piece-delay, 0ms) both,
+    board-tornado-ghost-hide 1ms steps(1, end) calc(var(--piece-delay, 0ms) + 130ms) both;
+}
+
+@keyframes board-tornado-ghost-jolt {
+  0% {
+    transform: translate(0, 0) rotate(0deg);
+  }
+
+  30% {
+    transform: translate(-1.6px, -0.6px) rotate(-5deg);
+  }
+
+  65% {
+    transform: translate(1.4px, 0.4px) rotate(4deg);
+  }
+
+  100% {
+    transform: translate(-0.8px, 0) rotate(-2deg);
+  }
+}
+
+@keyframes board-tornado-ghost-hide {
+  from {
+    opacity: 1;
+  }
+
+  to {
+    opacity: 0;
+  }
+}
+
+.board-tornado-fragments {
+  animation: board-tornado-fragments-reveal 1ms steps(1, end) var(--piece-delay, 0ms) both;
+}
+
+@keyframes board-tornado-fragments-reveal {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+.board-tornado-crack-flash {
+  animation: board-tornado-crack-flash 90ms ease-out var(--piece-delay, 0ms) both;
+}
+
+@keyframes board-tornado-crack-flash {
+  0% {
+    opacity: 0;
+  }
+
+  12% {
+    opacity: 0.9;
+  }
+
+  100% {
+    opacity: 0;
+  }
+}
+
+.board-tornado-fragment-path {
+  animation: board-tornado-fragment-path 1000ms linear var(--fragment-delay, 0ms) both;
+}
+
+@keyframes board-tornado-fragment-path {
+  0% {
+    transform: translate(var(--fx, 0px), var(--fy, 0px));
+    opacity: 1;
+    animation-timing-function: cubic-bezier(0.3, 0.7, 0.4, 1);
+  }
+
+  12% {
+    transform: translate(calc(var(--fx, 0px) + var(--sx, 0px)), calc(var(--fy, 0px) + var(--sy, 0px)));
+    opacity: 1;
+    animation-timing-function: linear;
+  }
+
+  32% {
+    transform: translate(var(--p1x, 0px), var(--p1y, 0px));
+    animation-timing-function: linear;
+  }
+
+  54% {
+    transform: translate(var(--p2x, 0px), var(--p2y, 0px));
+    opacity: 0.95;
+    animation-timing-function: linear;
+  }
+
+  74% {
+    transform: translate(var(--p3x, 0px), var(--p3y, 0px));
+    opacity: 0.6;
+    animation-timing-function: linear;
+  }
+
+  100% {
+    transform: translate(var(--p4x, 0px), var(--p4y, -30px));
+    opacity: 0;
+  }
+}
+
+.board-tornado-fragment-spin {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: board-tornado-fragment-spin 1000ms linear var(--fragment-delay, 0ms) both;
+}
+
+@keyframes board-tornado-fragment-spin {
+  0% {
+    transform: rotate(0deg) scale(1);
+  }
+
+  40% {
+    transform: rotate(calc(var(--spin, 420deg) * 0.45)) scale(0.72);
+  }
+
+  100% {
+    transform: rotate(var(--spin, 420deg)) scale(0.22);
+  }
+}
+
+.board-tornado-burst-lifetime {
+  animation: board-tornado-burst-lifetime var(--burst-lifetime, 1850ms) linear var(--piece-delay, 0ms) both;
+}
+
+@keyframes board-tornado-burst-lifetime {
+  from {
+    opacity: 1;
+  }
+
+  to {
+    opacity: 1;
+  }
 }
 
 .board-harbor-reveal {
@@ -5416,8 +5758,9 @@
   .board-volcano-destroyed-piece,
   .board-volcano-debris-shard,
   .board-volcano-ash-puff,
-  .board-tornado-wind-ring,
-  .board-tornado-burst,
+  .board-tornado-impact-fx,
+  .board-tornado-piece,
+  .board-tornado-trail,
   .confetti-layer,
   .victory-card::after,
   .victory-emblem::after,
