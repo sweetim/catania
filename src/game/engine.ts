@@ -105,7 +105,14 @@ export function createGame(profiles: Pick<Player, "name" | "color" | "control">[
 type PlacementState = Pick<GameState, "board" | "activePlayerId" | "phase"> & {
   players: Pick<Player, "id">[];
   pirateTileId?: string | null;
+  tornadoTileId?: string | null;
 };
+
+function visibleTornadoTileId(state: Pick<PlacementState, "board" | "tornadoTileId">): string | null {
+  if (!state.tornadoTileId) return null;
+  const tile = state.board.tiles.find(candidate => candidate.id === state.tornadoTileId);
+  return tile && tile.terrain !== "fog" ? tile.id : null;
+}
 
 function pieceCount(state: Pick<GameState, "board">, playerId: string, kind: "road" | "ship" | "settlement" | "city"): number {
   return kind === "road" || kind === "ship"
@@ -129,8 +136,10 @@ export function legalSettlementVertices(state: PlacementState, playerId: string)
     (!revealedSetup && !["setup-settlement", "actions"].includes(state.phase.type)) || pieceCount(state, playerId, "settlement") >= 5) return [];
   const blockedVertices = new Set(blockedSettlementVertices(state.board));
   const selectedTileId = state.phase.type === "setup-settlement" ? state.phase.tileId : undefined;
+  const blockedTornadoTileId = state.phase.type === "setup-settlement" || revealedSetup ? visibleTornadoTileId(state) : null;
   return state.board.vertices.filter(vertex => {
     if (vertex.building || blockedVertices.has(vertex.id)) return false;
+    if (blockedTornadoTileId !== null && vertex.tileIds.includes(blockedTornadoTileId)) return false;
     const land = state.board.tiles.filter(tile => vertex.tileIds.includes(tile.id) && isLand(tile.terrain));
     if (isFogBoard(state.board) && state.phase.type === "setup-settlement") {
       return land.some(tile => tile.id === selectedTileId);
@@ -151,8 +160,9 @@ export function legalSetupRevealTiles(state: PlacementState, playerId: string): 
   const availableVertices = new Set(state.board.vertices.filter(vertex => !vertex.building && !blockedVertices.has(vertex.id)).map(vertex => vertex.id));
   const tiles = state.board.tiles.filter(tile => tile.vertexIds.some(id => availableVertices.has(id)));
   const fog = tiles.filter(tile => tile.terrain === "fog");
+  const blockedTornadoTileId = visibleTornadoTileId(state);
   return (fog.length || pieceCount(state, playerId, "settlement") > 0
-    ? fog : tiles.filter(tile => isLand(tile.terrain))).map(tile => tile.id);
+    ? fog : tiles.filter(tile => isLand(tile.terrain) && tile.id !== blockedTornadoTileId)).map(tile => tile.id);
 }
 
 export function legalCityVertices(state: PlacementState, playerId: string): string[] {
@@ -179,7 +189,9 @@ function legalRouteEdges(state: PlacementState, playerId: string, kind: "road" |
     if (kind === "road" ? isSeafarers(state.board.variant) && !tiles.some(tile => isLand(tile.terrain)) :
       !tiles.some(tile => tile.terrain === "sea" || tile.terrain === "fog") || tiles.some(tile => tile.id === state.pirateTileId)) return false;
     if (state.phase.type === "setup-road") {
+      const blockedTornadoTileId = visibleTornadoTileId(state);
       return edge.vertexIds.includes(state.phase.vertexId) &&
+        !tiles.some(tile => tile.id === blockedTornadoTileId) &&
         (!isFogBoard(state.board) || tiles.some(tile => isLand(tile.terrain)));
     }
     return edge.vertexIds.some(vertexId => {
@@ -629,6 +641,11 @@ export function applyAction(
       const gold = tile.terrain === "fog" ? discoverFogTiles(state, player, [tile]) : 0;
       if (tile.terrain === "sea") {
         state.log.push({ key: "{player} finds sea. Choose another starting cell.", parameters: { player: player.name } });
+        return;
+      }
+      if (tile.id === state.tornadoTileId) {
+        state.log.push({ key: "{player} finds the tornado. Choose another starting cell.", parameters: { player: player.name } });
+        resolveExplorationGold(state, playerId, gold);
         return;
       }
       state.phase = { type: "setup-settlement", tileId: tile.id };

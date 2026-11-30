@@ -22,7 +22,7 @@ import {
   UsersIcon,
   WarningIcon,
 } from "./components/Icons";
-import { Board, useFogRevealHistory } from "./components/Board";
+import { Board, resetBoardMotionHistory, useBoardMotionHistory, useFogRevealHistory } from "./components/Board";
 import { MapSeedControls } from "./components/MapSeedControls";
 import { BoardSettingsDialog, useBoardSettings } from "./components/BoardSettings";
 import { CustomMapConfigDialog } from "./components/CustomMapConfigPanel";
@@ -214,6 +214,7 @@ export function App() {
   const [homeView, setHomeView] = useState<"setup" | "island">(savedMap ? "island" : "setup");
   const [game, setGame] = useState<GameState | null>(null);
   const fogRevealHistory = useFogRevealHistory();
+  const boardMotionHistory = useBoardMotionHistory();
   const initialGame = useRef<{ state: GameState; mapSeed: string } | null>(null);
   const [victoryDismissed, setVictoryDismissed] = useState(false);
   const [rollPresentation, setRollPresentation] = useState<RollPresentation | null>(null);
@@ -432,6 +433,7 @@ export function App() {
     fogRevealHistory.current.generations.clear();
     fogRevealHistory.current.completedVeils.clear();
     fogRevealHistory.current.version++;
+    resetBoardMotionHistory(boardMotionHistory);
     setGameMapSeed(mapSeed);
     setGameInstanceId(generateIdentifier());
     setGameProfileId(profileState.activeId);
@@ -1178,6 +1180,7 @@ export function App() {
               <Board
                 board={game.board}
                 fogRevealHistory={fogRevealHistory}
+                boardMotionHistory={boardMotionHistory}
                 players={game.players}
                 robberTileId={game.robberTileId}
                 pirateTileId={game.pirateTileId}
@@ -1275,6 +1278,7 @@ export function App() {
                   <Board
                     board={game.board}
                     fogRevealHistory={fogRevealHistory}
+                    boardMotionHistory={boardMotionHistory}
                     players={game.players}
                     robberTileId={game.robberTileId}
                     pirateTileId={game.pirateTileId}
@@ -1767,7 +1771,7 @@ export function App() {
               <RollSummary seafarers={isSeafarers(game.variant)} outcome={rollPresentation?.outcome} stage={rollPresentation?.stage} />
               <BankSupply resources={game.bank} developmentCards={game.developmentDeck.length} />
             </div>
-            <Board board={game.board} fogRevealHistory={fogRevealHistory} players={game.players} robberTileId={game.robberTileId} pirateTileId={game.pirateTileId} showBlockedSettlementLocations={showBlockedSettlementLocations} fillBoardWithWater={fillBoardWithWater} producingTileIds={producingTileIds} rolledNumber={rolledNumber} onChangeTheme={() => setDialog("theme")} interactive={false} compact fit victoryTarget={victoryTarget(game.variant)} />
+            <Board board={game.board} fogRevealHistory={fogRevealHistory} boardMotionHistory={boardMotionHistory} players={game.players} robberTileId={game.robberTileId} pirateTileId={game.pirateTileId} tornadoTileId={game.tornadoTileId} lastEruption={game.lastEruption ?? null} showBlockedSettlementLocations={showBlockedSettlementLocations} fillBoardWithWater={fillBoardWithWater} producingTileIds={producingTileIds} rolledNumber={rolledNumber} onChangeTheme={() => setDialog("theme")} interactive={false} compact fit victoryTarget={victoryTarget(game.variant)} />
             {error && <p role="alert" className="mt-4 text-sm text-clay">{errorText}</p>}
           </main>
         )}

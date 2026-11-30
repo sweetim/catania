@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { adjacentTiles, createBoard, isResource, seededRandom, underlyingTerrain } from "../../src/game/board";
 import { chooseComputerAction } from "../../src/game/computer";
 import {
-  applyAction, COSTS, createGame, emptyResources, getLongestRoadLength, getScore, hasLegalSabotageTarget, legalRobberOrPirateTiles,
+  applyAction, COSTS, createGame, emptyResources, getLongestRoadLength, getScore, hasLegalSabotageTarget, legalRoadEdges, legalRobberOrPirateTiles,
   legalSabotageEdges, legalSabotageVertices, legalSettlementVertices, legalSetupRevealTiles, RESOURCES,
 } from "../../src/game/engine";
 import {
@@ -929,5 +929,81 @@ describe("Custom World Tornado", () => {
     expect(next.board.vertices.filter(vertex => vertex.building?.playerId === humanId)).toHaveLength(1);
     expect(detectPlayerSabotages(previous, next, humanId, () => 1)).toEqual([]);
     expect(parseServerMessage({ type: "snapshot", snapshot: room.snapshot("phone-1") })).toEqual({ type: "snapshot", snapshot: room.snapshot("phone-1") });
+  });
+
+  test("disallows initial settlement and border-road placement on the tornado hex while allowing post-setup builds", () => {
+    const state = createGame(profiles, randomFromSeed(1), undefined, "custom-world", 12, tornadoConfig);
+    const tornadoTile = tileOf(state, state.tornadoTileId);
+    const tornadoBorderEdges = state.board.edges.filter(edge => edge.vertexIds.every(id => tornadoTile.vertexIds.includes(id)));
+    expect(tornadoBorderEdges).toHaveLength(6);
+
+    const legalVertices = legalSettlementVertices(state, state.activePlayerId);
+    for (const cornerId of tornadoTile.vertexIds) {
+      expect(legalVertices).not.toContain(cornerId);
+    }
+    expect(() => applyAction(state, state.activePlayerId, { type: "place-settlement", vertexId: tornadoTile.vertexIds[0]! }))
+      .toThrow("Choose an empty legal intersection");
+
+    // Pick a setup corner whose outer edge shares one vertex with the tornado hex; only border edges of the tornado hex are blocked.
+    const adjacentOutsideVertex = state.board.vertices.find(vertex =>
+      legalVertices.includes(vertex.id) &&
+      vertex.edgeIds.some(edgeId => {
+        const edge = state.board.edges.find(candidate => candidate.id === edgeId)!;
+        return edge.vertexIds.some(otherId => tornadoTile.vertexIds.includes(otherId));
+      }),
+    )!;
+    const afterSettlement = applyAction(state, state.activePlayerId, { type: "place-settlement", vertexId: adjacentOutsideVertex.id });
+    const setupRoads = legalRoadEdges(afterSettlement, afterSettlement.activePlayerId);
+    expect(setupRoads.length).toBeGreaterThan(0);
+    for (const borderEdge of tornadoBorderEdges) {
+      expect(setupRoads).not.toContain(borderEdge.id);
+    }
+
+    // Even if a vertex on the tornado hex were placed in setup-road state, only the 6 border edges of the tornado hex are excluded.
+    const syntheticSetupRoad = structuredClone(state);
+    syntheticSetupRoad.phase = { type: "setup-road", vertexId: tornadoTile.vertexIds[0]! };
+    const roadOptionsFromCorner = legalRoadEdges(syntheticSetupRoad, syntheticSetupRoad.activePlayerId);
+    for (const borderEdge of tornadoBorderEdges) {
+      expect(roadOptionsFromCorner).not.toContain(borderEdge.id);
+    }
+    expect(roadOptionsFromCorner.length).toBeGreaterThan(0);
+
+    // Normal post-setup actions remain allowed on the tornado hex.
+    const postSetup = finishTornadoSetup();
+    clearPieces(postSetup);
+    postSetup.phase = { type: "actions" };
+    const reachableVertex = postSetup.board.vertices.find(vertex =>
+      tileOf(postSetup, postSetup.tornadoTileId).vertexIds.includes(vertex.id))!;
+    const anchorEdge = postSetup.board.edges.find(edge =>
+      edge.vertexIds.includes(reachableVertex.id) &&
+      edge.vertexIds.every(id => tileOf(postSetup, postSetup.tornadoTileId).vertexIds.includes(id)))!;
+    const neighborVertexId = anchorEdge.vertexIds.find(id => id !== reachableVertex.id)!;
+    const feederEdge = postSetup.board.edges.find(edge =>
+      edge.vertexIds.includes(neighborVertexId) && edge.id !== anchorEdge.id)!;
+    feederEdge.playerId = postSetup.activePlayerId;
+    delete feederEdge.kind;
+    expect(legalRoadEdges(postSetup, postSetup.activePlayerId)).toContain(anchorEdge.id);
+    anchorEdge.playerId = postSetup.activePlayerId;
+    delete anchorEdge.kind;
+    expect(legalSettlementVertices(postSetup, postSetup.activePlayerId)).toContain(reachableVertex.id);
+  });
+
+  test("revealing the hidden tornado cell during fog setup keeps setup-reveal active until another cell is chosen", () => {
+    const state = createGame(profiles, randomFromSeed(41), undefined, "custom-world", 12, configWith({ tornado: true, fog: true }));
+    const tornadoId = state.tornadoTileId!;
+    const actor = state.activePlayerId;
+    expect(legalSetupRevealTiles(state, actor)).toContain(tornadoId);
+
+    let afterReveal = applyAction(state, actor, { type: "reveal-tile", tileId: tornadoId });
+    expect(afterReveal.log.some(entry => entry.key === "{player} finds the tornado. Choose another starting cell.")).toBe(true);
+    if (afterReveal.phase.type === "gold") {
+      afterReveal = applyAction(afterReveal, actor, { type: "choose-gold", resources: { wood: 1, brick: 0, wool: 0, grain: 0, ore: 0 } });
+    }
+    expect(afterReveal.phase).toEqual({ type: "setup-reveal" });
+    expect(legalSetupRevealTiles(afterReveal, actor)).not.toContain(tornadoId);
+    const tornadoTile = tileOf(afterReveal, tornadoId);
+    for (const cornerId of tornadoTile.vertexIds) {
+      expect(legalSettlementVertices(afterReveal, actor)).not.toContain(cornerId);
+    }
   });
 });

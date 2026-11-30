@@ -24,13 +24,16 @@ export type TornadoBurstPlan = {
 };
 
 export type TornadoBurstInput =
-  | { kind: "settlement" | "city"; playerColor: string; position: Point; funnel: Point; order: number; seed: number }
-  | { kind: "road" | "ship"; playerColor: string; position: Point; funnel: Point; order: number; seed: number; rotation: number; route: { start: Point; end: Point } };
+  | { kind: "settlement" | "city"; playerColor: string; position: Point; funnel: Point; impactDelay: number; order: number; seed: number }
+  | { kind: "road" | "ship"; playerColor: string; position: Point; funnel: Point; impactDelay: number; order: number; seed: number; rotation: number; route: { start: Point; end: Point } };
 
 export type TornadoImpactPuff = { horizontal: number; vertical: number; radius: number; delay: number };
 
 export const TORNADO_TRAVEL_DURATION = 800;
-export const TORNADO_FUNNEL_GROUND_OFFSET = 29;
+export const TORNADO_ENTER_DURATION = 520;
+export const TORNADO_SHATTER_DELAY = 130;
+export const TORNADO_FUNNEL_GROUND_HORIZONTAL_OFFSET = 15.6;
+export const TORNADO_FUNNEL_GROUND_OFFSET = 29.5;
 export const TORNADO_IMPACT_LIFETIME = 1150;
 export const TORNADO_BURST_LIFETIME = 1850;
 export const TORNADO_FRAGMENT_OUTLINE = "#3b1610";
@@ -38,10 +41,10 @@ export const TORNADO_FRAGMENT_OUTLINE = "#3b1610";
 const CREAM_FRAGMENT = "#fff7df";
 const SHIP_SCALE = 0.65;
 const SPIRAL_SAMPLES = [0.12, 0.477, 0.705, 1] as const;
-const SCATTER_REACH = { minimum: 1.2, span: 1.6 };
-const SCATTER_TANGENTIAL = { minimum: 0.6, span: 1.2 };
+const SCATTER_REACH = { minimum: 2.2, span: 2.2 };
+const SCATTER_TANGENTIAL = { minimum: 1.0, span: 1.5 };
 const SCATTER_JITTER = 0.8;
-const FRAGMENT_STAGGER_STEP = 9;
+const FRAGMENT_STAGGER_STEP = 3;
 
 const SETTLEMENT_FRAGMENTS: readonly FragmentSource[] = [
   { role: "player", points: [[-13.3, -1.6], [-3.5, -14], [0, -11], [-6, -1.6]] },
@@ -164,7 +167,7 @@ export function roadDirectionAngle(start: Point, end: Point) {
 
 function planFragment(
   source: { points: readonly Coordinate[]; role: FragmentRole },
-  context: { index: number; rotation: number; scale: number; playerColor: string; funnel: Point; random: () => number },
+  context: { index: number; rotation: number; scale: number; playerColor: string; funnel: Point; shatterDelay: number; random: () => number },
 ): TornadoFragment {
   const rotated = rotatePoints(source.points, context.rotation, context.scale);
   const centroid = polygonCentroid(rotated);
@@ -192,12 +195,12 @@ function planFragment(
     };
   });
   const spin = -(300 + context.random() * 280);
-  const stagger = Math.round(context.index * FRAGMENT_STAGGER_STEP + context.random() * 20);
+  const stagger = Math.round(context.index * FRAGMENT_STAGGER_STEP + context.random() * 10);
   const style = {
     "--fx": formatLength(centroid.x),
     "--fy": formatLength(centroid.y),
-    "--sx": formatLength(scatterX),
-    "--sy": formatLength(scatterY),
+    "--scatter-x": formatLength(centroid.x + scatterX),
+    "--scatter-y": formatLength(centroid.y + scatterY),
     "--p1x": formatLength(spiral[0]!.x),
     "--p1y": formatLength(spiral[0]!.y),
     "--p2x": formatLength(spiral[1]!.x),
@@ -207,7 +210,8 @@ function planFragment(
     "--p4x": formatLength(spiral[3]!.x),
     "--p4y": formatLength(spiral[3]!.y),
     "--spin": `${Math.round(spin)}deg`,
-    "--fragment-delay": `calc(var(--piece-delay) + ${stagger}ms)`,
+    "--spin-mid": `${Math.round(spin * 0.45)}deg`,
+    "--fragment-delay": `${context.shatterDelay + stagger}ms`,
   } as CSSProperties;
   return {
     points: rotated.map(point => `${formatNumber(point.x - centroid.x)},${formatNumber(point.y - centroid.y)}`).join(" "),
@@ -228,7 +232,8 @@ export function planTornadoBurst(input: TornadoBurstInput): TornadoBurstPlan {
     .otherwise(() => ({ rotation: 0, scale: 1, route: null }));
   const random = createRandom(input.seed);
   const pieceDelay = 80 + input.order * 40 + Math.floor(random() * 24);
-  const context = { rotation, scale, playerColor: input.playerColor, funnel: { x: input.funnel.x - input.position.x, y: input.funnel.y - input.position.y }, random };
+  const shatterDelay = input.impactDelay + pieceDelay + TORNADO_SHATTER_DELAY;
+  const context = { rotation, scale, playerColor: input.playerColor, funnel: { x: input.funnel.x - input.position.x, y: input.funnel.y - input.position.y }, shatterDelay, random };
   const isRoute = isTornadoRoute(input.kind);
   const fragments = (isRoute ? ROAD_FRAGMENTS : SETTLEMENT_FRAGMENTS).map((fragment, index) => planFragment(fragment, { ...context, index }));
   const debrisVerticalOffset = isRoute ? 0 : 7;

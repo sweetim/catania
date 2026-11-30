@@ -4190,7 +4190,7 @@
 }
 
 .board-tornado-dust-ring-late {
-  animation-delay: calc(var(--impact-delay, 0ms) + 90ms);
+  animation-delay: var(--dust-ring-delay, 90ms);
   animation-duration: 720ms;
 }
 
@@ -4219,44 +4219,42 @@
 .board-tornado-ghost {
   transform-box: fill-box;
   transform-origin: 50% 100%;
-  animation:
-    board-tornado-ghost-jolt 140ms ease-out var(--piece-delay, 0ms) both,
-    board-tornado-ghost-hide 1ms steps(1, end) calc(var(--piece-delay, 0ms) + 130ms) both;
+  animation: board-tornado-ghost 140ms linear var(--piece-delay, 0ms) both;
 }
 
-@keyframes board-tornado-ghost-jolt {
+@keyframes board-tornado-ghost {
   0% {
     transform: translate(0, 0) rotate(0deg);
+    opacity: 1;
   }
 
   30% {
     transform: translate(-1.6px, -0.6px) rotate(-5deg);
+    opacity: 1;
   }
 
   65% {
     transform: translate(1.4px, 0.4px) rotate(4deg);
-  }
-
-  100% {
-    transform: translate(-0.8px, 0) rotate(-2deg);
-  }
-}
-
-@keyframes board-tornado-ghost-hide {
-  from {
     opacity: 1;
   }
 
-  to {
+  93% {
+    transform: translate(0, 0) rotate(0deg);
+    opacity: 1;
+  }
+
+  100% {
+    transform: translate(0, 0) rotate(0deg);
     opacity: 0;
   }
 }
 
-.board-tornado-fragments {
-  animation: board-tornado-fragments-reveal 1ms steps(1, end) var(--piece-delay, 0ms) both;
+.board-tornado-downgrade-reveal {
+  opacity: 0;
+  animation: board-tornado-downgrade-reveal 20ms linear var(--shatter-delay, 0ms) both;
 }
 
-@keyframes board-tornado-fragments-reveal {
+@keyframes board-tornado-downgrade-reveal {
   from {
     opacity: 0;
   }
@@ -4267,7 +4265,8 @@
 }
 
 .board-tornado-crack-flash {
-  animation: board-tornado-crack-flash 90ms ease-out var(--piece-delay, 0ms) both;
+  opacity: 0;
+  animation: board-tornado-crack-flash 90ms ease-out var(--shatter-delay, 0ms) both;
 }
 
 @keyframes board-tornado-crack-flash {
@@ -4285,34 +4284,42 @@
 }
 
 .board-tornado-fragment-path {
-  animation: board-tornado-fragment-path 1000ms linear var(--fragment-delay, 0ms) both;
+  opacity: 0;
+  animation: board-tornado-fragment-path 1050ms linear var(--fragment-delay, 0ms) both;
 }
 
 @keyframes board-tornado-fragment-path {
   0% {
     transform: translate(var(--fx, 0px), var(--fy, 0px));
-    opacity: 1;
-    animation-timing-function: cubic-bezier(0.3, 0.7, 0.4, 1);
+    opacity: 0;
+    animation-timing-function: linear;
   }
 
-  12% {
-    transform: translate(calc(var(--fx, 0px) + var(--sx, 0px)), calc(var(--fy, 0px) + var(--sy, 0px)));
+  1% {
+    transform: translate(var(--fx, 0px), var(--fy, 0px));
+    opacity: 1;
+    animation-timing-function: cubic-bezier(0.25, 0.8, 0.35, 1);
+  }
+
+  16% {
+    transform: translate(var(--scatter-x, 0px), var(--scatter-y, 0px));
     opacity: 1;
     animation-timing-function: linear;
   }
 
-  32% {
+  35% {
     transform: translate(var(--p1x, 0px), var(--p1y, 0px));
+    opacity: 1;
     animation-timing-function: linear;
   }
 
-  54% {
+  56% {
     transform: translate(var(--p2x, 0px), var(--p2y, 0px));
     opacity: 0.95;
     animation-timing-function: linear;
   }
 
-  74% {
+  76% {
     transform: translate(var(--p3x, 0px), var(--p3y, 0px));
     opacity: 0.6;
     animation-timing-function: linear;
@@ -4327,7 +4334,7 @@
 .board-tornado-fragment-spin {
   transform-box: fill-box;
   transform-origin: center;
-  animation: board-tornado-fragment-spin 1000ms linear var(--fragment-delay, 0ms) both;
+  animation: board-tornado-fragment-spin 1050ms linear var(--fragment-delay, 0ms) both;
 }
 
 @keyframes board-tornado-fragment-spin {
@@ -4336,7 +4343,7 @@
   }
 
   40% {
-    transform: rotate(calc(var(--spin, 420deg) * 0.45)) scale(0.72);
+    transform: rotate(var(--spin-mid, 189deg)) scale(0.72);
   }
 
   100% {

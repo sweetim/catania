@@ -14,6 +14,7 @@ export const gameMessages = {
   "{player} explores a fog hex.": "{player}が霧のタイルを探索しました。",
   "Choose an available starting cell.": "選択可能な初期配置のタイルを選んでください。",
   "{player} finds sea. Choose another starting cell.": "{player}が海を発見しました。別の初期配置のタイルを選んでください。",
+  "{player} finds the tornado. Choose another starting cell.": "{player}が竜巻を発見しました。別の初期配置のタイルを選んでください。",
   "The board must match the selected game version.": "選択したゲームの種類に合う盤面を使用してください。",
   "The game version can only be changed in the lobby.": "ゲームの種類はロビーでのみ変更できます。",
   "{player} builds a ship.": "{player}が船を建造しました。",
