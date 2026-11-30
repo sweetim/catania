@@ -4220,7 +4220,7 @@
   transform-box: fill-box;
   transform-origin: 50% 100%;
   animation:
-    board-tornado-ghost-jolt 140ms ease-out var(--piece-delay, 0ms) both,
+    board-tornado-ghost-jolt 130ms ease-out var(--piece-delay, 0ms) both,
     board-tornado-ghost-hide 1ms steps(1, end) calc(var(--piece-delay, 0ms) + 130ms) both;
 }
 
@@ -4238,7 +4238,7 @@
   }
 
   100% {
-    transform: translate(-0.8px, 0) rotate(-2deg);
+    transform: translate(0, 0) rotate(0deg);
   }
 }
 
@@ -4267,7 +4267,7 @@
 }
 
 .board-tornado-fragments {
-  animation: board-tornado-fragments-reveal 1ms steps(1, end) var(--piece-delay, 0ms) both;
+  animation: board-tornado-fragments-reveal 1ms steps(1, end) calc(var(--piece-delay, 0ms) + 130ms) both;
 }
 
 @keyframes board-tornado-fragments-reveal {
@@ -4281,7 +4281,7 @@
 }
 
 .board-tornado-crack-flash {
-  animation: board-tornado-crack-flash 90ms ease-out var(--piece-delay, 0ms) both;
+  animation: board-tornado-crack-flash 90ms ease-out calc(var(--piece-delay, 0ms) + 130ms) both;
 }
 
 @keyframes board-tornado-crack-flash {

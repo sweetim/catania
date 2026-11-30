@@ -31,6 +31,7 @@ export type TornadoImpactPuff = { horizontal: number; vertical: number; radius: 
 
 export const TORNADO_TRAVEL_DURATION = 800;
 export const TORNADO_ENTER_DURATION = 520;
+export const TORNADO_SHATTER_DELAY = 130;
 export const TORNADO_FUNNEL_GROUND_HORIZONTAL_OFFSET = 15.6;
 export const TORNADO_FUNNEL_GROUND_OFFSET = 29.5;
 export const TORNADO_IMPACT_LIFETIME = 1150;
@@ -43,7 +44,7 @@ const SPIRAL_SAMPLES = [0.12, 0.477, 0.705, 1] as const;
 const SCATTER_REACH = { minimum: 1.2, span: 1.6 };
 const SCATTER_TANGENTIAL = { minimum: 0.6, span: 1.2 };
 const SCATTER_JITTER = 0.8;
-const FRAGMENT_STAGGER_STEP = 9;
+const FRAGMENT_STAGGER_STEP = 3;
 
 const SETTLEMENT_FRAGMENTS: readonly FragmentSource[] = [
   { role: "player", points: [[-13.3, -1.6], [-3.5, -14], [0, -11], [-6, -1.6]] },
@@ -194,7 +195,7 @@ function planFragment(
     };
   });
   const spin = -(300 + context.random() * 280);
-  const stagger = Math.round(context.index * FRAGMENT_STAGGER_STEP + context.random() * 20);
+  const stagger = Math.round(context.index * FRAGMENT_STAGGER_STEP + context.random() * 10);
   const style = {
     "--fx": formatLength(centroid.x),
     "--fy": formatLength(centroid.y),
@@ -209,7 +210,7 @@ function planFragment(
     "--p4x": formatLength(spiral[3]!.x),
     "--p4y": formatLength(spiral[3]!.y),
     "--spin": `${Math.round(spin)}deg`,
-    "--fragment-delay": `calc(var(--piece-delay) + ${stagger}ms)`,
+    "--fragment-delay": `calc(var(--piece-delay) + ${TORNADO_SHATTER_DELAY + stagger}ms)`,
   } as CSSProperties;
   return {
     points: rotated.map(point => `${formatNumber(point.x - centroid.x)},${formatNumber(point.y - centroid.y)}`).join(" "),

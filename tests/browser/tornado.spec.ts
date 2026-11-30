@@ -125,7 +125,7 @@ async function openCustomMapDialog(page: Page) {
   return dialog;
 }
 
-/** Starts a three-human Custom World game whose first settlements sit on alternating corners of the tornado's starting hex. */
+/** Starts a three-human Custom World game, verifies tornado setup exclusion, and places destructible pieces on an adjacent hex. */
 async function startTornadoGame(page: Page) {
   const config = tornadoConfig();
   await page.goto(deepLink(config));
@@ -135,29 +135,43 @@ async function startTornadoGame(page: Page) {
 
   const board = createBoard(seededRandom(TORNADO_MAP_CODE), "custom-world", config);
   let state = createGame(PROFILES, lcgFromSeed(RANDOM_SEED), board, "custom-world", 12, config);
-  const tornadoCorners = board.tiles.find(tile => tile.id === state.tornadoTileId)!.vertexIds;
-  const firstCornerByPlayer = new Map(state.players.map((player, index) => [player.id, tornadoCorners[index * 2]!]));
+  const startTile = board.tiles.find(tile => tile.id === state.tornadoTileId)!;
+  const tornadoCorners = startTile.vertexIds;
+  const reachable = adjacentTiles(board, startTile).filter(tile =>
+    underlyingTerrain(board, tile) !== "volcano" && tile.id !== state.robberTileId && tile.id !== state.pirateTileId);
+  const dice = ([[1, 6], [2, 5], [3, 4], [4, 3], [5, 2], [6, 1]] as [number, number][]).find(([first]) => {
+    const landing = reachable[Math.floor(((first! - 0.5) / 6) * reachable.length)];
+    return landing !== undefined && (isResource(landing.terrain) || landing.terrain === "gold");
+  })!;
+  const destination = reachable[Math.floor(((dice[0] - 0.5) / 6) * reachable.length)]!;
+  const targetCorners = destination.vertexIds.filter(id => !tornadoCorners.includes(id));
 
   await seedBrowserRandom(page, RANDOM_SEED);
   await page.getByRole("button", { name: "Let's settle in", exact: true }).click();
 
+  let checkedTornadoExclusion = false;
   while (state.phase.type.startsWith("setup")) {
     await revealHand(page);
     await showView(page, "board");
     const actor = state.activePlayerId;
-    const isFirstPlacement = state.setupIndex < state.players.length;
+    const isTargetPlacement = state.setupIndex === 0;
+    if (!checkedTornadoExclusion) {
+      for (const cornerId of tornadoCorners) {
+        await expect(page.getByRole("button", { name: `Place settlement at ${cornerId}`, exact: true })).toHaveCount(0);
+      }
+      checkedTornadoExclusion = true;
+    }
     const legalVertices = legalSettlementVertices(state, actor);
-    const plannedCorner = isFirstPlacement ? firstCornerByPlayer.get(actor) : undefined;
-    const vertexId = plannedCorner && legalVertices.includes(plannedCorner)
-      ? plannedCorner
-      : legalVertices.find(id => !tornadoCorners.includes(id)) ?? legalVertices[0]!;
+    const vertexId = (isTargetPlacement
+      ? targetCorners.find(id => legalVertices.includes(id))
+      : legalVertices.find(id => !destination.vertexIds.includes(id))) ?? legalVertices[0]!;
     await page.getByRole("button", { name: `Place settlement at ${vertexId}`, exact: true }).click();
     await page.getByRole("button", { name: "Confirm placement", exact: true }).click();
     state = applyAction(state, actor, { type: "place-settlement", vertexId });
 
     const legalRoads = legalRoadEdges(state, actor);
-    const edgeId = (isFirstPlacement
-      ? legalRoads.find(id => board.edges.find(candidate => candidate.id === id)!.vertexIds.every(id => tornadoCorners.includes(id)))
+    const edgeId = (isTargetPlacement
+      ? legalRoads.find(id => board.edges.find(candidate => candidate.id === id)!.vertexIds.every(v => destination.vertexIds.includes(v)))
       : undefined) ?? legalRoads[0]!;
     await page.getByRole("button", { name: `Build road at ${edgeId}`, exact: true }).click();
     const roadChoice = page.getByRole("button", { name: "Build road", exact: true });
@@ -168,7 +182,7 @@ async function startTornadoGame(page: Page) {
     }
     state = applyAction(state, actor, { type: "place-road", edgeId });
   }
-  return { board, state, tornadoCorners, setState(next: GameState) { state = next; } };
+  return { board, state, tornadoCorners, dice, destination, setState(next: GameState) { state = next; } };
 }
 
 test("Custom World setup offers the Tornado toggle and Help explains it only while enabled", { tag: "@desktop-only" }, async ({ page }) => {
@@ -221,20 +235,15 @@ test("a seven slides the tornado to an adjacent hex and plays its destruction an
   await expect(surface.getByRole("img", { name: /, blocked by the tornado$/ })).toHaveCount(1);
   await expect(surface.getByRole("img", { name: /^(Alex|Sam|Jordan)'s settlement at vertex-/ })).toHaveCount(6);
 
-  // Pick seven-producing dice whose third random draw sends the tornado to a land hex.
-  const reachable = adjacentTiles(game.board, startTile).filter(tile =>
-    underlyingTerrain(game.board, tile) !== "volcano" && tile.id !== game.state.robberTileId && tile.id !== game.state.pirateTileId);
-  const dice = ([[1, 6], [2, 5], [3, 4], [4, 3], [5, 2], [6, 1]] as [number, number][]).find(([first]) => {
-    const landing = reachable[Math.floor(((first! - 0.5) / 6) * reachable.length)];
-    return landing !== undefined && (isResource(landing.terrain) || landing.terrain === "gold");
-  })!;
+  // Pick seven-producing dice whose third random draw sends the tornado to the target land hex.
+  const dice = game.dice;
   const rolled = applyAction(game.state, game.state.activePlayerId, { type: "roll" }, cyclingRandom(dice.map(die => (die - 0.5) / 6)));
   expect(rolled.dice).toEqual(dice);
   const destination = game.board.tiles.find(tile => tile.id === rolled.tornadoTileId)!;
-  expect(destination.id).not.toBe(startTile.id);
+  expect(destination.id).toBe(game.destination.id);
   expect(adjacentTiles(game.board, startTile).map(tile => tile.id)).toContain(destination.id);
   expect(isResource(destination.terrain) || destination.terrain === "gold").toBe(true);
-  const destroyedVertexId = destination.vertexIds.find(id => game.tornadoCorners.filter((_, index) => index % 2 === 0).includes(id))!;
+  const destroyedVertexId = destination.vertexIds.find(id => game.state.board.vertices.find(vertex => vertex.id === id)!.building !== null)!;
   const victim = game.state.players.find(player => game.state.board.vertices.find(vertex => vertex.id === destroyedVertexId)!.building?.playerId === player.id)!;
 
   await revealHand(page);
@@ -255,6 +264,36 @@ test("a seven slides the tornado to an adjacent hex and plays its destruction an
   await page.screenshot({ path: testInfo.outputPath("tornado-moving.png") });
   await expect(surface.locator("svg g[data-tornado-burst]")).not.toHaveCount(0);
   await expect(surface.locator('svg g[data-tornado-burst="settlement"]')).toHaveCount(1);
+
+  // Ghost hide and fragment reveal must synchronize on the exact +130ms shatter frame.
+  const syncCheck = await surface.locator('svg g[data-tornado-burst="settlement"]').evaluate(piece => {
+    const pieceDelay = parseFloat(getComputedStyle(piece).getPropertyValue("--piece-delay"));
+    const ghost = piece.querySelector(".board-tornado-ghost")!;
+    const fragments = piece.querySelector(".board-tornado-fragments")!;
+    const animations = document.getAnimations().filter(animation =>
+      (animation as CSSAnimation).animationName?.startsWith("board-tornado-"),
+    );
+    const setTime = (milliseconds: number) => {
+      for (const animation of animations) {
+        animation.pause();
+        animation.currentTime = milliseconds;
+      }
+    };
+    setTime(pieceDelay + 60);
+    const beforeShatter = {
+      ghostOpacity: getComputedStyle(ghost).opacity,
+      fragmentsOpacity: getComputedStyle(fragments).opacity,
+    };
+    setTime(pieceDelay + 140);
+    const afterShatter = {
+      ghostOpacity: getComputedStyle(ghost).opacity,
+      fragmentsOpacity: getComputedStyle(fragments).opacity,
+    };
+    for (const animation of animations) animation.play();
+    return { beforeShatter, afterShatter };
+  });
+  expect(syncCheck.beforeShatter).toEqual({ ghostOpacity: "1", fragmentsOpacity: "0" });
+  expect(syncCheck.afterShatter).toEqual({ ghostOpacity: "0", fragmentsOpacity: "1" });
   await page.screenshot({ path: testInfo.outputPath("tornado-destruction.png") });
   await expect(token).toHaveAttribute("data-tornado-motion", "idle");
   await expect(surface.locator("svg g[data-tornado-burst]")).toHaveCount(0);

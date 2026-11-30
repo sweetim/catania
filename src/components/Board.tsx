@@ -35,6 +35,7 @@ import {
   TORNADO_FUNNEL_GROUND_HORIZONTAL_OFFSET,
   TORNADO_FUNNEL_GROUND_OFFSET,
   TORNADO_IMPACT_LIFETIME,
+  TORNADO_SHATTER_DELAY,
   TORNADO_TRAVEL_DURATION,
 } from "./tornadoDestruction";
 
@@ -3270,7 +3271,7 @@ export function Board({
                     : <path className="board-tornado-crack-flash" d={burst.kind === "city" ? CITY_SILHOUETTE_PATH : SETTLEMENT_SILHOUETTE_PATH} fill="#fff7df" />}
                   <circle
                     className="board-tornado-puff"
-                    style={{ "--puff-delay": "var(--piece-delay)", "--puff-duration": "640ms" } as CSSProperties}
+                    style={{ "--puff-delay": `calc(var(--piece-delay) + ${TORNADO_SHATTER_DELAY}ms)`, "--puff-duration": "640ms" } as CSSProperties}
                     cx="-3"
                     cy={isRoute ? 0 : 7}
                     r="7"
@@ -3278,7 +3279,7 @@ export function Board({
                   />
                   <circle
                     className="board-tornado-puff"
-                    style={{ "--puff-delay": "calc(var(--piece-delay) + 70ms)", "--puff-duration": "760ms" } as CSSProperties}
+                    style={{ "--puff-delay": `calc(var(--piece-delay) + ${TORNADO_SHATTER_DELAY + 70}ms)`, "--puff-duration": "760ms" } as CSSProperties}
                     cx="4"
                     cy={isRoute ? -2 : 5}
                     r="9.5"
