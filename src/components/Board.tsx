@@ -1345,6 +1345,7 @@ export function Board({
       playerColor: burst.color,
       position: { x: burst.horizontal, y: burst.vertical },
       funnel: { x: tornado.funnelHorizontal, y: tornado.funnelVertical },
+      impactDelay: tornado.impactDelay,
       order: tornado.order,
       seed: hashText(burst.key),
     };
@@ -2654,7 +2655,7 @@ export function Board({
                       style={cityUpgradeActive || settlementEnterActive
                         ? { transformOrigin: `${vertex.x}px ${vertex.y}px` }
                         : pendingDowngrade
-                          ? ({ "--piece-delay": `${pendingDowngrade.impactDelay + pendingDowngrade.pieceDelay}ms` } as CSSProperties)
+                          ? ({ "--shatter-delay": `${pendingDowngrade.impactDelay + pendingDowngrade.pieceDelay + TORNADO_SHATTER_DELAY}ms` } as CSSProperties)
                           : undefined}
                       onAnimationEnd={event => {
                         if (settlementEnterKey && event.animationName === "board-settlement-drop") completeMotionKey(settlementEnterKey);
@@ -3178,17 +3179,41 @@ export function Board({
                 <g className="board-tornado-impact-fx">
                   <ellipse className="board-tornado-dust-ring" cx="0" cy={TORNADO_FUNNEL_GROUND_OFFSET} rx="22" ry="7.5" fill="none" stroke="#fff6dd" strokeOpacity="0.75" strokeWidth="3.2" />
                   <g transform={`rotate(12 0 ${TORNADO_FUNNEL_GROUND_OFFSET})`}>
-                    <ellipse className="board-tornado-dust-ring board-tornado-dust-ring-late" cx="-2" cy={TORNADO_FUNNEL_GROUND_OFFSET + 1} rx="22" ry="7.5" fill="none" stroke="#a9bcc7" strokeOpacity="0.7" strokeWidth="2.6" strokeDasharray="16 9 24 12" />
+                    <ellipse
+                      className="board-tornado-dust-ring board-tornado-dust-ring-late"
+                      style={{ "--dust-ring-delay": `${tornadoLanding.impactDelay + 90}ms` } as CSSProperties}
+                      cx="-2"
+                      cy={TORNADO_FUNNEL_GROUND_OFFSET + 1}
+                      rx="22"
+                      ry="7.5"
+                      fill="none"
+                      stroke="#a9bcc7"
+                      strokeOpacity="0.7"
+                      strokeWidth="2.6"
+                      strokeDasharray="16 9 24 12"
+                    />
                   </g>
                   <g transform={`rotate(-40 0 ${TORNADO_FUNNEL_GROUND_OFFSET})`}>
-                    <ellipse className="board-tornado-dust-ring board-tornado-dust-ring-late" cx="2" cy={TORNADO_FUNNEL_GROUND_OFFSET - 1} rx="22" ry="7.5" fill="none" stroke="#e8f1f5" strokeOpacity="0.7" strokeWidth="2" strokeDasharray="30 14 10 18" />
+                    <ellipse
+                      className="board-tornado-dust-ring board-tornado-dust-ring-late"
+                      style={{ "--dust-ring-delay": `${tornadoLanding.impactDelay + 90}ms` } as CSSProperties}
+                      cx="2"
+                      cy={TORNADO_FUNNEL_GROUND_OFFSET - 1}
+                      rx="22"
+                      ry="7.5"
+                      fill="none"
+                      stroke="#e8f1f5"
+                      strokeOpacity="0.7"
+                      strokeWidth="2"
+                      strokeDasharray="30 14 10 18"
+                    />
                   </g>
                   {planTornadoImpact(hashText(tornadoImpactKey!)).map((puff, index) => (
                     <circle
                       key={index}
                       className="board-tornado-puff"
                       style={{
-                        "--puff-delay": `calc(var(--impact-delay) + ${puff.delay}ms)`,
+                        "--puff-delay": `${tornadoLanding.impactDelay + puff.delay}ms`,
                         "--puff-duration": "840ms",
                       } as CSSProperties}
                       cx={puff.horizontal}
@@ -3199,7 +3224,7 @@ export function Board({
                   ))}
                   <ellipse
                     className="board-tornado-puff"
-                    style={{ "--puff-delay": "calc(var(--impact-delay) + 40ms)", "--puff-duration": "900ms" } as CSSProperties}
+                    style={{ "--puff-delay": `${tornadoLanding.impactDelay + 40}ms`, "--puff-duration": "900ms" } as CSSProperties}
                     cx="0"
                     cy="21.5"
                     rx="16"
@@ -3224,12 +3249,14 @@ export function Board({
               const label = getPlayerLabel(playersById.get(burst.playerId)!, playerIndex);
               const isRoute = isTornadoRoute(burst.kind);
               const dustFill = `url(#${illustrationId}-tornado-dust)`;
+              const pieceDelayTotal = burst.tornado!.impactDelay + plan.pieceDelay;
+              const shatterDelay = pieceDelayTotal + TORNADO_SHATTER_DELAY;
               return (
                 <g
                   key={burst.key}
                   className="board-tornado-piece"
                   transform={`translate(${burst.horizontal} ${burst.vertical})`}
-                  style={{ "--piece-delay": `${burst.tornado!.impactDelay + plan.pieceDelay}ms` } as CSSProperties}
+                  style={{ "--piece-delay": `${pieceDelayTotal}ms`, "--shatter-delay": `${shatterDelay}ms` } as CSSProperties}
                   pointerEvents="none"
                   aria-hidden="true"
                   data-tornado-burst={burst.kind}
@@ -3271,7 +3298,7 @@ export function Board({
                     : <path className="board-tornado-crack-flash" d={burst.kind === "city" ? CITY_SILHOUETTE_PATH : SETTLEMENT_SILHOUETTE_PATH} fill="#fff7df" />}
                   <circle
                     className="board-tornado-puff"
-                    style={{ "--puff-delay": `calc(var(--piece-delay) + ${TORNADO_SHATTER_DELAY}ms)`, "--puff-duration": "640ms" } as CSSProperties}
+                    style={{ "--puff-delay": `${shatterDelay}ms`, "--puff-duration": "640ms" } as CSSProperties}
                     cx="-3"
                     cy={isRoute ? 0 : 7}
                     r="7"
@@ -3279,7 +3306,7 @@ export function Board({
                   />
                   <circle
                     className="board-tornado-puff"
-                    style={{ "--puff-delay": `calc(var(--piece-delay) + ${TORNADO_SHATTER_DELAY + 70}ms)`, "--puff-duration": "760ms" } as CSSProperties}
+                    style={{ "--puff-delay": `${shatterDelay + 70}ms`, "--puff-duration": "760ms" } as CSSProperties}
                     cx="4"
                     cy={isRoute ? -2 : 5}
                     r="9.5"

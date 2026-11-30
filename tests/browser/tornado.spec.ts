@@ -265,35 +265,79 @@ test("a seven slides the tornado to an adjacent hex and plays its destruction an
   await expect(surface.locator("svg g[data-tornado-burst]")).not.toHaveCount(0);
   await expect(surface.locator('svg g[data-tornado-burst="settlement"]')).toHaveCount(1);
 
-  // Ghost hide and fragment reveal must synchronize on the exact +130ms shatter frame.
-  const syncCheck = await surface.locator('svg g[data-tornado-burst="settlement"]').evaluate(piece => {
-    const pieceDelay = parseFloat(getComputedStyle(piece).getPropertyValue("--piece-delay"));
+  // Verify plain-ms delays (no calc/steps) and all 4 stages: structure -> destroyed -> debris -> suck to tornado.
+  const animationCheck = await surface.locator('svg g[data-tornado-burst="settlement"]').evaluate(piece => {
+    const svg = piece.closest("svg")!;
+    const pieceStyle = getComputedStyle(piece);
+    const pieceDelay = parseFloat(pieceStyle.getPropertyValue("--piece-delay"));
+    const shatterDelayValue = pieceStyle.getPropertyValue("--shatter-delay").trim();
     const ghost = piece.querySelector(".board-tornado-ghost")!;
-    const fragments = piece.querySelector(".board-tornado-fragments")!;
+    const fragmentPaths = [...piece.querySelectorAll(".board-tornado-fragment-path")];
+    const puffDelays = [...svg.querySelectorAll(".board-tornado-puff")].map(el => getComputedStyle(el).getPropertyValue("--puff-delay").trim());
+    const fragmentDelays = fragmentPaths.map(el => getComputedStyle(el).getPropertyValue("--fragment-delay").trim());
     const animations = document.getAnimations().filter(animation =>
       (animation as CSSAnimation).animationName?.startsWith("board-tornado-"),
     );
+    const animationStrings = [
+      getComputedStyle(ghost).animation,
+      ...fragmentPaths.map(el => getComputedStyle(el).animation),
+      ...[...svg.querySelectorAll(".board-tornado-puff, .board-tornado-dust-ring-late, .board-tornado-crack-flash")].map(el => getComputedStyle(el).animation),
+    ];
     const setTime = (milliseconds: number) => {
       for (const animation of animations) {
         animation.pause();
         animation.currentTime = milliseconds;
       }
     };
-    setTime(pieceDelay + 60);
-    const beforeShatter = {
-      ghostOpacity: getComputedStyle(ghost).opacity,
-      fragmentsOpacity: getComputedStyle(fragments).opacity,
+    const displacementFromStart = (element: Element) => {
+      const style = getComputedStyle(element);
+      const startX = parseFloat(style.getPropertyValue("--fx"));
+      const startY = parseFloat(style.getPropertyValue("--fy"));
+      const matrix = new DOMMatrix(style.transform);
+      return Math.hypot(matrix.m41 - startX, matrix.m42 - startY);
     };
-    setTime(pieceDelay + 140);
-    const afterShatter = {
+    setTime(pieceDelay + 60);
+    const joltStage = {
       ghostOpacity: getComputedStyle(ghost).opacity,
-      fragmentsOpacity: getComputedStyle(fragments).opacity,
+      fragmentOpacities: fragmentPaths.map(el => getComputedStyle(el).opacity),
+    };
+    setTime(pieceDelay + 190);
+    const debrisStage = {
+      ghostOpacity: getComputedStyle(ghost).opacity,
+      fragmentOpacities: fragmentPaths.map(el => getComputedStyle(el).opacity),
+    };
+    setTime(pieceDelay + 600);
+    const suctionStage = {
+      ghostOpacity: getComputedStyle(ghost).opacity,
+      minOpacity: Math.min(...fragmentPaths.map(el => parseFloat(getComputedStyle(el).opacity))),
+      minDisplacement: Math.min(...fragmentPaths.map(displacementFromStart)),
+    };
+    setTime(pieceDelay + 1350);
+    const afterSuction = {
+      fragmentOpacities: fragmentPaths.map(el => getComputedStyle(el).opacity),
     };
     for (const animation of animations) animation.play();
-    return { beforeShatter, afterShatter };
+    return {
+      shatterDelayValue,
+      fragmentCount: fragmentPaths.length,
+      hasCalcOrSteps: [shatterDelayValue, ...puffDelays, ...fragmentDelays, ...animationStrings].some(value => value.includes("calc(") || value.includes("steps(")),
+      joltStage,
+      debrisStage,
+      suctionStage,
+      afterSuction,
+    };
   });
-  expect(syncCheck.beforeShatter).toEqual({ ghostOpacity: "1", fragmentsOpacity: "0" });
-  expect(syncCheck.afterShatter).toEqual({ ghostOpacity: "0", fragmentsOpacity: "1" });
+  expect(animationCheck.shatterDelayValue).toMatch(/^\d+(\.\d+)?ms$/);
+  expect(animationCheck.hasCalcOrSteps).toBe(false);
+  expect(animationCheck.fragmentCount).toBeGreaterThanOrEqual(10);
+  expect(animationCheck.joltStage.ghostOpacity).toBe("1");
+  expect(animationCheck.joltStage.fragmentOpacities.every(opacity => opacity === "0")).toBe(true);
+  expect(animationCheck.debrisStage.ghostOpacity).toBe("0");
+  expect(animationCheck.debrisStage.fragmentOpacities.every(opacity => opacity === "1")).toBe(true);
+  expect(animationCheck.suctionStage.ghostOpacity).toBe("0");
+  expect(animationCheck.suctionStage.minOpacity).toBeGreaterThan(0.5);
+  expect(animationCheck.suctionStage.minDisplacement).toBeGreaterThan(5);
+  expect(animationCheck.afterSuction.fragmentOpacities.every(opacity => opacity === "0")).toBe(true);
   await page.screenshot({ path: testInfo.outputPath("tornado-destruction.png") });
   await expect(token).toHaveAttribute("data-tornado-motion", "idle");
   await expect(surface.locator("svg g[data-tornado-burst]")).toHaveCount(0);
