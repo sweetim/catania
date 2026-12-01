@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
-  ACTIVE_PROFILE_STORAGE_KEY, activeProfile, createProfile, PROFILES_STORAGE_KEY, profileStats,
+  ACTIVE_PROFILE_STORAGE_KEY, activeProfile, buildReplayMapUrl, createProfile, PROFILES_STORAGE_KEY, profileStats,
   readProfileState, recordGameResult, recordGameResultForActive, removeProfile, validProfileName, writeProfileState,
   type PlayerProfile, type ProfileGameResult, type ProfileStorage,
 } from "../../src/profile";
+import { DEFAULT_CUSTOM_MAP_CONFIG, type CustomMapConfig } from "../../src/game/types";
 
 function memoryStorage(initial: Record<string, string> = {}): ProfileStorage {
   const values = new Map(Object.entries(initial));
@@ -198,5 +199,51 @@ describe("recording finished games", () => {
       setItem() { throw new DOMException("Storage full", "QuotaExceededError"); },
     })).toThrow("Your game history could not be saved on this device.");
     expect(readProfileState(storage).profiles[0]!.history).toEqual([]);
+  });
+
+  test("normalizes legacy customMapConfig entries without volcano and builds full replay URLs", () => {
+    const legacyConfig = {
+      wood: 6, brick: 4, wool: 6, grain: 6, ore: 4, gold: 2, desert: 1, sea: 13, fog: false, sabotage: true,
+    } as unknown as CustomMapConfig;
+    const storage = memoryStorage({
+      [PROFILES_STORAGE_KEY]: JSON.stringify([{
+        ...profile({ games: 1 }),
+        history: [{
+          gameId: "legacy-custom",
+          mapCode: "23456789",
+          variant: "custom-world",
+          customMapConfig: legacyConfig,
+          won: true,
+          points: 12,
+          turnCount: 30,
+          completedAt: "2026-11-06T00:00:00.000Z",
+        }],
+      }]),
+    });
+    const entry = readProfileState(storage).profiles[0]!.history[0]!;
+    expect(entry.customMapConfig?.volcano).toBe(0);
+
+    expect(buildReplayMapUrl({ mapCode: "8765432A", variant: "seafarers" })).toBe("/?map=8765432A&variant=seafarers");
+    const customUrl = new URL(buildReplayMapUrl({
+      mapCode: "23456789",
+      variant: "custom-world",
+      customMapConfig: {
+        wood: 5, brick: 3, wool: 5, grain: 5, ore: 3, gold: 1, volcano: 2, desert: 1, sea: 17,
+        fog: true, sabotage: false, tornado: true,
+      },
+    }), "https://catania.example");
+    expect(customUrl.searchParams.get("map")).toBe("23456789");
+    expect(customUrl.searchParams.get("variant")).toBe("custom-world");
+    expect(customUrl.searchParams.get("volcano")).toBe("2");
+    expect(customUrl.searchParams.get("fog")).toBe("1");
+    expect(customUrl.searchParams.get("sabotage")).toBe("0");
+    expect(customUrl.searchParams.get("tornado")).toBe("1");
+
+    const fallbackUrl = new URL(buildReplayMapUrl({
+      mapCode: "23456789",
+      variant: "custom-world",
+    }), "https://catania.example");
+    expect(fallbackUrl.searchParams.get("wood")).toBe(String(DEFAULT_CUSTOM_MAP_CONFIG.wood));
+    expect(fallbackUrl.searchParams.get("volcano")).toBe(String(DEFAULT_CUSTOM_MAP_CONFIG.volcano));
   });
 });

@@ -57,6 +57,23 @@ function customMapCounts(value: unknown): Record<CustomMapCountField, number> | 
   return counts;
 }
 
+export function normalizeCustomMapConfig(config: CustomMapConfig): CustomMapConfig {
+  return {
+    wood: config.wood,
+    brick: config.brick,
+    wool: config.wool,
+    grain: config.grain,
+    ore: config.ore,
+    gold: config.gold,
+    volcano: config.volcano ?? 0,
+    desert: config.desert,
+    sea: config.sea,
+    fog: config.fog,
+    ...(Object.hasOwn(config, "sabotage") ? { sabotage: config.sabotage } : {}),
+    ...(Object.hasOwn(config, "tornado") ? { tornado: config.tornado } : {}),
+  };
+}
+
 /** Accepts in-progress Custom World setups whose counts have not filled all 42 hexes yet. */
 export function isCustomMapConfigDraft(value: unknown): value is CustomMapConfig {
   const counts = customMapCounts(value);
@@ -65,7 +82,8 @@ export function isCustomMapConfigDraft(value: unknown): value is CustomMapConfig
 }
 
 export function customMapConfigLandCount(config: CustomMapConfig): number {
-  return CUSTOM_MAP_COUNT_FIELDS.reduce((total, field) => total + config[field], 0) - config.sea;
+  const normalized = normalizeCustomMapConfig(config);
+  return CUSTOM_MAP_COUNT_FIELDS.reduce((total, field) => total + normalized[field], 0) - normalized.sea;
 }
 
 /** A playable Custom World setup fills exactly 42 hexes with enough land for the starting settlements. */

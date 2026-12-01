@@ -1,6 +1,9 @@
 import { normalizeMapSeed } from "./game/board";
 import { GameError } from "./game/messages";
-import { isCustomMapConfig, isGameVariant, type CustomMapConfig, type GameVariant } from "./game/types";
+import {
+  CUSTOM_MAP_COUNT_FIELDS, DEFAULT_CUSTOM_MAP_CONFIG, isCustomMapConfig, isCustomSabotageEnabled,
+  isCustomTornadoEnabled, isGameVariant, normalizeCustomMapConfig, type CustomMapConfig, type GameVariant,
+} from "./game/types";
 import { generateIdentifier } from "./identity";
 
 export type ProfileStats = { games: number; wins: number; totalPoints: number };
@@ -48,12 +51,30 @@ function historyFrom(value: unknown): ProfileGame | null {
     gameId: candidate.gameId,
     mapCode: normalizeMapSeed(candidate.mapCode)!,
     variant: candidate.variant,
-    ...(isCustomMapConfig(candidate.customMapConfig) ? { customMapConfig: candidate.customMapConfig } : {}),
+    ...(isCustomMapConfig(candidate.customMapConfig) ? { customMapConfig: normalizeCustomMapConfig(candidate.customMapConfig) } : {}),
     won: candidate.won,
     points: candidate.points,
     turnCount: candidate.turnCount,
     completedAt: candidate.completedAt,
   };
+}
+
+/** Builds a single-device replay link for a saved history entry, including Custom World settings. */
+export function buildReplayMapUrl(game: Pick<ProfileGame, "mapCode" | "variant" | "customMapConfig">): string {
+  const parameters = new URLSearchParams({
+    map: game.mapCode,
+    variant: game.variant,
+  });
+  if (game.variant === "custom-world") {
+    const configuration = normalizeCustomMapConfig(game.customMapConfig ?? DEFAULT_CUSTOM_MAP_CONFIG);
+    for (const field of CUSTOM_MAP_COUNT_FIELDS) {
+      parameters.set(field, String(configuration[field]));
+    }
+    parameters.set("fog", configuration.fog ? "1" : "0");
+    parameters.set("sabotage", isCustomSabotageEnabled(configuration) ? "1" : "0");
+    parameters.set("tornado", isCustomTornadoEnabled(configuration) ? "1" : "0");
+  }
+  return `/?${parameters.toString()}`;
 }
 
 export function validProfileName(value: unknown): value is string {

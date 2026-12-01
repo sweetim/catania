@@ -1,5 +1,5 @@
 import { GameError } from "./messages";
-import { CUSTOM_MAP_COUNT_FIELDS, isCustomMapConfig, isFogBoard, isFogWorld, isSeafarers } from "./types";
+import { CUSTOM_MAP_COUNT_FIELDS, isCustomMapConfig, isFogBoard, isFogWorld, isSeafarers, normalizeCustomMapConfig } from "./types";
 import type { Board, CustomMapConfig, Edge, FogDiscovery, GameVariant, Port, Resource, Terrain, Tile, Vertex } from "./types";
 
 export function isResource(terrain: Terrain): terrain is Resource {
@@ -256,6 +256,49 @@ function customIslandLayout(size: number, random: () => number): [number, number
 
 const CUSTOM_DISCOVERY_NUMBERS = [2, 3, 3, 4, 4, 5, 5, 6, 6, 8, 8, 9, 9, 10, 10, 11, 11, 12];
 
+const VOLCANO_NUMBER_TIERS: readonly (readonly [number, number])[] = [
+  [6, 8],
+  [5, 9],
+  [4, 10],
+  [3, 11],
+  [2, 12],
+];
+
+const VOLCANO_NON_RED_NUMBER_TIERS: readonly (readonly [number, number])[] = [
+  [5, 9],
+  [4, 10],
+  [3, 11],
+  [2, 12],
+];
+
+/** Picks volcano dice numbers from highest to lowest roll probability, keeping numbers unique before repeating. */
+function prioritizedVolcanoNumbers(
+  count: number,
+  tiers: readonly (readonly [number, number])[],
+  random: () => number,
+): number[] {
+  const numbers: number[] = [];
+  while (numbers.length < count) {
+    for (const tier of tiers) {
+      for (const value of shuffle([...tier], random)) {
+        numbers.push(value);
+        if (numbers.length === count) return numbers;
+      }
+    }
+  }
+  return numbers;
+}
+
+function consumeNumbersFromPool(pool: number[], chosenNumbers: readonly number[]): void {
+  let unmatchedCount = 0;
+  for (const value of chosenNumbers) {
+    const matchIndex = pool.indexOf(value);
+    if (matchIndex !== -1) pool.splice(matchIndex, 1);
+    else unmatchedCount++;
+  }
+  if (unmatchedCount > 0) pool.splice(0, unmatchedCount);
+}
+
 const MAP_SEED_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 const MAP_SEED_PATTERN = new RegExp(`^[${MAP_SEED_ALPHABET}]{8}$`);
 
@@ -311,7 +354,7 @@ export function createBoard(random: () => number = secureRandom, variant: GameVa
   if (variant === "custom-world" && !isCustomMapConfig(customMapConfig)) {
     throw new GameError("Set up the Custom World map before starting the game.");
   }
-  const customConfig = variant === "custom-world" ? customMapConfig as CustomMapConfig : undefined;
+  const customConfig = variant === "custom-world" ? normalizeCustomMapConfig(customMapConfig as CustomMapConfig) : undefined;
   const terrain = shuffle<Terrain>(variant === "volcano-islands"
     ? [
         "wood", "wood", "wood", "brick", "brick", "brick",
@@ -397,11 +440,22 @@ export function createBoard(random: () => number = secureRandom, variant: GameVa
       const producingCount = producingFields.reduce((total, field) => total + customConfig![field], 0);
       const discoveryNumbers = shuffle(Array.from({ length: producingCount }, (_, index) =>
         CUSTOM_DISCOVERY_NUMBERS[index % CUSTOM_DISCOVERY_NUMBERS.length]!), random);
+      const volcanoNumbers = customConfig!.volcano > 0
+        ? prioritizedVolcanoNumbers(customConfig!.volcano, VOLCANO_NUMBER_TIERS, random)
+        : [];
+      if (volcanoNumbers.length > 0) {
+        consumeNumbersFromPool(discoveryNumbers, volcanoNumbers);
+      }
       fogDiscoveriesByTileId = Object.fromEntries(shuffle<FogDiscovery["terrain"]>(
         CUSTOM_MAP_COUNT_FIELDS.flatMap(field =>
           Array<FogDiscovery["terrain"]>(customConfig![field]).fill(field)),
         random).map((terrain, index) => [`tile-${index}`, {
-          terrain, number: terrain === "sea" || terrain === "desert" ? null : discoveryNumbers.pop()!,
+          terrain,
+          number: terrain === "sea" || terrain === "desert"
+            ? null
+            : terrain === "volcano"
+              ? volcanoNumbers.shift()!
+              : discoveryNumbers.pop()!,
         }]));
     } else if (variant === "custom-world") {
       positions.length = 0;
@@ -496,6 +550,10 @@ export function createBoard(random: () => number = secureRandom, variant: GameVa
 
   const usesSeafarersLayout = variant === "seafarers" || variant === "volcano-islands";
   const producingTiles = shuffle(tiles.filter(tile => isResource(tile.terrain) || tile.terrain === "gold" || tile.terrain === "volcano"), random);
+  const customHasVolcanoes = variant === "custom-world" && producingTiles.some(tile => tile.terrain === "volcano");
+  if (customHasVolcanoes) {
+    producingTiles.sort((first, second) => Number(second.terrain === "volcano") - Number(first.terrain === "volcano"));
+  }
   // Backtracking terminates even with a constant injected random source, unlike reshuffle-until-valid.
   let redTileTarget = variant === "volcano-islands" ? 4
     : usesSeafarersLayout ? 6
@@ -508,6 +566,8 @@ export function createBoard(random: () => number = secureRandom, variant: GameVa
     for (let index = start; index < producingTiles.length; index++) {
       const candidate = producingTiles[index]!;
       if (variant === "volcano-islands" && (candidate.islandId !== "main" || candidate.terrain === "volcano")) continue;
+      if (customHasVolcanoes && candidate.terrain === "volcano" &&
+        redTiles.filter(tile => tile.terrain === "volcano").length >= 2) continue;
       if (variant === "seafarers" && redTiles.filter(tile => (tile.islandId === "main") === (candidate.islandId === "main")).length >=
         (candidate.islandId === "main" ? 4 : 2)) continue;
       if (redTiles.some(tile => tile.vertexIds.filter(id => candidate.vertexIds.includes(id)).length === 2)) continue;
@@ -539,6 +599,20 @@ export function createBoard(random: () => number = secureRandom, variant: GameVa
         tile.number = tile.islandId === "main" ? mainVolcanoNumber : islandRedNumbers.pop()!;
       } else if (tile.islandId !== "main") {
         tile.number = islandOtherNumbers.pop()!;
+      } else {
+        tile.number = redTiles.includes(tile) ? redNumbers.pop()! : otherNumbers.pop()!;
+      }
+    }
+  } else if (customHasVolcanoes) {
+    const redVolcanoes = redTiles.filter(tile => tile.terrain === "volcano");
+    const nonRedVolcanoes = producingTiles.filter(tile => tile.terrain === "volcano" && !redTiles.includes(tile));
+    const redVolcanoNumbers = prioritizedVolcanoNumbers(redVolcanoes.length, [[6, 8]], random);
+    const nonRedVolcanoNumbers = prioritizedVolcanoNumbers(nonRedVolcanoes.length, VOLCANO_NON_RED_NUMBER_TIERS, random);
+    consumeNumbersFromPool(redNumbers, redVolcanoNumbers);
+    consumeNumbersFromPool(otherNumbers, nonRedVolcanoNumbers);
+    for (const tile of producingTiles) {
+      if (tile.terrain === "volcano") {
+        tile.number = redTiles.includes(tile) ? redVolcanoNumbers.shift()! : nonRedVolcanoNumbers.shift()!;
       } else {
         tile.number = redTiles.includes(tile) ? redNumbers.pop()! : otherNumbers.pop()!;
       }

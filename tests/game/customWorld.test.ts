@@ -2,18 +2,19 @@ import { describe, expect, test } from "bun:test";
 import { adjacentTiles, createBoard, isResource, seededRandom, underlyingTerrain } from "../../src/game/board";
 import { chooseComputerAction } from "../../src/game/computer";
 import {
-  applyAction, COSTS, createGame, emptyResources, getLongestRoadLength, getScore, hasLegalSabotageTarget, legalRoadEdges, legalRobberOrPirateTiles,
-  legalSabotageEdges, legalSabotageVertices, legalSettlementVertices, legalSetupRevealTiles, RESOURCES,
+  applyAction, COSTS, createGame, emptyResources, getLongestRoadLength, getScore, hasLegalSabotageTarget, legalCityVertices, legalRoadEdges, legalRobberOrPirateTiles,
+  legalSabotageEdges, legalSabotageVertices, legalSettlementVertices, legalSetupRevealTiles, legalShipDestinations, legalShipEdges, movableShipEdges, RESOURCES,
 } from "../../src/game/engine";
 import {
-  CUSTOM_MAP_COUNT_FIELDS, DEFAULT_CUSTOM_MAP_CONFIG, isCustomMapConfig,
-  isCustomMapConfigDraft, type CustomMapConfig, type Player,
+  CUSTOM_MAP_COUNT_FIELDS, DEFAULT_CUSTOM_MAP_CONFIG, customMapConfigLandCount, isCustomMapConfig,
+  isCustomMapConfigDraft, normalizeCustomMapConfig, type CustomMapConfig, type Player,
 } from "../../src/game/types";
 import type { GameState, Resource, Tile } from "../../src/game/types";
 import { HostRoom, publicGame } from "../../src/multiplayer/state";
 import { detectPlayerSabotages } from "../../src/multiplayer/presentation";
 import { parseServerMessage } from "../../src/multiplayer/protocol";
 import { getRollOutcome } from "../../src/rollPresentation";
+import { planTornadoBurst, planTornadoTouchdown, planTornadoTravelWeave, TORNADO_FUNNEL_GROUND_HORIZONTAL_OFFSET, TORNADO_FUNNEL_GROUND_OFFSET, tornadoTokenOrigin } from "../../src/components/tornadoDestruction";
 
 function randomFromSeed(seed: number) {
   return () => {
@@ -88,6 +89,115 @@ describe("Custom World configuration validation", () => {
       .toThrow("Set up the Custom World map before starting the game.");
     expect(() => createGame(profiles, randomFromSeed(1), undefined, "custom-world", 12, configWith({ wood: 5 })))
       .toThrow("Set up the Custom World map before starting the game.");
+  });
+  test("normalizes legacy configurations missing volcano for visible, fog, and lobby flows", () => {
+    const legacyVisible = {
+      wood: 6, brick: 4, wool: 6, grain: 6, ore: 4, gold: 2, desert: 1, sea: 13, fog: false, sabotage: true,
+    } as unknown as CustomMapConfig;
+    const legacyFog = { ...legacyVisible, fog: true } as unknown as CustomMapConfig;
+    expect(isCustomMapConfig(legacyVisible)).toBe(true);
+    expect(customMapConfigLandCount(legacyVisible)).toBe(29);
+    expect(normalizeCustomMapConfig(legacyVisible).volcano).toBe(0);
+
+    const visibleBoard = createBoard(randomFromSeed(15), "custom-world", legacyVisible);
+    expect(visibleBoard.tiles).toHaveLength(42);
+    expect(visibleBoard.tiles.filter(tile => tile.terrain !== "sea")).toHaveLength(29);
+    expect(terrainCounts(visibleBoard.tiles)).toEqual({
+      wood: 6, brick: 4, wool: 6, grain: 6, ore: 4, gold: 2, desert: 1, sea: 13,
+    });
+
+    const fogBoard = createBoard(randomFromSeed(16), "custom-world", legacyFog);
+    expect(Object.keys(fogBoard.fogDiscoveriesByTileId!)).toHaveLength(42);
+    const discoveries = Object.values(fogBoard.fogDiscoveriesByTileId!);
+    expect(discoveries.filter(discovery => discovery.terrain !== "sea" && discovery.terrain !== "desert")
+      .every(discovery => discovery.number !== null)).toBe(true);
+
+    const room = new HostRoom("legacy-secret");
+    room.setVariant("custom-world");
+    room.setCustomMapConfig(legacyVisible);
+    expect(room.snapshot().customMapConfig?.volcano).toBe(0);
+  });
+
+  test("assigns high-probability distinct dice numbers to Custom World volcanoes in visible and fog layouts", () => {
+    for (let seed = 1; seed <= 8; seed++) {
+      const oneVisible = createBoard(randomFromSeed(seed), "custom-world", configWith({ wood: 5, volcano: 1 }));
+      const singleVolcano = oneVisible.tiles.filter(tile => tile.terrain === "volcano");
+      expect(singleVolcano).toHaveLength(1);
+      expect([6, 8]).toContain(singleVolcano[0]!.number!);
+
+      const threeFog = createBoard(randomFromSeed(seed), "custom-world", configWith({ wood: 3, volcano: 3, fog: true }));
+      const fogThreeNumbers = Object.values(threeFog.fogDiscoveriesByTileId!)
+        .filter(discovery => discovery.terrain === "volcano")
+        .map(discovery => discovery.number!);
+      expect(new Set(fogThreeNumbers).size).toBe(3);
+      expect(fogThreeNumbers).toContain(6);
+      expect(fogThreeNumbers).toContain(8);
+      expect(fogThreeNumbers.some(number => number === 5 || number === 9)).toBe(true);
+    }
+
+    const tenFog = createBoard(randomFromSeed(21), "custom-world", configWith({
+      wood: 0, brick: 0, wool: 0, grain: 0, ore: 0, gold: 0, desert: 0, volcano: 10, sea: 32, fog: true,
+    }));
+    const tenFogNumbers = Object.values(tenFog.fogDiscoveriesByTileId!)
+      .filter(discovery => discovery.terrain === "volcano")
+      .map(discovery => discovery.number!);
+    expect(new Set(tenFogNumbers).size).toBe(10);
+
+    const visibleThree = createBoard(randomFromSeed(22), "custom-world", configWith({ wood: 3, volcano: 3 }));
+    const visibleVolcanoes = visibleThree.tiles.filter(tile => tile.terrain === "volcano");
+    const visibleNumbers = visibleVolcanoes.map(tile => tile.number!);
+    expect(new Set(visibleNumbers).size).toBe(3);
+    expect(visibleNumbers.every(number => [6, 8, 5, 9].includes(number))).toBe(true);
+    const redTiles = visibleThree.tiles.filter(tile => tile.number === 6 || tile.number === 8);
+    expect(redTiles.every(tile => redTiles.every(other => other === tile ||
+      tile.vertexIds.filter(id => other.vertexIds.includes(id)).length !== 2))).toBe(true);
+  });
+
+  test("randomly selects only one matching volcano to erupt when multiple volcanoes share a rolled number", () => {
+    const state = createGame(profiles, randomFromSeed(31), undefined, "custom-world", 12, configWith({
+      wood: 4, volcano: 2,
+    }));
+    const volcanoes = state.board.tiles.filter(tile => tile.terrain === "volcano");
+    expect(volcanoes).toHaveLength(2);
+    const [firstVolcano, secondVolcano] = volcanoes as [Tile, Tile];
+    firstVolcano.number = 6;
+    secondVolcano.number = 6;
+    for (const tile of state.board.tiles) {
+      if (tile.id !== firstVolcano.id && tile.id !== secondVolcano.id && tile.number === 6) tile.number = 12;
+    }
+    for (const vertex of state.board.vertices) vertex.building = null;
+    for (const edge of state.board.edges) {
+      edge.playerId = null;
+      delete edge.kind;
+    }
+    const [playerOne, playerTwo] = state.players;
+    const firstCorner = state.board.vertices.find(vertex => vertex.id === firstVolcano.vertexIds[0]!)!;
+    const secondCorner = state.board.vertices.find(vertex => vertex.id === secondVolcano.vertexIds[0]!)!;
+    const secondSurvivor = state.board.vertices.find(vertex =>
+      vertex.id === secondVolcano.vertexIds[2]! && !firstVolcano.vertexIds.includes(vertex.id))!;
+    firstCorner.building = { playerId: playerOne!.id, kind: "city" };
+    secondCorner.building = { playerId: playerTwo!.id, kind: "city" };
+    secondSurvivor.building = { playerId: playerTwo!.id, kind: "settlement" };
+    state.activePlayerId = playerOne!.id;
+    state.phase = { type: "roll" };
+
+    // Roll 3 + 3 = 6; choose index 0 (firstVolcano), 1 strike, corner 0.
+    const chooseFirstDraws = [2 / 6, 2 / 6, 0 / 2, 0 / 3, 0 / 6];
+    let index = 0;
+    const afterFirst = applyAction(structuredClone(state), playerOne!.id, { type: "roll" }, () => chooseFirstDraws[index++]!);
+    expect(afterFirst.lastEruption?.tileId).toBe(firstVolcano.id);
+    expect(afterFirst.board.vertices.find(vertex => vertex.id === firstCorner.id)!.building?.kind).toBe("settlement");
+    expect(afterFirst.board.vertices.find(vertex => vertex.id === secondCorner.id)!.building?.kind).toBe("city");
+    expect(afterFirst.phase).toEqual({ type: "actions" });
+
+    // Roll 3 + 3 = 6; choose index 1 (secondVolcano), 1 strike, corner 0.
+    const chooseSecondDraws = [2 / 6, 2 / 6, 1 / 2, 0 / 3, 0 / 6];
+    index = 0;
+    const afterSecond = applyAction(structuredClone(state), playerOne!.id, { type: "roll" }, () => chooseSecondDraws[index++]!);
+    expect(afterSecond.lastEruption?.tileId).toBe(secondVolcano.id);
+    expect(afterSecond.board.vertices.find(vertex => vertex.id === firstCorner.id)!.building?.kind).toBe("city");
+    expect(afterSecond.board.vertices.find(vertex => vertex.id === secondCorner.id)!.building?.kind).toBe("settlement");
+    expect(afterSecond.phase).toEqual({ type: "gold", required: { [playerTwo!.id]: 1 } });
   });
 });
 
@@ -931,7 +1041,7 @@ describe("Custom World Tornado", () => {
     expect(parseServerMessage({ type: "snapshot", snapshot: room.snapshot("phone-1") })).toEqual({ type: "snapshot", snapshot: room.snapshot("phone-1") });
   });
 
-  test("disallows initial settlement and border-road placement on the tornado hex while allowing post-setup builds", () => {
+  test("disallows building, upgrading, and moving ships on the visible tornado hex during setup and normal play", () => {
     const state = createGame(profiles, randomFromSeed(1), undefined, "custom-world", 12, tornadoConfig);
     const tornadoTile = tileOf(state, state.tornadoTileId);
     const tornadoBorderEdges = state.board.edges.filter(edge => edge.vertexIds.every(id => tornadoTile.vertexIds.includes(id)));
@@ -968,31 +1078,124 @@ describe("Custom World Tornado", () => {
     }
     expect(roadOptionsFromCorner.length).toBeGreaterThan(0);
 
-    // Normal post-setup actions remain allowed on the tornado hex.
+    // Post-setup builds (roads, road-building, settlements, city upgrades) are also blocked on the tornado hex.
     const postSetup = finishTornadoSetup();
     clearPieces(postSetup);
     postSetup.phase = { type: "actions" };
+    const actor = postSetup.activePlayerId;
+    const activePlayer = postSetup.players.find(player => player.id === actor)!;
+    activePlayer.resources = { wood: 4, brick: 4, wool: 4, grain: 4, ore: 4 };
+    const activeTornadoTile = tileOf(postSetup, postSetup.tornadoTileId);
     const reachableVertex = postSetup.board.vertices.find(vertex =>
-      tileOf(postSetup, postSetup.tornadoTileId).vertexIds.includes(vertex.id))!;
-    const anchorEdge = postSetup.board.edges.find(edge =>
+      activeTornadoTile.vertexIds.includes(vertex.id))!;
+    const borderEdge = postSetup.board.edges.find(edge =>
       edge.vertexIds.includes(reachableVertex.id) &&
-      edge.vertexIds.every(id => tileOf(postSetup, postSetup.tornadoTileId).vertexIds.includes(id)))!;
-    const neighborVertexId = anchorEdge.vertexIds.find(id => id !== reachableVertex.id)!;
+      edge.vertexIds.every(id => activeTornadoTile.vertexIds.includes(id)))!;
+    const neighborVertexId = borderEdge.vertexIds.find(id => id !== reachableVertex.id)!;
     const feederEdge = postSetup.board.edges.find(edge =>
-      edge.vertexIds.includes(neighborVertexId) && edge.id !== anchorEdge.id)!;
-    feederEdge.playerId = postSetup.activePlayerId;
+      edge.vertexIds.includes(neighborVertexId) &&
+      !edge.vertexIds.every(id => activeTornadoTile.vertexIds.includes(id)))!;
+    feederEdge.playerId = actor;
     delete feederEdge.kind;
-    expect(legalRoadEdges(postSetup, postSetup.activePlayerId)).toContain(anchorEdge.id);
-    anchorEdge.playerId = postSetup.activePlayerId;
-    delete anchorEdge.kind;
-    expect(legalSettlementVertices(postSetup, postSetup.activePlayerId)).toContain(reachableVertex.id);
+
+    expect(legalRoadEdges(postSetup, actor)).not.toContain(borderEdge.id);
+    expect(() => applyAction(postSetup, actor, { type: "place-road", edgeId: borderEdge.id }))
+      .toThrow("Choose an empty edge connected to your own network");
+
+    const roadBuildingState = structuredClone(postSetup);
+    roadBuildingState.phase = { type: "road-building", remaining: 2, returnPhase: "actions" };
+    expect(legalRoadEdges(roadBuildingState, actor)).not.toContain(borderEdge.id);
+
+    expect(legalSettlementVertices(postSetup, actor)).not.toContain(neighborVertexId);
+    expect(() => applyAction(postSetup, actor, { type: "place-settlement", vertexId: neighborVertexId }))
+      .toThrow("Choose an empty legal intersection");
+
+    // A surviving settlement on the tornado hex cannot be upgraded to a city while the tornado remains there.
+    const survivingCorner = postSetup.board.vertices.find(vertex =>
+      activeTornadoTile.vertexIds.includes(vertex.id) && vertex.id !== neighborVertexId && vertex.id !== reachableVertex.id)!;
+    survivingCorner.building = { playerId: actor, kind: "settlement" };
+    expect(legalCityVertices(postSetup, actor)).not.toContain(survivingCorner.id);
+    expect(() => applyAction(postSetup, actor, { type: "place-city", vertexId: survivingCorner.id }))
+      .toThrow("Upgrade one of your settlements after rolling");
+
+    // Ships cannot be built on, moved onto, or moved off border edges of a visible tornado hex.
+    const seaTornadoState = structuredClone(postSetup);
+    clearPieces(seaTornadoState);
+    const isSeaEdge = (edge: (typeof seaTornadoState.board.edges)[number]) =>
+      seaTornadoState.board.tiles.some(tile => tile.terrain === "sea" && edge.vertexIds.every(id => tile.vertexIds.includes(id)));
+    const seaGeometry = seaTornadoState.board.tiles
+      .filter(tile => tile.terrain === "sea")
+      .flatMap(tile =>
+        seaTornadoState.board.edges
+          .filter(edge => edge.vertexIds.every(id => tile.vertexIds.includes(id)))
+          .flatMap(seaBorderEdge =>
+            seaBorderEdge.vertexIds.flatMap(sharedCornerId =>
+              seaTornadoState.board.edges
+                .filter(edge =>
+                  edge.id !== seaBorderEdge.id && edge.vertexIds.includes(sharedCornerId) &&
+                  !edge.vertexIds.every(id => tile.vertexIds.includes(id)) && isSeaEdge(edge))
+                .flatMap(adjacentSeaEdge => {
+                  const farCornerId = adjacentSeaEdge.vertexIds.find(id => id !== sharedCornerId)!;
+                  return seaTornadoState.board.edges
+                    .filter(edge =>
+                      edge.id !== adjacentSeaEdge.id && edge.vertexIds.includes(farCornerId) &&
+                      !edge.vertexIds.every(id => tile.vertexIds.includes(id)) && isSeaEdge(edge))
+                    .map(outerSeaEdge => ({ coastalTile: tile, seaBorderEdge, adjacentSeaEdge, outerSeaEdge }));
+                }),
+            ),
+          ),
+      )[0]!;
+    const { coastalTile, seaBorderEdge, adjacentSeaEdge, outerSeaEdge } = seaGeometry;
+    seaTornadoState.tornadoTileId = coastalTile.id;
+    seaTornadoState.pirateTileId = null;
+    adjacentSeaEdge.playerId = actor;
+    adjacentSeaEdge.kind = "ship";
+    expect(legalShipEdges(seaTornadoState, actor)).not.toContain(seaBorderEdge.id);
+    expect(() => applyAction(seaTornadoState, actor, { type: "place-ship", edgeId: seaBorderEdge.id }))
+      .toThrow("Choose an empty sea or coastal edge");
+
+    outerSeaEdge.playerId = actor;
+    outerSeaEdge.kind = "ship";
+    expect(legalShipDestinations(seaTornadoState, actor, outerSeaEdge.id)).not.toContain(seaBorderEdge.id);
+
+    seaBorderEdge.playerId = actor;
+    seaBorderEdge.kind = "ship";
+    expect(movableShipEdges(seaTornadoState, actor)).not.toContain(seaBorderEdge.id);
+
+    // Once the tornado moves away to another hex, building and upgrading resume normally.
+    const otherTile = postSetup.board.tiles.find(tile =>
+      tile.id !== activeTornadoTile.id &&
+      !tile.vertexIds.includes(neighborVertexId) &&
+      !tile.vertexIds.includes(reachableVertex.id) &&
+      !tile.vertexIds.includes(survivingCorner.id))!;
+    postSetup.tornadoTileId = otherTile.id;
+    expect(legalRoadEdges(postSetup, actor)).toContain(borderEdge.id);
+    expect(legalSettlementVertices(postSetup, actor)).toContain(neighborVertexId);
+    expect(legalCityVertices(postSetup, actor)).toContain(survivingCorner.id);
+
+    // Computer players also respect the tornado block and do not choose illegal builds on the tornado hex.
+    const aiState = structuredClone(postSetup);
+    aiState.tornadoTileId = activeTornadoTile.id;
+    aiState.players.find(player => player.id === actor)!.control = "computer";
+    const aiAction = chooseComputerAction(aiState, actor);
+    expect(aiAction).not.toEqual({ type: "place-city", vertexId: survivingCorner.id });
+    expect(aiAction).not.toEqual({ type: "place-settlement", vertexId: neighborVertexId });
+    expect(aiAction).not.toEqual({ type: "place-road", edgeId: borderEdge.id });
   });
 
-  test("revealing the hidden tornado cell during fog setup keeps setup-reveal active until another cell is chosen", () => {
+  test("revealing the hidden tornado cell during fog setup keeps setup-reveal active and excludes tiles left with no legal corners", () => {
     const state = createGame(profiles, randomFromSeed(41), undefined, "custom-world", 12, configWith({ tornado: true, fog: true }));
     const tornadoId = state.tornadoTileId!;
     const actor = state.activePlayerId;
     expect(legalSetupRevealTiles(state, actor)).toContain(tornadoId);
+
+    // While the tornado is still hidden under fog, its hex does not leak by blocking normal builds.
+    const hiddenPlay = structuredClone(state);
+    hiddenPlay.phase = { type: "actions" };
+    const hiddenTornadoTile = tileOf(hiddenPlay, tornadoId);
+    const hiddenCorner = hiddenPlay.board.vertices.find(vertex => hiddenTornadoTile.vertexIds.includes(vertex.id))!;
+    hiddenCorner.building = { playerId: actor, kind: "settlement" };
+    expect(legalCityVertices(hiddenPlay, actor)).toContain(hiddenCorner.id);
 
     let afterReveal = applyAction(state, actor, { type: "reveal-tile", tileId: tornadoId });
     expect(afterReveal.log.some(entry => entry.key === "{player} finds the tornado. Choose another starting cell.")).toBe(true);
@@ -1005,5 +1208,61 @@ describe("Custom World Tornado", () => {
     for (const cornerId of tornadoTile.vertexIds) {
       expect(legalSettlementVertices(afterReveal, actor)).not.toContain(cornerId);
     }
+
+    // If an adjacent fog tile's only non-distance-blocked corners are shared with the revealed tornado hex, it must not be selectable.
+    const adjacentFog = adjacentTiles(afterReveal.board, tornadoTile).find(tile => tile.terrain === "fog")!;
+    const crowdedReveal = structuredClone(afterReveal);
+    for (const cornerId of adjacentFog.vertexIds) {
+      if (tornadoTile.vertexIds.includes(cornerId)) continue;
+      crowdedReveal.board.vertices.find(vertex => vertex.id === cornerId)!.building = { playerId: actor, kind: "settlement" };
+    }
+    expect(legalSetupRevealTiles(crowdedReveal, actor)).not.toContain(adjacentFog.id);
+  });
+
+  test("plans distinct city and ship fragments, six-stop high spiral lift, and balanced travel weave", () => {
+    const base = { playerColor: "#b85d47", position: { x: 100, y: 120 }, funnel: { x: 140, y: 150 }, impactDelay: 800, order: 0, seed: 42 };
+    const settlement = planTornadoBurst({ ...base, kind: "settlement" });
+    const city = planTornadoBurst({ ...base, kind: "city" });
+    const road = planTornadoBurst({ ...base, kind: "road", rotation: 30, route: { start: { x: 80, y: 110 }, end: { x: 120, y: 130 } } });
+    const ship = planTornadoBurst({ ...base, kind: "ship", rotation: 30, route: { start: { x: 80, y: 110 }, end: { x: 120, y: 130 } } });
+
+    expect(city.fragments.map(fragment => fragment.points)).not.toEqual(settlement.fragments.map(fragment => fragment.points));
+    expect(ship.fragments.map(fragment => fragment.points)).not.toEqual(road.fragments.map(fragment => fragment.points));
+
+    const firstStyle = city.fragments[0]!.style as Record<string, string>;
+    expect(firstStyle["--p6x"]).toMatch(/px$/);
+    expect(firstStyle["--p6y"]).toMatch(/px$/);
+    expect(parseFloat(firstStyle["--p6y"]!)).toBeLessThan((base.funnel.y - base.position.y) - 50);
+    expect(firstStyle["--fragment-delay"]).toMatch(/^\d+ms$/);
+
+    const movingRight = planTornadoTravelWeave(-90, 0);
+    const movingLeft = planTornadoTravelWeave(90, 0);
+    expect(movingRight.leanAngle).toBeLessThan(0);
+    expect(movingLeft.leanAngle).toBeGreaterThan(0);
+    expect(Math.abs(movingLeft.leanAngle)).toBeGreaterThan(Math.abs(movingRight.leanAngle));
+    expect(movingRight.puffs).toHaveLength(5);
+    expect(movingRight.windArcs).toHaveLength(2);
+    expect(movingRight.midFirst.y).not.toBe(0);
+    expect(Math.sign(movingRight.midSecond.y)).toBe(-Math.sign(movingRight.midFirst.y));
+
+    const touchdowns = Array.from({ length: 24 }, (_, index) => planTornadoTouchdown(100 + index * 97, true));
+    expect(touchdowns.some(spot => spot.mirrored)).toBe(true);
+    expect(touchdowns.some(spot => !spot.mirrored)).toBe(true);
+    for (const spot of touchdowns) {
+      expect(Math.abs(spot.horizontal)).toBeGreaterThanOrEqual(13);
+      expect(Math.abs(spot.horizontal)).toBeLessThanOrEqual(27);
+      expect(spot.vertical).toBeGreaterThanOrEqual(6);
+      expect(spot.vertical).toBeLessThanOrEqual(32);
+      expect(spot.mirrored).toBe(spot.horizontal < 0);
+      const origin = tornadoTokenOrigin({ x: 200, y: 300 }, spot);
+      const tipX = origin.x + (spot.mirrored ? -TORNADO_FUNNEL_GROUND_HORIZONTAL_OFFSET : TORNADO_FUNNEL_GROUND_HORIZONTAL_OFFSET);
+      const tipY = origin.y + TORNADO_FUNNEL_GROUND_OFFSET;
+      expect(tipX).toBeCloseTo(200 + spot.horizontal, 1);
+      expect(tipY).toBeCloseTo(300 + spot.vertical, 1);
+    }
+
+    const weaveSeeds = Array.from({ length: 12 }, (_, index) => planTornadoTravelWeave(-90, 0, index * 31 + 1, false));
+    expect(weaveSeeds.some(weave => weave.midFirst.y > 0)).toBe(true);
+    expect(weaveSeeds.some(weave => weave.midFirst.y < 0)).toBe(true);
   });
 });

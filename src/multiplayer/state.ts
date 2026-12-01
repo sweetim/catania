@@ -7,7 +7,7 @@ import {
 } from "../game/engine";
 import {
   DEFAULT_CUSTOM_MAP_CONFIG, isCustomMapConfig, isCustomMapConfigDraft, isGameVariant, isSeafarers, isVictoryPointsToWin,
-  type Board, type CustomMapConfig, type GameAction, type GameState, type GameVariant,
+  normalizeCustomMapConfig, type Board, type CustomMapConfig, type GameAction, type GameState, type GameVariant,
 } from "../game/types";
 import { GameError, gameErrorMessage } from "../game/messages";
 import type { GameMessage } from "../game/messages";
@@ -125,10 +125,11 @@ export class HostRoom {
   setCustomMapConfig(config: CustomMapConfig): void {
     requireRoom(!this.game, "The map can only be customized in the lobby.");
     requireRoom(isCustomMapConfigDraft(config), "Set up the Custom World map before starting the game.");
-    this.customMapConfig = config;
-    if (isCustomMapConfig(config)) {
-      this.lastValidCustomMapConfig = config;
-      this.previewBoard = createBoard(seededRandom(this.mapSeed), this.variant, config);
+    const normalized = normalizeCustomMapConfig(config);
+    this.customMapConfig = normalized;
+    if (isCustomMapConfig(normalized)) {
+      this.lastValidCustomMapConfig = normalized;
+      this.previewBoard = createBoard(seededRandom(this.mapSeed), this.variant, normalized);
     }
     this.version++;
   }

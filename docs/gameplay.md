@@ -279,8 +279,10 @@ the mix is complete.
   every city on that hex's corners becomes a settlement, and every settlement,
   road, and ship on that hex is destroyed (a player's last building is spared).
   A landing on a sea hex hits the coastal buildings and routes on that hex. The
-  hex produces nothing (resources and gold) until the tornado moves on. The
-  robber and pirate cannot move onto its hex, and a Knight does not move it.
+  hex produces nothing (resources and gold) until the tornado moves on, and
+  players cannot build, upgrade to a city, or move ships onto or off its hex
+  while it is there (including during setup). The robber and pirate cannot move
+  onto its hex, and a Knight does not move it.
   With fog, the tornado is hidden and harmless while its cell is under fog; it
   appears when it steps onto a revealed hex or when its cell is explored. The
   board shows the tornado sliding to its new hex and a destruction animation.

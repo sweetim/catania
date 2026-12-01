@@ -349,6 +349,43 @@ test("invited phones can delete the active profile and choose another before joi
   await expect(page.getByRole("button", { name: "Menu", exact: true }).locator(".profile-avatar")).toHaveText("S");
 });
 
+test("replaying a Custom World history entry from multiplayer opens a valid Custom World preview", { tag: "@desktop-only" }, async ({ page }) => {
+  const customConfig = {
+    wood: 5, brick: 3, wool: 5, grain: 5, ore: 3, gold: 1, volcano: 2, desert: 1, sea: 17,
+    fog: false, sabotage: false, tornado: true,
+  };
+  await page.evaluate(config => {
+    localStorage.setItem("catania.profiles", JSON.stringify([
+      {
+        id: "history-profile",
+        name: "Alex",
+        games: 1,
+        wins: 1,
+        totalPoints: 12,
+        lastRecordedGameId: "game-custom",
+        history: [{
+          gameId: "game-custom",
+          mapCode: "23456789",
+          variant: "custom-world",
+          customMapConfig: config,
+          won: true,
+          points: 12,
+          turnCount: 30,
+          completedAt: "2026-11-06T00:00:00.000Z",
+        }],
+      },
+    ]));
+    localStorage.setItem("catania.profile.active", "history-profile");
+  }, customConfig);
+
+  await page.goto("/?multiplayer=1#host=profile-custom-host&secret=profile-custom-secret");
+  const entries = await openHistory(page);
+  await entries.getByRole("listitem").first().getByRole("button", { name: "Replay map", exact: true }).click();
+  await expect(page).toHaveURL(/\/\?map=23456789&variant=custom-world&.*volcano=2.*tornado=1/);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Island preview", exact: true }).locator(".volcano-artwork")).toHaveCount(2);
+});
+
 test("invited phones can replay saved maps in single-device setup", { tag: "@desktop-only" }, async ({ page }) => {
   await page.goto("/?multiplayer=1#host=profile-history-host&secret=profile-history-secret");
   const entries = await openHistory(page);

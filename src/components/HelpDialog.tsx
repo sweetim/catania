@@ -133,7 +133,7 @@ export function HelpDialog({ onClose, multiplayer = false, variant = "original",
           {showTornado && (
             <p>
               <strong className="text-ink">{translateText("The tornado.")}</strong>{" "}
-              {translateText("A tornado starts on a random resource or gold hex. On every seven it moves to one random adjacent hex, never onto a volcano or a hex holding the robber or pirate. Where it lands, every city becomes a settlement, every settlement, road, and ship on that hex is destroyed (a player's last building is spared), and nothing produces there until it moves on. The robber and pirate cannot move onto its hex. Starting settlements and roads cannot be placed on its hex. In fog, the tornado stays hidden and harmless until it steps onto a revealed hex.")}
+              {translateText("A tornado starts on a random resource or gold hex. On every seven it moves to one random adjacent hex, never onto a volcano or a hex holding the robber or pirate. Where it lands, every city becomes a settlement, every settlement, road, and ship on that hex is destroyed (a player's last building is spared), and nothing produces there until it moves on. The robber and pirate cannot move onto its hex. Nothing can be built on, upgraded on, or moved onto or off its hex while it is there. In fog, the tornado stays hidden and harmless until it steps onto a revealed hex.")}
             </p>
           )}
           <p>

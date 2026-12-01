@@ -135,31 +135,23 @@ describe("shared board roll production with the tornado", () => {
 });
 
 describe("private sabotage victim detection", () => {
-  test("detects opponent sabotage of roads, ships, settlements, and cities while ignoring own turn", () => {
+  test("detects opponent sabotage of roads, ships, settlements, and cities while ignoring volcano and non-sabotage losses", () => {
     const room = startedRoom("seafarers");
     const game = room.game!;
     let nextId = 1;
     const allocateId = () => nextId++;
 
-    const roadEdge = game.board.edges[0]!;
-    const shipEdge = game.board.edges[1]!;
-    const settlementVertex = game.board.vertices[0]!;
-    const cityVertex = game.board.vertices[1]!;
-    roadEdge.playerId = "player-2";
-    roadEdge.kind = "road";
-    shipEdge.playerId = "player-2";
-    shipEdge.kind = "ship";
-    settlementVertex.building = { playerId: "player-2", kind: "settlement" };
-    cityVertex.building = { playerId: "player-2", kind: "city" };
     game.activePlayerId = "player-1";
     const previous = room.snapshot().game!;
-
-    roadEdge.playerId = null;
-    delete roadEdge.kind;
-    shipEdge.playerId = null;
-    delete shipEdge.kind;
-    settlementVertex.building = null;
-    cityVertex.building = { playerId: "player-2", kind: "settlement" };
+    game.log.push(
+      { key: "{player} destroys {victim}'s settlement.", parameters: { player: "Ada", victim: "Grace" } },
+      { key: "{player} reduces {victim}'s city to a settlement.", parameters: { player: "Ada", victim: "Grace" } },
+      { key: "{player} destroys {victim}'s road.", parameters: { player: "Ada", victim: "Grace" } },
+      { key: "{player} destroys {victim}'s ship.", parameters: { player: "Ada", victim: "Grace" } },
+      // Self-targeted or another player's victim entries must be ignored.
+      { key: "{player} destroys {victim}'s road.", parameters: { player: "Grace", victim: "Grace" } },
+      { key: "{player} destroys {victim}'s settlement.", parameters: { player: "Ada", victim: "Linus" } },
+    );
     const next = room.snapshot().game!;
 
     const sabotages = detectPlayerSabotages(previous, next, "player-2", allocateId);
@@ -170,7 +162,43 @@ describe("private sabotage victim detection", () => {
       { saboteurId: "player-1", kind: "ship" },
     ]);
 
-    // Own turn changes (e.g., ship moves) must never be reported as sabotage.
-    expect(detectPlayerSabotages(previous, { ...next, activePlayerId: "player-2" }, "player-2", allocateId)).toEqual([]);
+    // Volcano damage on another player's turn must never be attributed as sabotage.
+    const beforeVolcano = room.snapshot().game!;
+    const roadEdge = game.board.edges[0]!;
+    const settlementVertex = game.board.vertices[0]!;
+    const cityVertex = game.board.vertices[1]!;
+    roadEdge.playerId = "player-2";
+    roadEdge.kind = "road";
+    settlementVertex.building = { playerId: "player-2", kind: "settlement" };
+    cityVertex.building = { playerId: "player-2", kind: "city" };
+    const preEruption = room.snapshot().game!;
+    roadEdge.playerId = null;
+    delete roadEdge.kind;
+    settlementVertex.building = null;
+    cityVertex.building = { playerId: "player-2", kind: "settlement" };
+    game.log.push(
+      { key: "Volcano eruption reduces {victim}'s city to a settlement.", parameters: { victim: "Grace" } },
+      { key: "Volcano eruption destroys {victim}'s settlement.", parameters: { victim: "Grace" } },
+      { key: "Volcano eruption destroys {victim}'s road.", parameters: { victim: "Grace" } },
+    );
+    const afterVolcano = room.snapshot().game!;
+    expect(detectPlayerSabotages(preEruption, afterVolcano, "player-2", allocateId)).toEqual([]);
+    expect(beforeVolcano.gameId).toBe(afterVolcano.gameId);
+
+    // Log ring-buffer wraparound at 100 entries still detects sabotage followed by another log entry.
+    game.log = Array.from({ length: 100 }, (_, index) => ({
+      key: "{player} begins a turn." as const,
+      parameters: { player: `Turn ${index}` },
+    }));
+    const fullLogBefore = room.snapshot().game!;
+    game.log.push(
+      { key: "{player} destroys {victim}'s road.", parameters: { player: "Ada", victim: "Grace" } },
+      { key: "{player} takes {award}.", parameters: { player: "Ada", award: "Master Saboteur" } },
+    );
+    game.log = game.log.slice(-100);
+    const fullLogAfter = room.snapshot().game!;
+    expect(detectPlayerSabotages(fullLogBefore, fullLogAfter, "player-2", allocateId)).toEqual([
+      expect.objectContaining({ saboteurId: "player-1", victimId: "player-2", kind: "road" }),
+    ]);
   });
 });

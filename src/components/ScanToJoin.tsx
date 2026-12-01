@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import jsQR from "jsqr";
 import { Dialog } from "./GameUi";
-import { useTranslation } from "../localization";
+import { useLanguage, useTranslation } from "../localization";
 import { appTranslations } from "../translations/app";
 import { parseInvitationUrl } from "../multiplayer/invitation";
 import { isNativeMobileApp, NATIVE_SCAN_CLOSED_EVENT, requestNativeQrScan } from "../nativeBridge";
@@ -11,6 +11,7 @@ type CameraFailure = "permission" | "unavailable" | null;
 
 /** Scans the host's invitation QR with this device's camera and opens the join flow. */
 export function ScanToJoin({ onClose }: { onClose: () => void }) {
+  const { language } = useLanguage();
   const translateText = useTranslation(appTranslations);
   const videoReference = useRef<HTMLVideoElement>(null);
   const [cameraFailure, setCameraFailure] = useState<CameraFailure>(null);
@@ -21,11 +22,11 @@ export function ScanToJoin({ onClose }: { onClose: () => void }) {
     if (!nativeMobileApp) return;
     const handleNativeClose = () => onClose();
     window.addEventListener(NATIVE_SCAN_CLOSED_EVENT, handleNativeClose);
-    requestNativeQrScan();
+    requestNativeQrScan(language);
     return () => {
       window.removeEventListener(NATIVE_SCAN_CLOSED_EVENT, handleNativeClose);
     };
-  }, [nativeMobileApp, onClose]);
+  }, [language, nativeMobileApp, onClose]);
 
   useEffect(() => {
     if (nativeMobileApp) return;
@@ -69,6 +70,7 @@ export function ScanToJoin({ onClose }: { onClose: () => void }) {
           audio: false,
         });
       } catch (failure) {
+        if (cancelled) return;
         setCameraFailure(
           failure instanceof DOMException && (failure.name === "NotAllowedError" || failure.name === "SecurityError")
             ? "permission"
@@ -82,6 +84,11 @@ export function ScanToJoin({ onClose }: { onClose: () => void }) {
       }
       video.srcObject = stream;
       await video.play().catch(() => {});
+      if (cancelled) {
+        stream.getTracks().forEach(track => track.stop());
+        video.srcObject = null;
+        return;
+      }
       timer = window.setInterval(scan, 250);
     };
     void start();
