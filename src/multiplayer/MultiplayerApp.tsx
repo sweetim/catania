@@ -41,7 +41,7 @@ import { DisconnectedIcon, PlayerSeat } from "../components/PlayerSeat";
 import { DevelopmentHand } from "../components/DevelopmentHand";
 import { DiceChart, VictoryDialog, type VictoryBreakdownRow } from "../components/VictoryDialog";
 import { ProfileGate } from "../components/ProfileGate";
-import { activeProfile, createProfile, readProfileState, removeProfile, writeProfileState, type PlayerProfile, type ProfileState } from "../profile";
+import { activeProfile, buildReplayMapUrl, createProfile, readProfileState, removeProfile, writeProfileState, type PlayerProfile, type ProfileState } from "../profile";
 import { getPhaseInstructions, TurnInstructions } from "../components/TurnInstructions";
 import { TradeDialog } from "../components/TradeDialog";
 import { ThemeSelector } from "../components/ThemeSelector";
@@ -1400,7 +1400,7 @@ export function MultiplayerApp() {
           }}
           onReplay={(profile, previousGame) => {
             selectProfile(profile);
-            window.location.href = `/?map=${encodeURIComponent(previousGame.mapCode)}&variant=${previousGame.variant}`;
+            window.location.href = buildReplayMapUrl(previousGame);
           }}
         />
       </div>

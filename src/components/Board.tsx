@@ -12,7 +12,7 @@ import {
 } from "react";
 import { match } from "ts-pattern";
 import { blockedSettlementVertices } from "../game/engine";
-import { edgeTiles, hiddenNumberTileIds, isPortRevealed, isResource, portAnchor } from "../game/board";
+import { adjacentTiles, edgeTiles, hiddenNumberTileIds, isPortRevealed, isResource, portAnchor } from "../game/board";
 import { type Board as BoardState, type Player, type Resource, type Terrain, type Tile, type VolcanoEruption } from "../game/types";
 import { pieceName, resourceName } from "../i18n";
 import { useLanguage, useTranslation } from "../localization";
@@ -29,23 +29,24 @@ import {
   orderTornadoBursts,
   planTornadoBurst,
   planTornadoImpact,
+  planTornadoTouchdown,
+  planTornadoTravelWeave,
+  SHIP_SILHOUETTE_PATH,
   TORNADO_BURST_LIFETIME,
   TORNADO_ENTER_DURATION,
+  TORNADO_EXIT_DURATION,
   TORNADO_FRAGMENT_OUTLINE,
   TORNADO_FUNNEL_GROUND_HORIZONTAL_OFFSET,
   TORNADO_FUNNEL_GROUND_OFFSET,
   TORNADO_IMPACT_LIFETIME,
   TORNADO_SHATTER_DELAY,
+  TORNADO_SPARED_DURATION,
   TORNADO_TRAVEL_DURATION,
+  tornadoTokenOrigin,
+  type TornadoTouchdown,
 } from "./tornadoDestruction";
 
 const tileElevation = 8;
-const tornadoTrailPuffs = [
-  { share: 0.18, delay: 144, radius: 6 },
-  { share: 0.42, delay: 336, radius: 6.8 },
-  { share: 0.66, delay: 528, radius: 7.6 },
-  { share: 0.86, delay: 688, radius: 8.4 },
-];
 
 type CoordinateOffset = {
   horizontal: number;
@@ -72,9 +73,45 @@ type HarvestBurst = {
 type TornadoLanding = {
   generation: number;
   tileId: string;
+  funnelHorizontal: number;
+  funnelVertical: number;
+  impactDelay: number;
+  sea: boolean;
+  mirrored: boolean;
+};
+
+type TornadoTravel = CoordinateOffset & {
+  fromSea: boolean;
+  seed: number;
+};
+
+type TornadoExit = {
+  horizontal: number;
+  vertical: number;
+  funnelHorizontal: number;
+  funnelVertical: number;
+  travelHorizontal: number;
+  travelVertical: number;
+  generation: number;
+  seed: number;
+  sea: boolean;
+  mirrored: boolean;
+};
+
+type TornadoEnter = {
+  generation: number;
+  travelHorizontal: number;
+  travelVertical: number;
+  seed: number;
+};
+
+type TornadoSparedVertex = {
+  key: string;
+  vertexId: string;
   horizontal: number;
   vertical: number;
   impactDelay: number;
+  sea: boolean;
 };
 
 type TornadoBurstContext = {
@@ -82,6 +119,8 @@ type TornadoBurstContext = {
   funnelVertical: number;
   impactDelay: number;
   order: number;
+  sea: boolean;
+  mirrored: boolean;
   vertexId?: string;
   downgrade?: boolean;
   route?: { start: { x: number; y: number }; end: { x: number; y: number } };
@@ -121,6 +160,7 @@ type BoardMotionTracker = {
   lastRobberTileId: string | undefined;
   lastPirateTileId: string | null | undefined;
   lastTornadoTileId: string | undefined;
+  lastHiddenTornadoTileId: string | undefined;
   lastRolledNumber: number | undefined;
   lastProducingKey: string;
   lastEruptionId: number | null;
@@ -140,9 +180,12 @@ type BoardMotionTracker = {
   robberTravel: CoordinateOffset | null;
   pirateTravel: CoordinateOffset | null;
   pirateEnterGeneration: number | null;
-  tornadoTravel: CoordinateOffset | null;
-  tornadoEnterGeneration: number | null;
+  tornadoTravel: TornadoTravel | null;
+  tornadoEnter: TornadoEnter | null;
+  tornadoExit: TornadoExit | null;
   tornadoLanding: TornadoLanding | null;
+  tornadoTouchdown: TornadoTouchdown | null;
+  tornadoSparedVertices: TornadoSparedVertex[];
   blockedRollGeneration: number | null;
   harvestBursts: HarvestBurst[];
   sabotageBursts: SabotageBurst[];
@@ -168,6 +211,7 @@ function createBoardMotionTracker(): BoardMotionTracker {
     lastRobberTileId: undefined,
     lastPirateTileId: undefined,
     lastTornadoTileId: undefined,
+    lastHiddenTornadoTileId: undefined,
     lastRolledNumber: undefined,
     lastProducingKey: "",
     lastEruptionId: null,
@@ -188,8 +232,11 @@ function createBoardMotionTracker(): BoardMotionTracker {
     pirateTravel: null,
     pirateEnterGeneration: null,
     tornadoTravel: null,
-    tornadoEnterGeneration: null,
+    tornadoEnter: null,
+    tornadoExit: null,
     tornadoLanding: null,
+    tornadoTouchdown: null,
+    tornadoSparedVertices: [],
     blockedRollGeneration: null,
     harvestBursts: [],
     sabotageBursts: [],
@@ -883,6 +930,9 @@ export function Board({
   const [, setMotionRevision] = useState(0);
   const producingKey = producingTileIds.join(",");
   const visibleTornadoTile = tornadoTileId ? board.tiles.find(tile => tile.id === tornadoTileId && tile.terrain !== "fog") : undefined;
+  const hiddenTornadoTileId = !visibleTornadoTile && tornadoTileId
+    ? board.tiles.find(tile => tile.id === tornadoTileId && tile.terrain === "fog")?.id
+    : undefined;
   const completeMotionKey = (key: string) => {
     const tracker = motionReference.current!;
     if (tracker.completedKeys.has(key)) return;
@@ -896,6 +946,7 @@ export function Board({
       tracker.lastRobberTileId === robberTileId &&
       tracker.lastPirateTileId === pirateTileId &&
       tracker.lastTornadoTileId === visibleTornadoTile?.id &&
+      tracker.lastHiddenTornadoTileId === hiddenTornadoTileId &&
       tracker.lastRolledNumber === rolledNumber &&
       tracker.lastProducingKey === producingKey;
 
@@ -1006,8 +1057,13 @@ export function Board({
         tracker.pirateTravel = null;
         tracker.pirateEnterGeneration = null;
         tracker.tornadoTravel = null;
-        tracker.tornadoEnterGeneration = null;
+        tracker.tornadoEnter = null;
+        tracker.tornadoExit = null;
         tracker.tornadoLanding = null;
+        tracker.tornadoTouchdown = visibleTornadoTile
+          ? planTornadoTouchdown(hashText(visibleTornadoTile.id), visibleTornadoTile.number !== null)
+          : null;
+        tracker.tornadoSparedVertices = [];
         tracker.blockedRollGeneration = null;
         tracker.harvestBursts = [];
         tracker.sabotageBursts = [];
@@ -1024,46 +1080,176 @@ export function Board({
         }
 
         if (visibleTornadoTile && tornadoLanded) {
+          tracker.tornadoExit = null;
           const nextCoordinate = currentTileCoordinates.get(visibleTornadoTile.id);
           const previousCoordinate = tracker.lastTornadoTileId
             ? tracker.tileCoordinates.get(tracker.lastTornadoTileId)
             : undefined;
           const uncoveredFromFog = tracker.tileTerrains.get(visibleTornadoTile.id) === "fog";
+          const destinationSea = visibleTornadoTile.terrain === "sea";
+          const landingGeneration = ++tracker.generation;
+          const nextTouchdown = planTornadoTouchdown(
+            hashText(`${visibleTornadoTile.id}:${landingGeneration}`),
+            visibleTornadoTile.number !== null,
+          );
+          const previousTouchdown = tracker.tornadoTouchdown ?? {
+            horizontal: TORNADO_FUNNEL_GROUND_HORIZONTAL_OFFSET,
+            vertical: TORNADO_FUNNEL_GROUND_OFFSET,
+            mirrored: false,
+          };
+          tracker.tornadoTouchdown = nextTouchdown;
           if (previousCoordinate && nextCoordinate) {
-            const landingGeneration = ++tracker.generation;
+            const previousFunnelX = previousCoordinate.horizontal + previousTouchdown.horizontal;
+            const previousFunnelY = previousCoordinate.vertical + previousTouchdown.vertical;
+            const nextFunnelX = nextCoordinate.horizontal + nextTouchdown.horizontal;
+            const nextFunnelY = nextCoordinate.vertical + nextTouchdown.vertical;
             tracker.tornadoTravel = {
-              horizontal: previousCoordinate.horizontal - nextCoordinate.horizontal,
-              vertical: previousCoordinate.vertical - nextCoordinate.vertical,
+              horizontal: previousFunnelX - nextFunnelX,
+              vertical: previousFunnelY - nextFunnelY,
               generation: landingGeneration,
+              fromSea: tracker.lastTornadoTileId
+                ? tracker.tileTerrains.get(tracker.lastTornadoTileId) === "sea"
+                : false,
+              seed: hashText(`${visibleTornadoTile.id}:${landingGeneration}:weave`),
             };
-            tracker.tornadoEnterGeneration = null;
+            tracker.tornadoEnter = null;
             tracker.tornadoLanding = {
               generation: landingGeneration,
               tileId: visibleTornadoTile.id,
-              horizontal: nextCoordinate.horizontal,
-              vertical: nextCoordinate.vertical,
+              funnelHorizontal: nextFunnelX,
+              funnelVertical: nextFunnelY,
               impactDelay: TORNADO_TRAVEL_DURATION,
+              sea: destinationSea,
+              mirrored: nextTouchdown.mirrored,
             };
           } else if (nextCoordinate && !uncoveredFromFog) {
-            const landingGeneration = ++tracker.generation;
             tracker.tornadoTravel = null;
-            tracker.tornadoEnterGeneration = landingGeneration;
+            const adjacentNeighbors = adjacentTiles(board, visibleTornadoTile);
+            const exactHiddenOrigin = tracker.lastHiddenTornadoTileId
+              ? adjacentNeighbors.find(tile => tile.id === tracker.lastHiddenTornadoTileId)
+              : undefined;
+            const adjacentFogTiles = adjacentNeighbors.filter(tile => tile.terrain === "fog");
+            const originFogTile = exactHiddenOrigin ?? (adjacentFogTiles.length > 0
+              ? adjacentFogTiles[hashText(`${visibleTornadoTile.id}:${landingGeneration}:emerge`) % adjacentFogTiles.length]
+              : undefined);
+            const fogCoordinate = originFogTile ? currentTileCoordinates.get(originFogTile.id) : undefined;
+            const toFunnelX = nextCoordinate.horizontal + nextTouchdown.horizontal;
+            const toFunnelY = nextCoordinate.vertical + nextTouchdown.vertical;
+            if (originFogTile && fogCoordinate) {
+              const fogStart = planTornadoTouchdown(
+                hashText(`${originFogTile.id}:${landingGeneration}:emerge-spot`),
+                false,
+              );
+              const fromFunnelX = fogCoordinate.horizontal + fogStart.horizontal;
+              const fromFunnelY = fogCoordinate.vertical + fogStart.vertical;
+              tracker.tornadoEnter = {
+                generation: landingGeneration,
+                travelHorizontal: fromFunnelX - toFunnelX,
+                travelVertical: fromFunnelY - toFunnelY,
+                seed: hashText(`${visibleTornadoTile.id}:${landingGeneration}:enter`),
+              };
+            } else {
+              tracker.tornadoEnter = {
+                generation: landingGeneration,
+                travelHorizontal: 0,
+                travelVertical: 0,
+                seed: 0,
+              };
+            }
             tracker.tornadoLanding = {
               generation: landingGeneration,
               tileId: visibleTornadoTile.id,
-              horizontal: nextCoordinate.horizontal,
-              vertical: nextCoordinate.vertical,
+              funnelHorizontal: toFunnelX,
+              funnelVertical: toFunnelY,
               impactDelay: TORNADO_ENTER_DURATION,
+              sea: destinationSea,
+              mirrored: nextTouchdown.mirrored,
             };
           } else {
             tracker.tornadoTravel = null;
-            tracker.tornadoEnterGeneration = ++tracker.generation;
+            tracker.tornadoEnter = {
+              generation: landingGeneration,
+              travelHorizontal: 0,
+              travelVertical: 0,
+              seed: 0,
+            };
             tracker.tornadoLanding = null;
           }
         } else if (!visibleTornadoTile) {
+          if (tracker.lastTornadoTileId) {
+            const previousCoordinate = tracker.tileCoordinates.get(tracker.lastTornadoTileId);
+            const exitTouchdown = tracker.tornadoTouchdown ?? {
+              horizontal: TORNADO_FUNNEL_GROUND_HORIZONTAL_OFFSET,
+              vertical: TORNADO_FUNNEL_GROUND_OFFSET,
+              mirrored: false,
+            };
+            const exitGeneration = ++tracker.generation;
+            const previousTile = board.tiles.find(tile => tile.id === tracker.lastTornadoTileId);
+            const exactFogTile = tornadoTileId
+              ? board.tiles.find(tile => tile.id === tornadoTileId && tile.terrain === "fog")
+              : undefined;
+            const adjacentFogTiles = previousTile
+              ? adjacentTiles(board, previousTile).filter(tile => tile.terrain === "fog")
+              : [];
+            const destinationFogTile = exactFogTile ?? (adjacentFogTiles.length > 0
+              ? adjacentFogTiles[hashText(`${tracker.lastTornadoTileId}:${exitGeneration}`) % adjacentFogTiles.length]
+              : undefined);
+            const fogCoordinate = destinationFogTile
+              ? currentTileCoordinates.get(destinationFogTile.id)
+              : undefined;
+            if (previousCoordinate && fogCoordinate && destinationFogTile) {
+              const fogLanding = planTornadoTouchdown(hashText(`${destinationFogTile.id}:${exitGeneration}`), false);
+              const destinationTouchdown: TornadoTouchdown = {
+                horizontal: fogLanding.horizontal,
+                vertical: fogLanding.vertical,
+                mirrored: exitTouchdown.mirrored,
+              };
+              const fromFunnelX = previousCoordinate.horizontal + exitTouchdown.horizontal;
+              const fromFunnelY = previousCoordinate.vertical + exitTouchdown.vertical;
+              const toFunnelX = fogCoordinate.horizontal + destinationTouchdown.horizontal;
+              const toFunnelY = fogCoordinate.vertical + destinationTouchdown.vertical;
+              const destinationOrigin = tornadoTokenOrigin(
+                { x: fogCoordinate.horizontal, y: fogCoordinate.vertical },
+                destinationTouchdown,
+              );
+              tracker.tornadoExit = {
+                horizontal: destinationOrigin.x,
+                vertical: destinationOrigin.y,
+                funnelHorizontal: toFunnelX,
+                funnelVertical: toFunnelY,
+                travelHorizontal: fromFunnelX - toFunnelX,
+                travelVertical: fromFunnelY - toFunnelY,
+                generation: exitGeneration,
+                seed: hashText(`${destinationFogTile.id}:${exitGeneration}:exit`),
+                sea: tracker.tileTerrains.get(tracker.lastTornadoTileId) === "sea",
+                mirrored: exitTouchdown.mirrored,
+              };
+            } else if (previousCoordinate) {
+              const exitOrigin = tornadoTokenOrigin(
+                { x: previousCoordinate.horizontal, y: previousCoordinate.vertical },
+                exitTouchdown,
+              );
+              tracker.tornadoExit = {
+                horizontal: exitOrigin.x,
+                vertical: exitOrigin.y,
+                funnelHorizontal: previousCoordinate.horizontal + exitTouchdown.horizontal,
+                funnelVertical: previousCoordinate.vertical + exitTouchdown.vertical,
+                travelHorizontal: 0,
+                travelVertical: 0,
+                generation: exitGeneration,
+                seed: hashText(`${tracker.lastTornadoTileId}:${exitGeneration}:exit`),
+                sea: tracker.tileTerrains.get(tracker.lastTornadoTileId) === "sea",
+                mirrored: exitTouchdown.mirrored,
+              };
+            } else {
+              tracker.tornadoExit = null;
+            }
+          }
           tracker.tornadoTravel = null;
-          tracker.tornadoEnterGeneration = null;
+          tracker.tornadoEnter = null;
           tracker.tornadoLanding = null;
+          tracker.tornadoTouchdown = null;
+          tracker.tornadoSparedVertices = [];
         }
 
         const isNewVolcanoEruption = Boolean(lastEruption && lastEruption.id !== tracker.lastEruptionId);
@@ -1083,11 +1269,31 @@ export function Board({
         const newTornadoBursts: SabotageBurst[] = [];
         const tornadoBurstBase = tornadoLanded && visibleTornadoTile
           ? {
-            funnelHorizontal: visibleTornadoTile.x + TORNADO_FUNNEL_GROUND_HORIZONTAL_OFFSET,
-            funnelVertical: visibleTornadoTile.y + TORNADO_FUNNEL_GROUND_OFFSET,
+            funnelHorizontal: tracker.tornadoLanding?.funnelHorizontal ?? (visibleTornadoTile.x + (tracker.tornadoTouchdown?.horizontal ?? TORNADO_FUNNEL_GROUND_HORIZONTAL_OFFSET)),
+            funnelVertical: tracker.tornadoLanding?.funnelVertical ?? (visibleTornadoTile.y + (tracker.tornadoTouchdown?.vertical ?? TORNADO_FUNNEL_GROUND_OFFSET)),
             impactDelay: tracker.tornadoLanding?.impactDelay ?? 0,
+            sea: visibleTornadoTile.terrain === "sea",
+            mirrored: tracker.tornadoLanding?.mirrored ?? Boolean(tracker.tornadoTouchdown?.mirrored),
           }
           : null;
+        if (tornadoLanded && visibleTornadoTile && tracker.tornadoLanding) {
+          const sparedVertices: TornadoSparedVertex[] = [];
+          for (const vertexId of visibleTornadoTile.vertexIds) {
+            const previous = tracker.buildings.get(vertexId);
+            const current = currentBuildings.get(vertexId);
+            if (previous?.kind === "settlement" && current?.kind === "settlement" && previous.playerId === current.playerId) {
+              sparedVertices.push({
+                key: `${tracker.version}:tornado-spared:${++tracker.generation}:${vertexId}`,
+                vertexId,
+                horizontal: current.horizontal,
+                vertical: current.vertical,
+                impactDelay: tracker.tornadoLanding.impactDelay,
+                sea: tracker.tornadoLanding.sea,
+              });
+            }
+          }
+          tracker.tornadoSparedVertices = sparedVertices;
+        }
         for (const { vertexId, snapshot } of removedBuildings) {
           tracker.newSettlements.delete(vertexId);
           tracker.upgradedCities.delete(vertexId);
@@ -1214,16 +1420,24 @@ export function Board({
           tracker.pirateEnterGeneration = null;
         }
 
-        if (tornadoLanded && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-          const landingGeneration = tracker.tornadoLanding?.generation ??
-            tracker.tornadoTravel?.generation ??
-            tracker.tornadoEnterGeneration ??
-            tracker.generation;
-          for (const name of ["travel", "enter", "trail", "impact", "shake", "tint"]) {
-            tracker.completedKeys.add(`${tracker.version}:tornado-${name}:${landingGeneration}`);
+        if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+          if (tornadoLanded) {
+            const landingGeneration = tracker.tornadoLanding?.generation ??
+              tracker.tornadoTravel?.generation ??
+              tracker.tornadoEnter?.generation ??
+              tracker.generation;
+            for (const name of ["travel", "enter", "trail", "impact", "shake", "tint"]) {
+              tracker.completedKeys.add(`${tracker.version}:tornado-${name}:${landingGeneration}`);
+            }
+            for (const burst of tracker.sabotageBursts) {
+              if (burst.tornado) tracker.completedKeys.add(burst.key);
+            }
+            for (const spared of tracker.tornadoSparedVertices) {
+              tracker.completedKeys.add(spared.key);
+            }
           }
-          for (const burst of tracker.sabotageBursts) {
-            if (burst.tornado) tracker.completedKeys.add(burst.key);
+          if (tracker.tornadoExit) {
+            tracker.completedKeys.add(`${tracker.version}:tornado-exit:${tracker.tornadoExit.generation}`);
           }
         }
 
@@ -1234,10 +1448,13 @@ export function Board({
           tracker.harvestBursts = [];
           tracker.blockedRollGeneration = null;
         } else if (rollActivated) {
-          const blockedRobberTile = board.tiles.find(tile =>
-            tile.id === robberTileId && tile.terrain !== "fog" && tile.number !== null && tile.number === rolledNumber,
+          const blockedRollTile = board.tiles.find(tile =>
+            (tile.id === robberTileId || tile.id === tornadoTileId) &&
+            tile.terrain !== "fog" &&
+            tile.number !== null &&
+            tile.number === rolledNumber,
           );
-          tracker.blockedRollGeneration = blockedRobberTile ? ++tracker.generation : null;
+          tracker.blockedRollGeneration = blockedRollTile ? ++tracker.generation : null;
 
           const activeProducingTiles = rolledNumber === 7
             ? []
@@ -1289,6 +1506,7 @@ export function Board({
       tracker.lastRobberTileId = robberTileId;
       tracker.lastPirateTileId = pirateTileId;
       tracker.lastTornadoTileId = visibleTornadoTile?.id;
+      tracker.lastHiddenTornadoTileId = hiddenTornadoTileId;
       tracker.lastRolledNumber = rolledNumber;
       tracker.lastProducingKey = producingKey;
       tracker.lastEruptionId = lastEruption?.id ?? null;
@@ -1300,7 +1518,7 @@ export function Board({
     }
 
     return tracker;
-  }, [board, robberTileId, pirateTileId, visibleTornadoTile, rolledNumber, producingKey, lastEruption]);
+  }, [board, robberTileId, pirateTileId, visibleTornadoTile, hiddenTornadoTileId, rolledNumber, producingKey, lastEruption]);
   const isMotionActive = (key: string | null): key is string =>
     key !== null && !boardMotion.completedKeys.has(key);
   const blockedRollKey = boardMotion.blockedRollGeneration === null
@@ -1314,14 +1532,22 @@ export function Board({
     ? null
     : `${boardMotion.version}:tornado-travel:${tornadoTravel.generation}`;
   const tornadoTravelActive = isMotionActive(tornadoTravelKey);
-  const tornadoEnterKey = boardMotion.tornadoEnterGeneration === null
+  const tornadoEnter = boardMotion.tornadoEnter;
+  const tornadoEnterKey = tornadoEnter === null
     ? null
-    : `${boardMotion.version}:tornado-enter:${boardMotion.tornadoEnterGeneration}`;
-  const tornadoEnterActive = isMotionActive(tornadoEnterKey);
+    : `${boardMotion.version}:tornado-enter:${tornadoEnter.generation}`;
+  const tornadoEnterActive = tornadoEnter !== null && isMotionActive(tornadoEnterKey);
+  const tornadoExit = boardMotion.tornadoExit;
+  const tornadoExitKey = tornadoExit === null
+    ? null
+    : `${boardMotion.version}:tornado-exit:${tornadoExit.generation}`;
+  const tornadoExitActive = tornadoExit !== null && isMotionActive(tornadoExitKey);
   const tornadoTrailKey = tornadoTravel === null
     ? null
     : `${boardMotion.version}:tornado-trail:${tornadoTravel.generation}`;
   const tornadoTrailActive = tornadoTravel !== null && isMotionActive(tornadoTrailKey);
+  const activeTornadoSpared = boardMotion.tornadoSparedVertices.filter(entry => isMotionActive(entry.key));
+  const sparedByVertexId = new Map(activeTornadoSpared.map(entry => [entry.vertexId, entry]));
   const tornadoLanding = boardMotion.tornadoLanding;
   const tornadoLandingGeneration = tornadoLanding === null ? null : tornadoLanding.generation;
   const tornadoImpactKey = tornadoLandingGeneration === null
@@ -1348,6 +1574,7 @@ export function Board({
       impactDelay: tornado.impactDelay,
       order: tornado.order,
       seed: hashText(burst.key),
+      mirrored: tornado.mirrored,
     };
     return match(burst.kind)
       .with("road", "ship", kind => planTornadoBurst({
@@ -1373,14 +1600,19 @@ export function Board({
   const activeMotionExpiries: { key: string; timeoutMs: number }[] = [
     ...(tornadoTravelActive && tornadoTravelKey ? [{ key: tornadoTravelKey, timeoutMs: TORNADO_TRAVEL_DURATION + 1500 }] : []),
     ...(tornadoEnterActive && tornadoEnterKey ? [{ key: tornadoEnterKey, timeoutMs: TORNADO_ENTER_DURATION + 1500 }] : []),
+    ...(tornadoExitActive && tornadoExitKey ? [{ key: tornadoExitKey, timeoutMs: TORNADO_EXIT_DURATION + 1500 }] : []),
     ...(tornadoTrailActive && tornadoTrailKey ? [{ key: tornadoTrailKey, timeoutMs: TORNADO_TRAVEL_DURATION + 1500 }] : []),
     ...(tornadoImpactActive && tornadoImpactKey && tornadoLanding ? [{ key: tornadoImpactKey, timeoutMs: tornadoLanding.impactDelay + TORNADO_IMPACT_LIFETIME + 1500 }] : []),
     ...(tornadoShakeActive && tornadoShakeKey && tornadoLanding ? [{ key: tornadoShakeKey, timeoutMs: tornadoLanding.impactDelay + 260 + 1500 }] : []),
     ...(tornadoTintActive && tornadoTintKey && tornadoLanding ? [{ key: tornadoTintKey, timeoutMs: tornadoLanding.impactDelay + 160 + 1500 }] : []),
+    ...activeTornadoSpared.map(entry => ({
+      key: entry.key,
+      timeoutMs: entry.impactDelay + 60 + TORNADO_SPARED_DURATION + 1500,
+    })),
     ...activeSabotageBursts.map(burst => ({
       key: burst.key,
       timeoutMs: burst.tornado
-        ? burst.tornado.impactDelay + 80 + burst.tornado.order * 40 + 24 + TORNADO_BURST_LIFETIME + 1500
+        ? burst.tornado.impactDelay + 20 + burst.tornado.order * 35 + 18 + TORNADO_BURST_LIFETIME + 1500
         : 2500,
     })),
   ];
@@ -1746,7 +1978,7 @@ export function Board({
                 <stop offset="0.5" stopColor="#313f39" />
                 <stop offset="1" stopColor="#1b2621" />
               </linearGradient>
-              {(visibleTornadoTile || tornadoBursts.length > 0 || tornadoImpactActive) && (
+              {(visibleTornadoTile || tornadoBursts.length > 0 || tornadoImpactActive || tornadoExitActive || activeTornadoSpared.length > 0) && (
                 <TornadoTokenDefinitions idPrefix={`${illustrationId}-tornado`} />
               )}
               <pattern
@@ -2001,15 +2233,16 @@ export function Board({
                       pointerEvents="none"
                     />
                   )}
-                  {tile.terrain !== "fog" && tile.terrain !== "sea" && tornadoTileId === tile.id && (() => {
+                  {tile.terrain !== "fog" && tornadoTileId === tile.id && (() => {
                     const hexTintAnimating = tornadoTintActive && tornadoLanding?.tileId === tile.id;
+                    const isSeaTile = tile.terrain === "sea";
                     return (
                       <polygon
                         className={hexTintAnimating ? "board-tornado-hex-tint" : undefined}
                         style={hexTintAnimating ? tornadoLandingDelayStyle : undefined}
                         points={points}
-                        fill="#233540"
-                        fillOpacity="0.2"
+                        fill={isSeaTile ? "#133345" : "#233540"}
+                        fillOpacity={isSeaTile ? "0.18" : "0.2"}
                         pointerEvents="none"
                         onAnimationEnd={hexTintAnimating ? event => {
                           if (tornadoTintKey && event.animationName === "board-tornado-hex-tint") completeMotionKey(tornadoTintKey);
@@ -2257,7 +2490,7 @@ export function Board({
                   number={peekedTile.number}
                   matchesRoll={peekedTile.number === rolledNumber}
                   blocked={peekedTile.number === rolledNumber && (robberTileId === peekedTile.id || tornadoTileId === peekedTile.id)}
-                  blockedShake={peekedTile.number === rolledNumber && robberTileId === peekedTile.id && blockedRollActive}
+                  blockedShake={peekedTile.number === rolledNumber && (robberTileId === peekedTile.id || tornadoTileId === peekedTile.id) && blockedRollActive}
                   popIn
                   illustrationId={illustrationId}
                 />
@@ -2607,11 +2840,25 @@ export function Board({
                   : null;
                 const cityRingActive = isMotionActive(cityRingKey);
                 const pendingDowngrade = !city ? pendingDowngradeByVertexId.get(vertex.id) : undefined;
+                const pendingSpared = !city && !pendingDowngrade ? sparedByVertexId.get(vertex.id) : undefined;
                 return (
                   <g
                     key={vertex.id}
                     pointerEvents="none"
                   >
+                    {pendingSpared && (
+                      <circle
+                        key={pendingSpared.key}
+                        cx={vertex.x}
+                        cy={vertex.y + 4}
+                        className="board-tornado-spared-puff"
+                        data-tornado-spared={vertex.id}
+                        style={{ "--spared-delay": `${pendingSpared.impactDelay + 60}ms` } as CSSProperties}
+                        r="14"
+                        fill={`url(#${illustrationId}-tornado-${pendingSpared.sea ? "spray" : "dust"})`}
+                        aria-hidden="true"
+                      />
+                    )}
                     {settlementRingActive && (
                       <circle
                         key={settlementRingKey}
@@ -2651,15 +2898,20 @@ export function Board({
                           ? "board-settlement-enter"
                           : pendingDowngrade
                             ? "board-tornado-downgrade-reveal"
-                            : undefined}
+                            : pendingSpared
+                              ? "board-tornado-spared-shake"
+                              : undefined}
                       style={cityUpgradeActive || settlementEnterActive
                         ? { transformOrigin: `${vertex.x}px ${vertex.y}px` }
                         : pendingDowngrade
-                          ? ({ "--shatter-delay": `${pendingDowngrade.impactDelay + pendingDowngrade.pieceDelay + TORNADO_SHATTER_DELAY}ms` } as CSSProperties)
-                          : undefined}
+                          ? ({ transformOrigin: `${vertex.x}px ${vertex.y}px`, "--shatter-delay": `${pendingDowngrade.impactDelay + pendingDowngrade.pieceDelay + TORNADO_SHATTER_DELAY}ms` } as CSSProperties)
+                          : pendingSpared
+                            ? ({ transformOrigin: `${vertex.x}px ${vertex.y}px`, "--spared-delay": `${pendingSpared.impactDelay + 60}ms` } as CSSProperties)
+                            : undefined}
                       onAnimationEnd={event => {
                         if (settlementEnterKey && event.animationName === "board-settlement-drop") completeMotionKey(settlementEnterKey);
                         if (cityUpgradeKey && event.animationName === "board-city-upgrade") completeMotionKey(cityUpgradeKey);
+                        if (pendingSpared && event.animationName === "board-tornado-spared-shake") completeMotionKey(pendingSpared.key);
                       }}
                     >
                       <g
@@ -3168,87 +3420,93 @@ export function Board({
                 );
               })}
 
-            {tornadoImpactActive && tornadoLanding && (
-              <g
-                key={tornadoImpactKey}
-                transform={`translate(${tornadoLanding.horizontal + TORNADO_FUNNEL_GROUND_HORIZONTAL_OFFSET} ${tornadoLanding.vertical})`}
-                style={tornadoLandingDelayStyle}
-                pointerEvents="none"
-                aria-hidden="true"
-              >
-                <g className="board-tornado-impact-fx">
-                  <ellipse className="board-tornado-dust-ring" cx="0" cy={TORNADO_FUNNEL_GROUND_OFFSET} rx="22" ry="7.5" fill="none" stroke="#fff6dd" strokeOpacity="0.75" strokeWidth="3.2" />
-                  <g transform={`rotate(12 0 ${TORNADO_FUNNEL_GROUND_OFFSET})`}>
+            {tornadoImpactActive && tornadoLanding && (() => {
+              const impactFill = `url(#${illustrationId}-tornado-${tornadoLanding.sea ? "spray" : "dust"})`;
+              const ringPrimary = tornadoLanding.sea ? "#e8f9ff" : "#fff6dd";
+              const ringSecondary = tornadoLanding.sea ? "#7fb8cf" : "#a9bcc7";
+              const ringTertiary = tornadoLanding.sea ? "#d5f1fa" : "#e8f1f5";
+              return (
+                <g
+                  key={tornadoImpactKey}
+                  transform={`translate(${tornadoLanding.funnelHorizontal} ${tornadoLanding.funnelVertical - TORNADO_FUNNEL_GROUND_OFFSET})`}
+                  style={tornadoLandingDelayStyle}
+                  pointerEvents="none"
+                  aria-hidden="true"
+                >
+                  <g className="board-tornado-impact-fx">
+                    <ellipse className="board-tornado-dust-ring" cx="0" cy={TORNADO_FUNNEL_GROUND_OFFSET} rx="22" ry="7.5" fill="none" stroke={ringPrimary} strokeOpacity="0.75" strokeWidth="3.2" />
+                    <g transform={`rotate(12 0 ${TORNADO_FUNNEL_GROUND_OFFSET})`}>
+                      <ellipse
+                        className="board-tornado-dust-ring board-tornado-dust-ring-late"
+                        style={{ "--dust-ring-delay": `${tornadoLanding.impactDelay + 90}ms` } as CSSProperties}
+                        cx="-2"
+                        cy={TORNADO_FUNNEL_GROUND_OFFSET + 1}
+                        rx="22"
+                        ry="7.5"
+                        fill="none"
+                        stroke={ringSecondary}
+                        strokeOpacity="0.7"
+                        strokeWidth="2.6"
+                        strokeDasharray="16 9 24 12"
+                      />
+                    </g>
+                    <g transform={`rotate(-40 0 ${TORNADO_FUNNEL_GROUND_OFFSET})`}>
+                      <ellipse
+                        className="board-tornado-dust-ring board-tornado-dust-ring-late"
+                        style={{ "--dust-ring-delay": `${tornadoLanding.impactDelay + 90}ms` } as CSSProperties}
+                        cx="2"
+                        cy={TORNADO_FUNNEL_GROUND_OFFSET - 1}
+                        rx="22"
+                        ry="7.5"
+                        fill="none"
+                        stroke={ringTertiary}
+                        strokeOpacity="0.7"
+                        strokeWidth="2"
+                        strokeDasharray="30 14 10 18"
+                      />
+                    </g>
+                    {planTornadoImpact(hashText(tornadoImpactKey!)).map((puff, index) => (
+                      <circle
+                        key={index}
+                        className="board-tornado-puff"
+                        style={{
+                          "--puff-delay": `${tornadoLanding.impactDelay + puff.delay}ms`,
+                          "--puff-duration": "840ms",
+                        } as CSSProperties}
+                        cx={puff.horizontal}
+                        cy={puff.vertical}
+                        r={puff.radius}
+                        fill={impactFill}
+                      />
+                    ))}
                     <ellipse
-                      className="board-tornado-dust-ring board-tornado-dust-ring-late"
-                      style={{ "--dust-ring-delay": `${tornadoLanding.impactDelay + 90}ms` } as CSSProperties}
-                      cx="-2"
-                      cy={TORNADO_FUNNEL_GROUND_OFFSET + 1}
-                      rx="22"
-                      ry="7.5"
-                      fill="none"
-                      stroke="#a9bcc7"
-                      strokeOpacity="0.7"
-                      strokeWidth="2.6"
-                      strokeDasharray="16 9 24 12"
-                    />
-                  </g>
-                  <g transform={`rotate(-40 0 ${TORNADO_FUNNEL_GROUND_OFFSET})`}>
-                    <ellipse
-                      className="board-tornado-dust-ring board-tornado-dust-ring-late"
-                      style={{ "--dust-ring-delay": `${tornadoLanding.impactDelay + 90}ms` } as CSSProperties}
-                      cx="2"
-                      cy={TORNADO_FUNNEL_GROUND_OFFSET - 1}
-                      rx="22"
-                      ry="7.5"
-                      fill="none"
-                      stroke="#e8f1f5"
-                      strokeOpacity="0.7"
-                      strokeWidth="2"
-                      strokeDasharray="30 14 10 18"
-                    />
-                  </g>
-                  {planTornadoImpact(hashText(tornadoImpactKey!)).map((puff, index) => (
-                    <circle
-                      key={index}
                       className="board-tornado-puff"
-                      style={{
-                        "--puff-delay": `${tornadoLanding.impactDelay + puff.delay}ms`,
-                        "--puff-duration": "840ms",
-                      } as CSSProperties}
-                      cx={puff.horizontal}
-                      cy={puff.vertical}
-                      r={puff.radius}
-                      fill={`url(#${illustrationId}-tornado-dust)`}
+                      style={{ "--puff-delay": `${tornadoLanding.impactDelay + 40}ms`, "--puff-duration": "900ms" } as CSSProperties}
+                      cx="0"
+                      cy="21.5"
+                      rx="16"
+                      ry="10"
+                      fill={impactFill}
                     />
-                  ))}
-                  <ellipse
-                    className="board-tornado-puff"
-                    style={{ "--puff-delay": `${tornadoLanding.impactDelay + 40}ms`, "--puff-duration": "900ms" } as CSSProperties}
-                    cx="0"
-                    cy="21.5"
-                    rx="16"
-                    ry="10"
-                    fill={`url(#${illustrationId}-tornado-dust)`}
-                  />
-                  <circle
-                    className="board-tornado-burst-lifetime"
-                    style={{ "--piece-delay": "var(--impact-delay)", "--burst-lifetime": `${TORNADO_IMPACT_LIFETIME}ms` } as CSSProperties}
-                    r="0.01"
-                    fill="none"
-                    onAnimationEnd={event => {
-                      if (tornadoImpactKey && event.animationName === "board-tornado-burst-lifetime") completeMotionKey(tornadoImpactKey);
-                    }}
-                  />
+                    <circle
+                      className="board-tornado-burst-lifetime"
+                      style={{ "--piece-delay": "var(--impact-delay)", "--burst-lifetime": `${TORNADO_IMPACT_LIFETIME}ms` } as CSSProperties}
+                      r="0.01"
+                      fill="none"
+                      onAnimationEnd={event => {
+                        if (tornadoImpactKey && event.animationName === "board-tornado-burst-lifetime") completeMotionKey(tornadoImpactKey);
+                      }}
+                    />
+                  </g>
                 </g>
-              </g>
-            )}
+              );
+            })()}
 
             {tornadoBursts.map(({ burst, plan }) => {
               const playerIndex = players.findIndex(candidate => candidate.id === burst.playerId) + 1;
               const label = getPlayerLabel(playersById.get(burst.playerId)!, playerIndex);
               const isRoute = isTornadoRoute(burst.kind);
-              const dustFill = `url(#${illustrationId}-tornado-dust)`;
+              const dustFill = `url(#${illustrationId}-tornado-${burst.tornado!.sea ? "spray" : "dust"})`;
               const pieceDelayTotal = burst.tornado!.impactDelay + plan.pieceDelay;
               const shatterDelay = pieceDelayTotal + TORNADO_SHATTER_DELAY;
               return (
@@ -3289,13 +3547,24 @@ export function Board({
                       ))
                       .exhaustive()}
                   </g>
-                  {isRoute
-                    ? (
+                  {match(burst.kind)
+                    .with("road", () => (
                       <g transform={`rotate(${plan.rotation}) scale(${plan.scale})`}>
                         <rect className="board-tornado-crack-flash" x="-30" y="-5.5" width="60" height="11" rx="5.5" fill="#fff7df" />
                       </g>
-                    )
-                    : <path className="board-tornado-crack-flash" d={burst.kind === "city" ? CITY_SILHOUETTE_PATH : SETTLEMENT_SILHOUETTE_PATH} fill="#fff7df" />}
+                    ))
+                    .with("ship", () => (
+                      <g transform={burst.rotation === 0 ? "scale(0.65)" : `rotate(${burst.rotation}) scale(0.65) translate(0 -12)`}>
+                        <path className="board-tornado-crack-flash" d={SHIP_SILHOUETTE_PATH} fill="#fff7df" />
+                      </g>
+                    ))
+                    .with("city", () => (
+                      <path className="board-tornado-crack-flash" d={CITY_SILHOUETTE_PATH} fill="#fff7df" />
+                    ))
+                    .with("settlement", () => (
+                      <path className="board-tornado-crack-flash" d={SETTLEMENT_SILHOUETTE_PATH} fill="#fff7df" />
+                    ))
+                    .exhaustive()}
                   <circle
                     className="board-tornado-puff"
                     style={{ "--puff-delay": `${shatterDelay}ms`, "--puff-duration": "640ms" } as CSSProperties}
@@ -3334,67 +3603,246 @@ export function Board({
               );
             })}
 
+            {!visibleTornadoTile && tornadoExitActive && tornadoExit && (() => {
+              const hasExitTravel = tornadoExit.travelHorizontal !== 0 || tornadoExit.travelVertical !== 0;
+              const exitWeave = hasExitTravel
+                ? planTornadoTravelWeave(
+                  tornadoExit.travelHorizontal,
+                  tornadoExit.travelVertical,
+                  tornadoExit.seed,
+                  tornadoExit.mirrored,
+                )
+                : null;
+              const exitTrailFill = `url(#${illustrationId}-tornado-${tornadoExit.sea ? "spray" : "dust"})`;
+              return (
+                <g
+                  key={tornadoExitKey}
+                  data-tornado-exit="true"
+                  data-tornado-exit-travel={hasExitTravel ? `${Math.round(tornadoExit.travelHorizontal)},${Math.round(tornadoExit.travelVertical)}` : "0,0"}
+                  pointerEvents="none"
+                  aria-hidden="true"
+                >
+                  {exitWeave && (
+                    <g
+                      className="board-tornado-trail"
+                      transform={`translate(${tornadoExit.funnelHorizontal} ${tornadoExit.funnelVertical})`}
+                    >
+                      {exitWeave.puffs.filter(puff => puff.fromSource).map((puff, index) => (
+                        <circle
+                          key={index}
+                          className="board-tornado-trail-puff"
+                          style={{ "--trail-delay": `${puff.delay}ms` } as CSSProperties}
+                          cx={puff.horizontal}
+                          cy={puff.vertical}
+                          r={puff.radius}
+                          fill={exitTrailFill}
+                        />
+                      ))}
+                    </g>
+                  )}
+                  <g
+                    className="board-tornado-exit"
+                    style={exitWeave ? ({
+                      "--travel-from-x": `${tornadoExit.travelHorizontal}px`,
+                      "--travel-from-y": `${tornadoExit.travelVertical}px`,
+                      "--travel-mid1-x": `${exitWeave.midFirst.x}px`,
+                      "--travel-mid1-y": `${exitWeave.midFirst.y}px`,
+                      "--travel-mid2-x": `${exitWeave.midSecond.x}px`,
+                      "--travel-mid2-y": `${exitWeave.midSecond.y}px`,
+                    } as CSSProperties) : undefined}
+                    onAnimationEnd={event => {
+                      if (tornadoExitKey && event.animationName === "board-tornado-exit") completeMotionKey(tornadoExitKey);
+                    }}
+                  >
+                    <g transform={`translate(${tornadoExit.horizontal} ${tornadoExit.vertical})`}>
+                      <g className="board-tornado-exit-fade">
+                        <TornadoToken
+                          idPrefix={`${illustrationId}-tornado`}
+                          surface={tornadoExit.sea ? "sea" : "land"}
+                          leanAngle={exitWeave?.leanAngle ?? 0}
+                          leanDuration={TORNADO_EXIT_DURATION}
+                          leaning={hasExitTravel}
+                          active={hasExitTravel}
+                          mirrored={tornadoExit.mirrored}
+                        />
+                      </g>
+                    </g>
+                  </g>
+                </g>
+              );
+            })()}
+
             {visibleTornadoTile && (() => {
-              const tornadoLean = tornadoTravel === null
-                ? 0
-                : Math.sign(tornadoTravel.horizontal) * Math.round((100 * Math.abs(tornadoTravel.horizontal)) / Math.hypot(tornadoTravel.horizontal, tornadoTravel.vertical)) / 10;
-              const tileX = visibleTornadoTile.x;
-              const tileY = visibleTornadoTile.y - (raisedTileIds.has(visibleTornadoTile.id) ? tileElevation : 0);
-              const dustFill = `url(#${illustrationId}-tornado-dust)`;
+              const isSeaTornado = visibleTornadoTile.terrain === "sea";
+              const touchdown = boardMotion.tornadoTouchdown ?? planTornadoTouchdown(
+                hashText(visibleTornadoTile.id),
+                visibleTornadoTile.number !== null,
+              );
+              const tokenOrigin = tornadoTokenOrigin({ x: visibleTornadoTile.x, y: visibleTornadoTile.y }, touchdown);
+              const travelWeave = tornadoTravel === null
+                ? null
+                : planTornadoTravelWeave(
+                  tornadoTravel.horizontal,
+                  tornadoTravel.vertical,
+                  tornadoTravel.seed,
+                  touchdown.mirrored,
+                );
+              const hasEnterTravel = tornadoEnterActive &&
+                tornadoEnter !== null &&
+                (tornadoEnter.travelHorizontal !== 0 || tornadoEnter.travelVertical !== 0);
+              const enterWeave = hasEnterTravel && tornadoEnter !== null
+                ? planTornadoTravelWeave(
+                  tornadoEnter.travelHorizontal,
+                  tornadoEnter.travelVertical,
+                  tornadoEnter.seed,
+                  touchdown.mirrored,
+                )
+                : null;
+              const tokenX = tokenOrigin.x;
+              const tokenY = tokenOrigin.y - (raisedTileIds.has(visibleTornadoTile.id) ? tileElevation : 0);
+              const funnelGroundX = visibleTornadoTile.x + touchdown.horizontal;
+              const funnelGroundY = visibleTornadoTile.y + touchdown.vertical;
+              const tornadoBlockedShake = !tornadoTravelActive &&
+                !tornadoEnterActive &&
+                blockedRollActive &&
+                visibleTornadoTile.number !== null &&
+                visibleTornadoTile.number === rolledNumber;
+              const destinationFill = `url(#${illustrationId}-tornado-${isSeaTornado ? "spray" : "dust"})`;
+              const sourceFill = `url(#${illustrationId}-tornado-${tornadoTravel?.fromSea ? "spray" : "dust"})`;
+              const activeMotionWeave = tornadoTravelActive ? travelWeave : enterWeave;
+              const activeMotionOffset = tornadoTravelActive && tornadoTravel
+                ? { horizontal: tornadoTravel.horizontal, vertical: tornadoTravel.vertical }
+                : hasEnterTravel && tornadoEnter
+                  ? { horizontal: tornadoEnter.travelHorizontal, vertical: tornadoEnter.travelVertical }
+                  : null;
               return (
                 <g
                   key="tornado"
                   pointerEvents="none"
                   data-tornado-tile={visibleTornadoTile.id}
                   data-tornado-motion={tornadoTravelActive ? "moving" : tornadoEnterActive ? "entering" : "idle"}
+                  data-tornado-touchdown={`${touchdown.horizontal},${touchdown.vertical}`}
+                  data-tornado-enter-travel={hasEnterTravel && tornadoEnter ? `${Math.round(tornadoEnter.travelHorizontal)},${Math.round(tornadoEnter.travelVertical)}` : undefined}
                 >
-                  {tornadoTrailActive && tornadoTravel && (
-                    <g key={tornadoTrailKey} className="board-tornado-trail" aria-hidden="true">
-                      {tornadoTrailPuffs.map((puff, index) => (
+                  {tornadoTrailActive && tornadoTravel && travelWeave && (
+                    <g
+                      key={tornadoTrailKey}
+                      className="board-tornado-trail"
+                      transform={`translate(${funnelGroundX} ${funnelGroundY})`}
+                      aria-hidden="true"
+                    >
+                      {travelWeave.windArcs.map((arc, index) => (
+                        <path
+                          key={`arc-${index}`}
+                          className="board-tornado-trail-arc"
+                          style={{ "--trail-delay": `${arc.delay}ms` } as CSSProperties}
+                          d={arc.path}
+                          fill="none"
+                          stroke={(arc.fromSource ? tornadoTravel.fromSea : isSeaTornado) ? "#d9f3fc" : "#fff6dd"}
+                          strokeOpacity="0.65"
+                          strokeWidth="1.8"
+                          strokeLinecap="round"
+                        />
+                      ))}
+                      {travelWeave.puffs.map((puff, index) => (
                         <circle
                           key={index}
                           className="board-tornado-trail-puff"
                           style={{ "--trail-delay": `${puff.delay}ms` } as CSSProperties}
-                          cx={visibleTornadoTile.x + TORNADO_FUNNEL_GROUND_HORIZONTAL_OFFSET + tornadoTravel.horizontal * (1 - puff.share)}
-                          cy={visibleTornadoTile.y + TORNADO_FUNNEL_GROUND_OFFSET + tornadoTravel.vertical * (1 - puff.share)}
+                          cx={puff.horizontal}
+                          cy={puff.vertical}
                           r={puff.radius}
-                          fill={dustFill}
-                          onAnimationEnd={index === tornadoTrailPuffs.length - 1 ? event => {
+                          fill={puff.fromSource ? sourceFill : destinationFill}
+                          onAnimationEnd={index === travelWeave.puffs.length - 1 ? event => {
                             if (tornadoTrailKey && event.animationName === "board-tornado-puff") completeMotionKey(tornadoTrailKey);
                           } : undefined}
                         />
                       ))}
                     </g>
                   )}
+                  {hasEnterTravel && enterWeave && (
+                    <g
+                      key={`${tornadoEnterKey}:trail`}
+                      className="board-tornado-trail"
+                      transform={`translate(${funnelGroundX} ${funnelGroundY})`}
+                      aria-hidden="true"
+                    >
+                      {enterWeave.windArcs.filter(arc => !arc.fromSource).map((arc, index) => (
+                        <path
+                          key={`arc-${index}`}
+                          className="board-tornado-trail-arc"
+                          style={{ "--trail-delay": `${arc.delay}ms` } as CSSProperties}
+                          d={arc.path}
+                          fill="none"
+                          stroke={isSeaTornado ? "#d9f3fc" : "#fff6dd"}
+                          strokeOpacity="0.65"
+                          strokeWidth="1.8"
+                          strokeLinecap="round"
+                        />
+                      ))}
+                      {enterWeave.puffs.filter(puff => !puff.fromSource).map((puff, index) => (
+                        <circle
+                          key={index}
+                          className="board-tornado-trail-puff"
+                          style={{ "--trail-delay": `${puff.delay}ms` } as CSSProperties}
+                          cx={puff.horizontal}
+                          cy={puff.vertical}
+                          r={puff.radius}
+                          fill={destinationFill}
+                        />
+                      ))}
+                    </g>
+                  )}
                   <g
-                    key={tornadoTravelActive ? tornadoTravelKey : tornadoEnterActive ? tornadoEnterKey : "tornado-still"}
-                    className={tornadoTravelActive ? "board-tornado-travel" : tornadoEnterActive ? "board-tornado-enter" : undefined}
-                    style={tornadoTravelActive ? ({
-                      "--travel-from-x": `${tornadoTravel!.horizontal}px`,
-                      "--travel-from-y": `${tornadoTravel!.vertical}px`,
+                    key={tornadoTravelActive ? tornadoTravelKey : tornadoEnterActive ? tornadoEnterKey : tornadoBlockedShake ? blockedRollKey : "tornado-still"}
+                    className={tornadoTravelActive
+                      ? "board-tornado-travel"
+                      : hasEnterTravel
+                        ? "board-tornado-enter-travel"
+                        : tornadoEnterActive
+                          ? "board-tornado-enter"
+                          : tornadoBlockedShake
+                            ? "board-blocked-shake"
+                            : undefined}
+                    style={activeMotionOffset && activeMotionWeave ? ({
+                      "--travel-from-x": `${activeMotionOffset.horizontal}px`,
+                      "--travel-from-y": `${activeMotionOffset.vertical}px`,
+                      "--travel-mid1-x": `${activeMotionWeave.midFirst.x}px`,
+                      "--travel-mid1-y": `${activeMotionWeave.midFirst.y}px`,
+                      "--travel-mid2-x": `${activeMotionWeave.midSecond.x}px`,
+                      "--travel-mid2-y": `${activeMotionWeave.midSecond.y}px`,
                     } as CSSProperties) : undefined}
                     onAnimationEnd={event => {
                       if (tornadoTravelKey && event.animationName === "board-tornado-travel") completeMotionKey(tornadoTravelKey);
-                      if (tornadoEnterKey && event.animationName === "board-tornado-enter") completeMotionKey(tornadoEnterKey);
+                      if (tornadoEnterKey && (event.animationName === "board-tornado-enter" || event.animationName === "board-tornado-enter-travel")) {
+                        completeMotionKey(tornadoEnterKey);
+                      }
+                      if (blockedRollKey && event.animationName === "board-blocked-shake") completeMotionKey(blockedRollKey);
                     }}
                   >
                     <g
-                      className={tornadoTravelActive ? "board-tornado-lean" : undefined}
-                      style={tornadoTravelActive ? { "--tornado-lean": `${tornadoLean}deg` } as CSSProperties : undefined}
+                      transform={`translate(${tokenX} ${tokenY})`}
+                      role="img"
+                      aria-label={translateText(visibleTornadoTile.terrain === "sea"
+                        ? "Tornado on sea; corners and routes at risk"
+                        : visibleTornadoTile.number === null
+                          ? "Tornado on {resource}; production blocked"
+                          : "Tornado on {resource} {number}; production blocked", {
+                          resource: terrainResourceName(visibleTornadoTile.terrain),
+                          number: visibleTornadoTile.number ?? "",
+                        })}
                     >
-                      <g
-                        transform={`translate(${tileX} ${tileY})`}
-                        role="img"
-                        aria-label={translateText(visibleTornadoTile.terrain === "sea"
-                          ? "Tornado on sea; corners and routes at risk"
-                          : visibleTornadoTile.number === null
-                            ? "Tornado on {resource}; production blocked"
-                            : "Tornado on {resource} {number}; production blocked", {
-                            resource: terrainResourceName(visibleTornadoTile.terrain),
-                            number: visibleTornadoTile.number ?? "",
-                          })}
-                      >
-                        <TornadoToken idPrefix={`${illustrationId}-tornado`} />
+                      <g className={hasEnterTravel ? "board-tornado-enter-fade" : undefined}>
+                        <TornadoToken
+                          idPrefix={`${illustrationId}-tornado`}
+                          surface={isSeaTornado ? "sea" : "land"}
+                          leanAngle={activeMotionWeave?.leanAngle ?? 0}
+                          leanDuration={hasEnterTravel ? TORNADO_ENTER_DURATION : undefined}
+                          leaning={tornadoTravelActive || hasEnterTravel}
+                          active={tornadoTravelActive || hasEnterTravel || tornadoImpactActive || tornadoBlockedShake}
+                          entering={tornadoEnterActive && !hasEnterTravel}
+                          mirrored={touchdown.mirrored}
+                        />
                       </g>
                     </g>
                   </g>

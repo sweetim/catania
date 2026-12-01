@@ -57,12 +57,22 @@ function newLogEntries(previous: PublicGame, next: PublicGame): PublicGame["log"
     return next.log.slice(previous.log.length);
   }
   if (next.log.length === 0) return [];
-  const previousLast = previous.log.at(-1);
-  const nextLast = next.log.at(-1);
-  if (previousLast && nextLast && JSON.stringify(previousLast) !== JSON.stringify(nextLast)) {
-    return [nextLast];
+  const previousSerialized = previous.log.map(entry => JSON.stringify(entry));
+  const nextSerialized = next.log.map(entry => JSON.stringify(entry));
+  const maximumOverlap = Math.min(previousSerialized.length, nextSerialized.length);
+  for (let overlap = maximumOverlap; overlap > 0; overlap--) {
+    let matches = true;
+    for (let index = 0; index < overlap; index++) {
+      if (previousSerialized[previousSerialized.length - overlap + index] !== nextSerialized[index]) {
+        matches = false;
+        break;
+      }
+    }
+    if (matches) {
+      return next.log.slice(overlap);
+    }
   }
-  return [];
+  return next.log;
 }
 
 function isDevelopmentKind(value: unknown): value is DevelopmentKind {
@@ -196,38 +206,30 @@ export function detectPlayerSabotages(
   playerId: string,
   allocateId: () => number,
 ): SabotageNoticeEvent[] {
-  if (previous.gameId !== next.gameId || previous.tornadoTileId !== next.tornadoTileId || next.activePlayerId === playerId) return [];
+  if (previous.gameId !== next.gameId) return [];
+  const victim = next.players.find(player => player.id === playerId);
+  if (!victim) return [];
   const events: SabotageNoticeEvent[] = [];
 
-  for (const previousVertex of previous.board.vertices) {
-    if (previousVertex.building?.playerId !== playerId) continue;
-    const nextVertex = next.board.vertices.find(candidate => candidate.id === previousVertex.id);
-    if (!nextVertex?.building) {
-      events.push({
-        id: allocateId(),
-        saboteurId: next.activePlayerId,
-        victimId: playerId,
-        kind: previousVertex.building.kind,
-      });
-    } else if (previousVertex.building.kind === "city" && nextVertex.building.kind === "settlement") {
-      events.push({
-        id: allocateId(),
-        saboteurId: next.activePlayerId,
-        victimId: playerId,
-        kind: "city",
-      });
-    }
-  }
+  for (const entry of newLogEntries(previous, next)) {
+    const actorName = typeof entry.parameters?.player === "string" ? entry.parameters.player : "";
+    const victimName = typeof entry.parameters?.victim === "string" ? entry.parameters.victim : "";
+    if (!actorName || victimName !== victim.name) continue;
+    const saboteur = next.players.find(player => player.name === actorName);
+    if (!saboteur || saboteur.id === playerId) continue;
 
-  for (const previousEdge of previous.board.edges) {
-    if (previousEdge.playerId !== playerId) continue;
-    const nextEdge = next.board.edges.find(candidate => candidate.id === previousEdge.id);
-    if (!nextEdge?.playerId) {
+    const kind = match(entry.key)
+      .with("{player} destroys {victim}'s road.", () => "road" as const)
+      .with("{player} destroys {victim}'s ship.", () => "ship" as const)
+      .with("{player} destroys {victim}'s settlement.", () => "settlement" as const)
+      .with("{player} reduces {victim}'s city to a settlement.", () => "city" as const)
+      .otherwise(() => null);
+    if (kind) {
       events.push({
         id: allocateId(),
-        saboteurId: next.activePlayerId,
+        saboteurId: saboteur.id,
         victimId: playerId,
-        kind: previousEdge.kind === "ship" ? "ship" : "road",
+        kind,
       });
     }
   }

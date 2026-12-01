@@ -484,8 +484,13 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
     const roadBoard = roadState.board;
     const roadEdgesById = new Map(roadBoard.edges.map(edge => [edge.id, edge]));
     const blocked = new Set(blockedSettlementVertices(roadBoard));
+    const tornadoTile = roadState.tornadoTileId
+      ? roadBoard.tiles.find(tile => tile.id === roadState.tornadoTileId && tile.terrain !== "fog")
+      : undefined;
+    const blockedTornadoTileId = tornadoTile?.id ?? null;
     const canPlaceMoreSettlements = settlementCount < 5;
     const destinationSet = new Set(roadBoard.vertices.filter(vertex => !vertex.building && !blocked.has(vertex.id) &&
+      (blockedTornadoTileId === null || !vertex.tileIds.includes(blockedTornadoTileId)) &&
       (canPlaceMoreSettlements
         ? (!isSeafarers(state.variant) || vertex.tileIds.some(id => isLand(tiles.get(id)!.terrain)) || explorationValue(vertex.id) > 0)
         : explorationValue(vertex.id) > 0))
@@ -514,12 +519,14 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
       for (const edgeId of vertex.edgeIds) {
         const edge = roadEdgesById.get(edgeId)!;
         if (edge.playerId && edge.playerId !== playerId) continue;
+        const borderTiles = edgeTiles(roadBoard, edge);
+        if (!edge.playerId && blockedTornadoTileId !== null && borderTiles.some(tile => tile.id === blockedTornadoTileId)) continue;
         for (const kind of ["road", "ship"] as const) {
           if (kind !== path.kind && vertex.building?.playerId !== playerId) continue;
           if (edge.playerId ? (edge.kind ?? "road") !== kind : kind === "road"
-            ? isSeafarers(state.variant) && !edgeTiles(roadBoard, edge).some(tile => isLand(tile.terrain))
-            : !isSeafarers(state.variant) || !edgeTiles(roadBoard, edge).some(tile => tile.terrain === "sea" || tile.terrain === "fog") ||
-              edgeTiles(roadBoard, edge).some(tile => tile.id === state.pirateTileId)) continue;
+            ? isSeafarers(state.variant) && !borderTiles.some(tile => isLand(tile.terrain))
+            : !isSeafarers(state.variant) || !borderTiles.some(tile => tile.terrain === "sea" || tile.terrain === "fog") ||
+              borderTiles.some(tile => tile.id === state.pirateTileId)) continue;
           const next = edge.vertexIds.find(id => id !== path.vertexId)!;
           const nextKey = `${next}:${kind}`;
           const distance = path.distance + (edge.playerId ? 0 : 1);

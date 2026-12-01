@@ -1,5 +1,5 @@
 import type { Page, TestInfo } from "@playwright/test";
-import { TORNADO_FUNNEL_GROUND_HORIZONTAL_OFFSET } from "../../src/components/tornadoDestruction";
+import { TORNADO_FUNNEL_GROUND_OFFSET } from "../../src/components/tornadoDestruction";
 import { adjacentTiles, createBoard, isResource, seededRandom, underlyingTerrain } from "../../src/game/board";
 import { applyAction, createGame, legalRoadEdges, legalRobberOrPirateTiles, legalSettlementVertices, resourceTotal } from "../../src/game/engine";
 import { CUSTOM_MAP_COUNT_FIELDS, DEFAULT_CUSTOM_MAP_CONFIG, type CustomMapConfig, type GameState } from "../../src/game/types";
@@ -202,6 +202,7 @@ test("Custom World setup offers the Tornado toggle and Help explains it only whi
   await page.getByRole("button", { name: "Help", exact: true }).click();
   await expect(helpDialog).toContainText("The tornado.");
   await expect(helpDialog).toContainText("never onto a volcano or a hex holding the robber or pirate");
+  await expect(helpDialog).toContainText("Nothing can be built on, upgraded on, or moved onto or off its hex while it is there.");
   await expect(helpDialog).toContainText("In fog, the tornado stays hidden and harmless");
   await page.getByRole("button", { name: "Close dialog", exact: true }).click();
 
@@ -252,10 +253,22 @@ test("a seven slides the tornado to an adjacent hex and plays its destruction an
   await page.getByRole("button", { name: "Roll the dice", exact: true }).click();
   await expect(token).toHaveAttribute("data-tornado-tile", destination.id);
   await expect(token).toHaveAttribute("data-tornado-motion", "moving");
+  await expect(token.locator(".board-tornado-token")).toHaveAttribute("data-tornado-surface", "land");
+  await expect(token.locator(".board-tornado-token")).toHaveAttribute("data-tornado-intensity", "active");
+  await expect(token.locator(".board-tornado-streak")).toHaveCount(14);
+  await expect(token.locator(".board-tornado-lean .board-tornado-ground")).toHaveCount(0);
+  await expect(token.locator(".board-tornado-lean .board-tornado-funnel")).toHaveCount(1);
+  await expect(token.locator(".board-tornado-trail-arc")).toHaveCount(2);
   const impactParent = surface.locator(".board-tornado-impact-fx").locator("..");
+  const landedTouchdown = (await token.getAttribute("data-tornado-touchdown"))!;
+  const [touchdownX, touchdownY] = landedTouchdown.split(",").map(Number);
+  expect(Math.abs(touchdownX!)).toBeLessThanOrEqual(27);
+  expect(touchdownY!).toBeGreaterThanOrEqual(6);
+  expect(touchdownY!).toBeLessThanOrEqual(32);
+  await expect(token.locator(".board-tornado-token")).toHaveAttribute("data-tornado-mirrored", touchdownX! < 0 ? "true" : "false");
   await expect(impactParent).toHaveAttribute(
     "transform",
-    `translate(${destination.x + TORNADO_FUNNEL_GROUND_HORIZONTAL_OFFSET} ${destination.y})`,
+    `translate(${destination.x + touchdownX!} ${destination.y + touchdownY! - TORNADO_FUNNEL_GROUND_OFFSET})`,
   );
   await expect(surface.locator(".board-tornado-hex-shake")).toHaveCount(1);
   expect(
@@ -340,6 +353,7 @@ test("a seven slides the tornado to an adjacent hex and plays its destruction an
   expect(animationCheck.afterSuction.fragmentOpacities.every(opacity => opacity === "0")).toBe(true);
   await page.screenshot({ path: testInfo.outputPath("tornado-destruction.png") });
   await expect(token).toHaveAttribute("data-tornado-motion", "idle");
+  await expect(token.locator(".board-tornado-token")).toHaveAttribute("data-tornado-intensity", "calm");
   await expect(surface.locator("svg g[data-tornado-burst]")).toHaveCount(0);
   await expect(page.getByRole("img", { name: `${victim.name}'s settlement at ${destroyedVertexId}`, exact: true })).toHaveCount(0);
   await expect(surface.getByRole("img", { name: /^(Alex|Sam|Jordan)'s settlement at vertex-/ })).toHaveCount(5);
@@ -350,7 +364,7 @@ test("a seven slides the tornado to an adjacent hex and plays its destruction an
   expect(robberTargets).not.toContain(destination.id);
   await expect(page.getByRole("button", { name: /^Move robber to / })).toHaveCount(robberTargets.length);
 
-  // Rolling the tornado hex's own number on a later turn raises the hex without re-blinking the tint.
+  // Rolling the tornado hex's own number on a later turn shakes the tornado without re-blinking the tint.
   if (destination.number !== null) {
     await page.getByRole("button", { name: "Move pirate off board", exact: true }).click();
     await page.getByRole("button", { name: /^End turn/ }).click();
@@ -358,6 +372,7 @@ test("a seven slides the tornado to an adjacent hex and plays its destruction an
     const firstDie = Math.min(6, Math.max(1, Math.floor(destination.number / 2)));
     await chooseDice(page, [firstDie, destination.number - firstDie]);
     await page.getByRole("button", { name: "Roll the dice", exact: true }).click();
+    await expect(token.locator(".board-blocked-shake")).toHaveCount(1);
     await expect(surface.locator(".terrain-hex-raised")).not.toHaveCount(0);
     await expect(surface.locator(".board-tornado-hex-tint")).toHaveCount(0);
   }
@@ -530,7 +545,7 @@ test("hidden mobile Board tab retires tornado bursts without replaying Cell B on
   await expect(surface.locator("svg g[data-tornado-burst]")).toHaveCount(0);
 });
 
-test("emerging from fog onto a revealed hex plays impact FX and hex shake with 520ms delay", { tag: "@desktop-only" }, async ({ page }) => {
+test("emerging from fog onto a revealed hex glides out of the fog cell and plays impact FX at 760ms", { tag: "@desktop-only" }, async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
   const config = tornadoConfig(true);
   await page.goto(deepLink(config));
@@ -617,13 +632,76 @@ test("emerging from fog onto a revealed hex plays impact FX and hex shake with 5
 
   const surface = page.locator(".board-surface");
   const token = surface.locator("g[data-tornado-tile]");
-  await expect(token).toHaveAttribute("data-tornado-tile", candidates[revealedIndex]!.id);
+  const revealedDestination = candidates[revealedIndex]!;
+  await expect(token).toHaveAttribute("data-tornado-tile", revealedDestination.id);
   await expect(token).toHaveAttribute("data-tornado-motion", "entering");
+  const enterTravel = await token.getAttribute("data-tornado-enter-travel");
+  expect(enterTravel).not.toBeNull();
+  expect(enterTravel).not.toBe("0,0");
+  await expect(token.locator(".board-tornado-enter-travel")).toHaveCount(1);
+  await expect(token.locator(".board-tornado-enter-fade")).toHaveCount(1);
   await expect(surface.locator(".board-tornado-impact-fx")).toBeVisible();
   await expect(surface.locator(".board-tornado-hex-shake")).toHaveCount(1);
   expect(
     await surface.locator(".board-tornado-hex-shake").evaluate(element => getComputedStyle(element).getPropertyValue("--impact-delay").trim()),
-  ).toBe("520ms");
+  ).toBe("760ms");
+
+  // Stepping back into an adjacent fog hex slides into the fog cell before disappearing.
+  await expect(token).toHaveAttribute("data-tornado-motion", "idle");
+  state = applyAction(state, state.activePlayerId, { type: "roll" }, cyclingRandom([0.5 / 6, 5.5 / 6, destinationFraction]));
+  const desertTarget = state.board.tiles.find(tile => tile.terrain === "desert" && legalRobberOrPirateTiles(state).includes(tile.id));
+  if (desertTarget) {
+    await page.getByRole("button", { name: "Move robber to desert", exact: true }).click();
+    await page.getByRole("button", { name: "Confirm placement", exact: true }).click();
+    state = applyAction(state, state.activePlayerId, { type: "move-robber", tileId: desertTarget.id });
+  } else {
+    const firstRobberButton = page.getByRole("button", { name: /^Move robber to / }).first();
+    await firstRobberButton.click();
+    await page.getByRole("button", { name: "Confirm placement", exact: true }).click();
+    const firstLegalLand = legalRobberOrPirateTiles(state).find(id => state.board.tiles.find(tile => tile.id === id)!.terrain !== "sea")!;
+    state = applyAction(state, state.activePlayerId, { type: "move-robber", tileId: firstLegalLand });
+  }
+  await page.getByRole("button", { name: /^End turn/ }).click();
+  state = applyAction(state, state.activePlayerId, { type: "end-turn" });
+  const nextCandidates = adjacentTiles(state.board, revealedDestination).filter(tile =>
+    underlyingTerrain(state.board, tile) !== "volcano" && tile.id !== state.robberTileId && tile.id !== state.pirateTileId);
+  const fogReturnIndex = nextCandidates.findIndex(tile => tile.terrain === "fog");
+  expect(fogReturnIndex).toBeGreaterThanOrEqual(0);
+  await revealHand(page);
+  await page.evaluate(fraction => {
+    const values = [0.5 / 6, 5.5 / 6, fraction];
+    let index = 0;
+    Object.defineProperty(crypto, "getRandomValues", {
+      configurable: true,
+      value: (target: Uint32Array) => {
+        for (let position = 0; position < target.length; position++) {
+          target[position] = Math.floor(values[index++ % values.length]! * 0x100000000);
+        }
+        return target;
+      },
+    });
+  }, (fogReturnIndex + 0.5) / nextCandidates.length);
+  const exitTravel = page.evaluate(() => new Promise<string | null>(resolve => {
+    const surface = document.querySelector(".board-surface")!;
+    const observer = new MutationObserver(() => {
+      const exitNode = surface.querySelector('g[data-tornado-exit="true"]');
+      if (exitNode) {
+        observer.disconnect();
+        resolve(exitNode.getAttribute("data-tornado-exit-travel"));
+      }
+    });
+    observer.observe(surface, { childList: true, subtree: true });
+    setTimeout(() => {
+      observer.disconnect();
+      resolve(null);
+    }, 5000);
+  }));
+  await page.getByRole("button", { name: "Roll the dice", exact: true }).click();
+  const observedTravel = await exitTravel;
+  expect(observedTravel).not.toBeNull();
+  expect(observedTravel).not.toBe("0,0");
+  await expect(surface.locator("g[data-tornado-tile]")).toHaveCount(0);
+  await expect(surface.locator('g[data-tornado-exit="true"]')).toHaveCount(0);
 });
 
 test("mixed human and computer turns render the tornado and pass-and-play handoff preserves motion", { tag: "@desktop-only" }, async ({ page }) => {
@@ -705,4 +783,188 @@ test("pass-and-play discard handoff preserves the tornado travel animation", { t
   await chooseDice(page, [1, 6]);
   await page.getByRole("button", { name: "Roll the dice", exact: true }).click();
   await expect(page.locator(".handoff-table g[data-tornado-tile]")).toHaveAttribute("data-tornado-motion", "moving");
+});
+
+test("post-setup building excludes the tornado hex", { tag: "@desktop-only" }, async ({ page }) => {
+  const config = tornadoConfig();
+  await page.goto(deepLink(config));
+  const setupTab = page.getByRole("button", { name: "Setup", exact: true });
+  if (await setupTab.isVisible()) await setupTab.click();
+  await page.getByRole("combobox", { name: "Human players", exact: true }).selectOption("3");
+
+  const board = createBoard(seededRandom(TORNADO_MAP_CODE), "custom-world", config);
+  let state = createGame(PROFILES, lcgFromSeed(RANDOM_SEED), board, "custom-world", 12, config);
+  const tornadoTile = board.tiles.find(tile => tile.id === state.tornadoTileId)!;
+  const tornadoBorderEdgeIds = board.edges
+    .filter(edge => edge.vertexIds.every(id => tornadoTile.vertexIds.includes(id)))
+    .map(edge => edge.id);
+
+  // Choose an outside vertex with a spoke road touching a tornado corner, so its 2 tornado border edges would be connected post-setup.
+  const firstLegal = legalSettlementVertices(state, state.activePlayerId);
+  const spokeAnchor = firstLegal.map(vertexId => {
+    const spokeEdge = board.edges.find(edge =>
+      edge.vertexIds.includes(vertexId) &&
+      !edge.vertexIds.every(id => tornadoTile.vertexIds.includes(id)) &&
+      edge.vertexIds.some(id => tornadoTile.vertexIds.includes(id)));
+    return spokeEdge ? { vertexId, edgeId: spokeEdge.id } : null;
+  }).find(entry => entry !== null)!;
+
+  await seedBrowserRandom(page, RANDOM_SEED);
+  await page.getByRole("button", { name: "Let's settle in", exact: true }).click();
+
+  while (state.phase.type.startsWith("setup")) {
+    await revealHand(page);
+    await showView(page, "board");
+    const actor = state.activePlayerId;
+    const legalVertices = legalSettlementVertices(state, actor);
+    const vertexId = state.setupIndex === 0
+      ? spokeAnchor.vertexId
+      : state.setupIndex === 5
+        ? (legalVertices.find(id => {
+          const terrains = board.vertices.find(vertex => vertex.id === id)!.tileIds
+            .map(tileId => board.tiles.find(tile => tile.id === tileId)!.terrain);
+          return terrains.includes("wood") && terrains.includes("brick");
+        }) ?? legalVertices[0]!)
+        : legalVertices[0]!;
+    await page.getByRole("button", { name: `Place settlement at ${vertexId}`, exact: true }).click();
+    await page.getByRole("button", { name: "Confirm placement", exact: true }).click();
+    state = applyAction(state, actor, { type: "place-settlement", vertexId });
+
+    const legalRoads = legalRoadEdges(state, actor);
+    const edgeId = state.setupIndex === 0 && legalRoads.includes(spokeAnchor.edgeId)
+      ? spokeAnchor.edgeId
+      : legalRoads[0]!;
+    await page.getByRole("button", { name: `Build road at ${edgeId}`, exact: true }).click();
+    const roadChoice = page.getByRole("button", { name: "Build road", exact: true });
+    if (await roadChoice.isVisible()) {
+      await roadChoice.click();
+    } else {
+      await page.getByRole("button", { name: "Confirm placement", exact: true }).click();
+    }
+    state = applyAction(state, actor, { type: "place-road", edgeId });
+  }
+
+  await revealHand(page);
+  await showView(page, "hand");
+  // Roll a non-7 number that does not trigger gold production and leaves the active player with wood and brick.
+  const rollCandidates: [number, number][] = [[1, 1], [1, 2], [2, 2], [2, 3], [3, 3], [4, 4], [4, 5], [5, 5], [5, 6], [6, 6]];
+  let chosenPair = rollCandidates[0]!;
+  for (const pair of rollCandidates) {
+    const candidate = applyAction(state, state.activePlayerId, { type: "roll" }, cyclingRandom(pair.map(die => (die - 0.5) / 6)));
+    const active = candidate.players.find(player => player.id === candidate.activePlayerId)!;
+    if (candidate.phase.type === "actions" && active.resources.wood >= 1 && active.resources.brick >= 1) {
+      chosenPair = pair;
+      state = candidate;
+      break;
+    }
+  }
+  expect(state.phase.type).toBe("actions");
+
+  await chooseDice(page, chosenPair);
+  await page.getByRole("button", { name: "Roll the dice", exact: true }).click();
+  await page.getByRole("button", { name: /^Build road / }).click();
+  await showView(page, "board");
+
+  const expectedRoads = legalRoadEdges(state, state.activePlayerId);
+  expect(expectedRoads.length).toBeGreaterThan(0);
+  for (const borderEdgeId of tornadoBorderEdgeIds) {
+    expect(expectedRoads).not.toContain(borderEdgeId);
+    await expect(page.getByRole("button", { name: `Build road at ${borderEdgeId}`, exact: true })).toHaveCount(0);
+  }
+  await expect(page.getByRole("button", { name: /^Build road at edge-/ })).toHaveCount(expectedRoads.length);
+});
+
+test("tornado switches to waterspout sea visuals and shudders a spared last settlement", { tag: "@desktop-only" }, async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const config = tornadoConfig();
+  await page.goto(deepLink(config));
+  const setupTab = page.getByRole("button", { name: "Setup", exact: true });
+  if (await setupTab.isVisible()) await setupTab.click();
+  await page.getByRole("combobox", { name: "Human players", exact: true }).selectOption("3");
+
+  const board = createBoard(seededRandom(TORNADO_MAP_CODE), "custom-world", config);
+  let state = createGame(PROFILES, lcgFromSeed(RANDOM_SEED), board, "custom-world", 12, config);
+  const startTile = board.tiles.find(tile => tile.id === state.tornadoTileId)!;
+  const reachable = adjacentTiles(board, startTile).filter(tile =>
+    underlyingTerrain(board, tile) !== "volcano" && tile.id !== state.robberTileId && tile.id !== state.pirateTileId);
+  const landTarget = reachable.find(tile => tile.terrain !== "sea")!;
+  const landFraction = (reachable.indexOf(landTarget) + 0.5) / reachable.length;
+
+  await seedBrowserRandom(page, RANDOM_SEED);
+  await page.getByRole("button", { name: "Let's settle in", exact: true }).click();
+
+  // Place player 1's two settlements on the same adjacent land hex so one is destroyed and the last one is spared!
+  const firstPlayerId = state.setupOrder[0]!;
+  while (state.phase.type.startsWith("setup")) {
+    await revealHand(page);
+    await showView(page, "board");
+    const actor = state.activePlayerId;
+    const legalVertices = legalSettlementVertices(state, actor);
+    const vertexId = (actor === firstPlayerId
+      ? legalVertices.find(id => landTarget.vertexIds.includes(id))
+      : legalVertices.find(id => !landTarget.vertexIds.includes(id))) ?? legalVertices[0]!;
+    await page.getByRole("button", { name: `Place settlement at ${vertexId}`, exact: true }).click();
+    await page.getByRole("button", { name: "Confirm placement", exact: true }).click();
+    state = applyAction(state, actor, { type: "place-settlement", vertexId });
+
+    const legalRoads = legalRoadEdges(state, actor);
+    const edgeId = legalRoads[0]!;
+    await page.getByRole("button", { name: `Build road at ${edgeId}`, exact: true }).click();
+    const roadChoice = page.getByRole("button", { name: "Build road", exact: true });
+    if (await roadChoice.isVisible()) await roadChoice.click();
+    else await page.getByRole("button", { name: "Confirm placement", exact: true }).click();
+    state = applyAction(state, actor, { type: "place-road", edgeId });
+  }
+
+  // First 7 lands on landTarget: player 1 loses one settlement and their last settlement shudders as spared.
+  await revealHand(page);
+  await page.evaluate(fraction => {
+    const values = [0.5 / 6, 5.5 / 6, fraction];
+    let index = 0;
+    Object.defineProperty(crypto, "getRandomValues", {
+      configurable: true,
+      value: (target: Uint32Array) => {
+        for (let position = 0; position < target.length; position++) {
+          target[position] = Math.floor(values[index++ % values.length]! * 0x100000000);
+        }
+        return target;
+      },
+    });
+  }, landFraction);
+  await page.getByRole("button", { name: "Roll the dice", exact: true }).click();
+  const surface = page.locator(".board-surface");
+  await expect(surface.locator('svg g[data-tornado-burst="settlement"]')).toHaveCount(1);
+  await expect(surface.locator(".board-tornado-spared-puff")).toHaveCount(1);
+  await expect(surface.locator(".board-tornado-spared-shake")).toHaveCount(1);
+  await expect(surface.locator(".board-tornado-spared-puff")).toHaveCount(0);
+
+  // Next 7 steps from landTarget onto an adjacent sea hex -> waterspout sea palette + sea hex tint.
+  state = applyAction(state, state.activePlayerId, { type: "roll" }, cyclingRandom([0.5 / 6, 5.5 / 6, landFraction]));
+  await page.getByRole("button", { name: "Move pirate off board", exact: true }).click();
+  state = applyAction(state, state.activePlayerId, { type: "move-pirate", tileId: null });
+  await page.getByRole("button", { name: /^End turn/ }).click();
+  state = applyAction(state, state.activePlayerId, { type: "end-turn" });
+  const seaFromLandCandidates = adjacentTiles(state.board, landTarget).filter(tile =>
+    underlyingTerrain(state.board, tile) !== "volcano" && tile.id !== state.robberTileId && tile.id !== state.pirateTileId);
+  const nextSeaIndex = seaFromLandCandidates.findIndex(tile => tile.terrain === "sea");
+  expect(nextSeaIndex).toBeGreaterThanOrEqual(0);
+  await revealHand(page);
+  await page.evaluate(fraction => {
+    const values = [0.5 / 6, 5.5 / 6, fraction];
+    let index = 0;
+    Object.defineProperty(crypto, "getRandomValues", {
+      configurable: true,
+      value: (target: Uint32Array) => {
+        for (let position = 0; position < target.length; position++) {
+          target[position] = Math.floor(values[index++ % values.length]! * 0x100000000);
+        }
+        return target;
+      },
+    });
+  }, (nextSeaIndex + 0.5) / seaFromLandCandidates.length);
+  await page.getByRole("button", { name: "Roll the dice", exact: true }).click();
+  const token = surface.locator("g[data-tornado-tile]");
+  await expect(token).toHaveAttribute("data-tornado-tile", seaFromLandCandidates[nextSeaIndex]!.id);
+  await expect(token.locator(".board-tornado-token")).toHaveAttribute("data-tornado-surface", "sea");
+  await expect(surface.locator(".board-tornado-hex-tint")).toHaveCount(1);
 });

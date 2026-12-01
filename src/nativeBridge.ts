@@ -1,3 +1,5 @@
+import type { Language } from "./i18n";
+
 type NativeWebViewBridge = {
   postMessage: (message: string) => void;
 };
@@ -11,7 +13,7 @@ export type NativeHapticPattern = "turnStart" | "incomingTrade";
 
 type NativeBridgeMessage =
   | { type: "haptic"; pattern: NativeHapticPattern }
-  | { type: "scanQr" };
+  | { type: "scanQr"; language: Language };
 
 export const NATIVE_SCAN_CLOSED_EVENT = "catania-native-scan-closed";
 
@@ -41,6 +43,6 @@ export function triggerNativeHaptic(pattern: NativeHapticPattern): boolean {
 }
 
 /** Opens the native Expo Camera QR scanner when running in the mobile app. */
-export function requestNativeQrScan(): boolean {
-  return postNativeMessage({ type: "scanQr" });
+export function requestNativeQrScan(language: Language = "en"): boolean {
+  return postNativeMessage({ type: "scanQr", language });
 }

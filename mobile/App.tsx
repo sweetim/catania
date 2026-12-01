@@ -13,9 +13,38 @@ const WEB_ORIGIN = "https://catania.timx.co";
 const DEFAULT_URL = `${WEB_ORIGIN}/`;
 const PAPER_BACKGROUND = "#f6f3eb";
 
+type ScannerLanguage = "en" | "ja";
+type ScannerNoticeKind = "scanning" | "invalid";
+
+const SCANNER_COPY: Record<ScannerLanguage, {
+  title: string;
+  close: string;
+  permissionPrompt: string;
+  allowCamera: string;
+  scanning: string;
+  invalid: string;
+}> = {
+  en: {
+    title: "Scan to join a board",
+    close: "Close",
+    permissionPrompt: "Allow camera access to scan the host's invitation QR code.",
+    allowCamera: "Allow camera",
+    scanning: "Point your camera at the invitation code on the host's screen.",
+    invalid: "This code is not a Catania invitation.",
+  },
+  ja: {
+    title: "読み取ってボードに参加",
+    close: "閉じる",
+    permissionPrompt: "ホストの招待QRコードを読み取るにはカメラの使用を許可してください。",
+    allowCamera: "カメラを許可",
+    scanning: "ホストの画面にある招待コードにカメラを向けてください。",
+    invalid: "このコードはCataniaの招待ではありません。",
+  },
+};
+
 type WebToNativeMessage =
   | { type: "haptic"; pattern: "turnStart" | "incomingTrade" }
-  | { type: "scanQr" };
+  | { type: "scanQr"; language?: ScannerLanguage };
 
 function parseInvitationToAppUrl(rawText: string): string | null {
   try {
@@ -55,9 +84,11 @@ function CataniaMobileShell() {
   const [currentUrl, setCurrentUrl] = useState<string>(DEFAULT_URL);
   const [reloadKey, setReloadKey] = useState<number>(0);
   const [scannerVisible, setScannerVisible] = useState<boolean>(false);
-  const [scannerMessage, setScannerMessage] = useState<string>("Point your camera at the invitation code on the host's screen.");
+  const [scannerLanguage, setScannerLanguage] = useState<ScannerLanguage>("en");
+  const [scannerNoticeKind, setScannerNoticeKind] = useState<ScannerNoticeKind>("scanning");
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   const hasScannedReference = useRef<boolean>(false);
+  const scannerCopy = SCANNER_COPY[scannerLanguage];
 
   const navigateOffline = useCallback((targetUrl: string) => {
     setCurrentUrl(targetUrl);
@@ -95,9 +126,10 @@ function CataniaMobileShell() {
     );
   }, []);
 
-  const openScanner = useCallback(async () => {
+  const openScanner = useCallback(async (language: ScannerLanguage = "en") => {
     hasScannedReference.current = false;
-    setScannerMessage("Point your camera at the invitation code on the host's screen.");
+    setScannerLanguage(language);
+    setScannerNoticeKind("scanning");
     if (!cameraPermission?.granted) {
       await requestCameraPermission();
     }
@@ -109,7 +141,7 @@ function CataniaMobileShell() {
       if (hasScannedReference.current) return;
       const invitationUrl = parseInvitationToAppUrl(result.data);
       if (!invitationUrl) {
-        setScannerMessage("This code is not a Catania invitation.");
+        setScannerNoticeKind("invalid");
         return;
       }
       hasScannedReference.current = true;
@@ -139,7 +171,7 @@ function CataniaMobileShell() {
       }
 
       if (message.type === "scanQr") {
-        void openScanner();
+        void openScanner(message.language === "ja" ? "ja" : "en");
       }
     },
     [openScanner],
@@ -186,9 +218,9 @@ function CataniaMobileShell() {
       <Modal visible={scannerVisible} animationType="slide" onRequestClose={closeScanner}>
         <SafeAreaView style={styles.scannerContainer} edges={["top", "left", "right", "bottom"]}>
           <View style={styles.scannerHeader}>
-            <Text style={styles.scannerTitle}>Scan to join a board</Text>
+            <Text style={styles.scannerTitle}>{scannerCopy.title}</Text>
             <Pressable onPress={closeScanner} style={styles.closeButton} accessibilityRole="button">
-              <Text style={styles.closeButtonText}>Close</Text>
+              <Text style={styles.closeButtonText}>{scannerCopy.close}</Text>
             </Pressable>
           </View>
 
@@ -204,15 +236,15 @@ function CataniaMobileShell() {
           ) : (
             <View style={styles.permissionBox}>
               <Text style={styles.permissionText}>
-                Allow camera access to scan the host's invitation QR code.
+                {scannerCopy.permissionPrompt}
               </Text>
               <Pressable onPress={() => void requestCameraPermission()} style={styles.primaryButton} accessibilityRole="button">
-                <Text style={styles.primaryButtonText}>Allow camera</Text>
+                <Text style={styles.primaryButtonText}>{scannerCopy.allowCamera}</Text>
               </Pressable>
             </View>
           )}
 
-          <Text style={styles.scannerNotice}>{scannerMessage}</Text>
+          <Text style={styles.scannerNotice}>{scannerCopy[scannerNoticeKind]}</Text>
         </SafeAreaView>
       </Modal>
     </SafeAreaView>
