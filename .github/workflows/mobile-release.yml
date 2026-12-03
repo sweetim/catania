@@ -1,0 +1,63 @@
+name: Mobile Release
+
+on:
+  push:
+    branches:
+      - master
+    paths-ignore:
+      - "docs/**"
+      - "tests/**"
+      - "*.md"
+      - ".agents/**"
+      - "playwright*.config.ts"
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: "Platform to build and submit"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - ios
+          - android
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-submit:
+    runs-on: [self-hosted, linux, catania]
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install root dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Install mobile dependencies
+        working-directory: mobile
+        run: npm ci
+
+      - name: Build offline mobile web bundle
+        run: bun run mobile:bundle
+
+      - name: Build and submit mobile apps via EAS
+        working-directory: mobile
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          if [ -z "$EXPO_TOKEN" ]; then
+            echo "::error::EXPO_TOKEN GitHub Actions secret is not set."
+            exit 1
+          fi
+          eas build \
+            --platform "${{ inputs.platform || 'all' }}" \
+            --profile production \
+            --auto-submit-with-profile=production \
+            --non-interactive
