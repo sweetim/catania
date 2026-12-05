@@ -54,8 +54,10 @@ import { defaultComputerName, resourceName, type Language, type TranslationParam
 import { useLanguage, useTranslation } from "./localization";
 import { appTranslations } from "./translations/app";
 import { customMapTranslations } from "./translations/customMap";
+import { LandingPage } from "./components/LandingPage";
 import { ProfileGate } from "./components/ProfileGate";
 import { ScanToJoin } from "./components/ScanToJoin";
+import { isNativeMobileApp } from "./nativeBridge";
 import {
   activeProfile, createProfile, profileStats, readProfileState, recordGameResult, removeProfile,
   writeProfileState, type PlayerProfile, type ProfileState,
@@ -163,6 +165,27 @@ function customMapConfigFromParameters(parameters: URLSearchParams): CustomMapCo
   return isCustomMapConfig(candidate) ? candidate : null;
 }
 
+function isStandaloneProgressiveWebApp(): boolean {
+  if (typeof window === "undefined") return false;
+  const standaloneNavigator = window.navigator as Navigator & { standalone?: boolean };
+  return (
+    window.matchMedia("(display-mode: standalone)").matches ||
+    standaloneNavigator.standalone === true
+  );
+}
+
+function shouldShowLandingPage(initialProfileState: ProfileState): boolean {
+  if (typeof window === "undefined") return false;
+  if (initialProfileState.profiles.length > 0) return false;
+  if (isNativeMobileApp()) return false;
+  if (isStandaloneProgressiveWebApp()) return false;
+  const searchParameters = new URLSearchParams(window.location.search);
+  if (searchParameters.has("map")) return false;
+  if (searchParameters.get("play") === "1") return false;
+  if (window.location.pathname === "/play" || window.location.pathname === "/play/") return false;
+  return true;
+}
+
 export function App() {
   const { language } = useLanguage();
   const translateText = useTranslation(appTranslations);
@@ -203,6 +226,7 @@ export function App() {
   const [gameInstanceId, setGameInstanceId] = useState<string | null>(null);
   const [gameProfileId, setGameProfileId] = useState<string | null>(null);
   const [profileState, setProfileState] = useState<ProfileState>(() => readProfileState());
+  const [showLanding, setShowLanding] = useState(() => shouldShowLandingPage(profileState));
   const [profileGateOpen, setProfileGateOpen] = useState(false);
   const [names, setNames] = useState(() => {
     // The selected profile's name prefills the first human seat; the rest keep their placeholders.
@@ -734,6 +758,16 @@ export function App() {
     ...(needsHandoff && viewer ? [{ label: translateText("Pass device"), icon: "pass" as const, disabled: rollBusy, onSelect: () => setDialog("players") }] : []),
     { label: translateText("Reset game"), icon: "reset", onSelect: () => setDialog("reset") },
   ]} exitAction={{ label: translateText("End game"), icon: "end", onSelect: () => setDialog("restart") }} />;
+
+  if (showLanding) {
+    return (
+      <LandingPage
+        boardThemeId={boardThemeId}
+        onChangeTheme={setBoardThemeId}
+        onEnterApp={() => setShowLanding(false)}
+      />
+    );
+  }
 
   const playerProfile = activeProfile(profileState);
   if ((!game || game.winnerId) && (!playerProfile || profileGateOpen)) {

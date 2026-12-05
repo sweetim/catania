@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://catania.timx.co/sitemap.xml
