@@ -2,6 +2,34 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from "
 import { ChevronDownIcon, GlobeIcon } from "./components/Icons";
 import { detectLanguage, LANGUAGE_STORAGE_KEY, translate, type Language, type TranslationCatalog, type TranslationParameters } from "./i18n";
 
+type DocumentMetadata = {
+  title: string;
+  description: string;
+  locale: string;
+  alternateLocale: string;
+};
+
+const DOCUMENT_METADATA: Record<Language, DocumentMetadata> = {
+  en: {
+    title: "Catania — Free Catan-Style Hex Strategy Board Game Online",
+    description:
+      "Play Catania free in your browser—no sign-up. Catan-style hex strategy solo vs AI, shared-board QR multiplayer, 8 Seafarers scenarios, and offline PWA play.",
+    locale: "en_US",
+    alternateLocale: "ja_JP",
+  },
+  ja: {
+    title: "Catania — 無料で遊べるカタン風ヘクス戦略ボードゲーム",
+    description:
+      "登録不要・無料でブラウザからすぐ遊べるカタン風ヘクス戦略ボードゲーム。ソロAI対戦、パス＆プレイ、QR共有ボードマルチプレイ、航海者など8シナリオ、オフラインPWAに対応。",
+    locale: "ja_JP",
+    alternateLocale: "en_US",
+  },
+};
+
+function setMetaContent(selector: string, content: string) {
+  document.querySelector(selector)?.setAttribute("content", content);
+}
+
 const LanguageContext = createContext<{
   language: Language;
   setLanguage: (language: Language) => void;
@@ -28,11 +56,16 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
   }
 
   useEffect(() => {
+    const metadata = DOCUMENT_METADATA[language];
     document.documentElement.lang = language;
-    document.title = language === "ja" ? "Catania | 小さな島、無限の可能性" : "Catania | A Little Island, Endless Possibilities";
-    document.querySelector('meta[name="description"]')?.setAttribute("content", language === "ja"
-      ? "Cataniaを囲もう。3〜4人で端末を回しながら楽しむ、島づくりのボードゲーム。"
-      : "Gather around Catania. A local, pass-and-play island-building board game for three or four players.");
+    document.title = metadata.title;
+    setMetaContent('meta[name="description"]', metadata.description);
+    setMetaContent('meta[property="og:title"]', metadata.title);
+    setMetaContent('meta[property="og:description"]', metadata.description);
+    setMetaContent('meta[property="og:locale"]', metadata.locale);
+    setMetaContent('meta[property="og:locale:alternate"]', metadata.alternateLocale);
+    setMetaContent('meta[name="twitter:title"]', metadata.title);
+    setMetaContent('meta[name="twitter:description"]', metadata.description);
   }, [language]);
 
   return <LanguageContext value={{ language, setLanguage }}>{children}</LanguageContext>;
