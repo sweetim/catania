@@ -297,9 +297,10 @@ the mix is complete.
   including fog-hidden volcanoes).
   - **Blessing:** grants permanent immunity against volcano eruptions and tornadoes
     for the rest of the game (opponent Sabotage still applies). Blessed players show
-    a blessing badge on their seat card, a golden halo, gold outline, and shield-star
-    crest on all of their settlements and cities, and a radiant aura animation when
-    activated.
+    a warm-gold sanctuary badge on their seat card, a luminous crystal sanctuary
+    dome with rising motes, a winged-star finial, and calm shimmer animation on
+    all of their settlements and cities, plus a heavenly light beam and dome
+    activation sequence when played.
   - **Calm the storm:** permanently removes the tornado from the board (whether
     visible or hidden in fog).
   - **Golden alchemy:** choose any revealed volcano hex on the board (cancellable before

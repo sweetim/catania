@@ -110,7 +110,7 @@ function PlayerList({ snapshot, removePlayer, renameComputer, disabled }: {
               : <strong className="flex items-center gap-1.5 break-words text-sm">
                 <span className="min-w-0">{player.name}</span>
                 {statistics?.blessed && (
-                  <span role="img" aria-label={translateText("Blessed against volcanoes and tornadoes")} title={translateText("Blessed against volcanoes and tornadoes")} className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[#2f6653]/15 text-[#2f6653]">
+                  <span role="img" aria-label={translateText("Blessed against volcanoes and tornadoes")} title={translateText("Blessed against volcanoes and tornadoes")} className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-[#d7a135]/70 bg-gradient-to-b from-[#fffdf4] to-[#fcebb8] text-[#8f5b09] shadow-[0_1px_2px_rgba(143,91,9,0.16)]">
                     <BlessingIcon className="h-3 w-3" />
                   </span>
                 )}
@@ -289,7 +289,7 @@ function SharedBoardEventToast({ event, variant }: { event: SharedPublicEvent | 
         <span
           className={`[&>svg]:h-4 [&>svg]:w-4 ${
             item.cardKind === "blessing"
-              ? "text-[#2f6653]"
+              ? "text-[#947231]"
               : item.cardKind === "calm-storm"
                 ? "text-[#285b66]"
                 : item.cardKind === "gild-volcano"
@@ -1091,7 +1091,7 @@ function PlayerControls({ snapshot, disabled, syncing, error, perform, selectBui
       onClose={() => setEditor(null)} onSubmit={action => send(action, editorVersion)} />}
     {drawnCard && <Dialog title={translateText("Development card drawn")} eyebrow={<span className="eyebrow">{translateText("You drew a development card")}</span>} onClose={() => setDrawnCard(null)}>
       <div className="drawn-card-reveal flex flex-col items-center text-center">
-        <div className={`drawn-card-frame mb-4 flex h-24 w-20 flex-col items-center justify-center rounded-2xl border-2 shadow-md ${drawnCard.kind === "victory-point" || drawnCard.kind === "gild-volcano" ? "border-[#d7aa44] bg-gradient-to-b from-[#fffaf0] to-[#f4e4bc] text-[#947231]" : drawnCard.kind === "blessing" ? "border-[#2f6653] bg-gradient-to-b from-[#f6fbf8] to-[#dcece3] text-[#2f6653]" : drawnCard.kind === "calm-storm" ? "border-[#3d7c87] bg-gradient-to-b from-[#f3fafb] to-[#d9eef1] text-[#285b66]" : "border-forest bg-gradient-to-b from-[#fffdf6] to-[#e9eddf] text-ink"}`}>
+        <div className={`drawn-card-frame mb-4 flex h-24 w-20 flex-col items-center justify-center rounded-2xl border-2 shadow-md ${drawnCard.kind === "victory-point" || drawnCard.kind === "gild-volcano" ? "border-[#d7aa44] bg-gradient-to-b from-[#fffaf0] to-[#f4e4bc] text-[#947231]" : drawnCard.kind === "blessing" ? "border-[#d7aa44] bg-gradient-to-b from-[#fffdf4] to-[#f8e7bc] text-[#8f5b09]" : drawnCard.kind === "calm-storm" ? "border-[#3d7c87] bg-gradient-to-b from-[#f3fafb] to-[#d9eef1] text-[#285b66]" : "border-forest bg-gradient-to-b from-[#fffdf6] to-[#e9eddf] text-ink"}`}>
           <span className="[&>svg]:h-12 [&>svg]:w-12"><DevelopmentCardIcon kind={drawnCard.kind} /></span>
         </div>
         <h3 className="font-serif text-2xl text-ink">{developmentNames[drawnCard.kind]}</h3>

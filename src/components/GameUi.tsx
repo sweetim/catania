@@ -190,8 +190,13 @@ export function DevelopmentCardIcon({ kind }: { kind: DevelopmentKind }) {
         ))
         .with("blessing", () => (
           <>
-            <path d="m16 3 11 4v9c0 6.2-5.6 10.4-11 13C10.6 26.4 5 22.2 5 16V7Z" fill="currentColor" />
-            <path d="m16 8.5 1.8 4.4 4.7.6-3.4 3.2.9 4.7L16 19.1l-4 2.3.9-4.7-3.4-3.2 4.7-.6Z" fill="white" />
+            <path d="M6.5 26C6.5 14.8 10.8 10.5 16 10.5S25.5 14.8 25.5 26A9.5 2.8 0 0 1 6.5 26Z" fill="currentColor" fillOpacity="0.18" stroke="currentColor" strokeWidth="2.2" strokeLinejoin="round" />
+            <path d="M9.6 19.5c.8-3.6 2.3-5.6 4.1-6.4" stroke="currentColor" strokeOpacity="0.55" strokeWidth="1.6" strokeLinecap="round" />
+            <path d="M13.6 9.5C11 7.6 7.8 6.8 5.5 8.1c1.7 1.5 3.8 2.2 7.8 2.4Z" fill="currentColor" />
+            <path d="M18.4 9.5C21 7.6 24.2 6.8 26.5 8.1c-1.7 1.5-3.8 2.2-7.8 2.4Z" fill="currentColor" />
+            <path d="m16 3.5 1.4 3.6 3.6 1.4-3.6 1.4-1.4 3.6-1.4-3.6-3.6-1.4 3.6-1.4Z" fill="currentColor" />
+            <circle cx="12" cy="18.5" r="1.2" fill="currentColor" opacity="0.7" />
+            <circle cx="20" cy="19.5" r="1.1" fill="currentColor" opacity="0.7" />
           </>
         ))
         .with("calm-storm", () => (
