@@ -11,16 +11,16 @@ type DocumentMetadata = {
 
 const DOCUMENT_METADATA: Record<Language, DocumentMetadata> = {
   en: {
-    title: "Catania — Free Catan-Style Hex Strategy Board Game Online",
+    title: "Catania — Free Shared-Board Catan-Style Strategy Game Online",
     description:
-      "Play Catania free in your browser—no sign-up. Catan-style hex strategy solo vs AI, shared-board QR multiplayer, 8 Seafarers scenarios, and offline PWA play.",
+      "Play Catania free in your browser—no sign-up. Host a shared-board table with QR private phone hands, or play solo offline across 8 free scenarios: Seafarers, Volcano Islands, Full-Map Fog, Sabotage, and Tornadoes.",
     locale: "en_US",
     alternateLocale: "ja_JP",
   },
   ja: {
-    title: "Catania — 無料で遊べるカタン風ヘクス戦略ボードゲーム",
+    title: "Catania — 無料の共有ボード＆全8シナリオ対応カタン風戦略ゲーム",
     description:
-      "登録不要・無料でブラウザからすぐ遊べるカタン風ヘクス戦略ボードゲーム。ソロAI対戦、パス＆プレイ、QR共有ボードマルチプレイ、航海者など8シナリオ、オフラインPWAに対応。",
+      "登録不要・完全無料でブラウザからすぐ遊べるカタン風戦略ボードゲーム。QRコードで手札を分ける共有ボード対戦、ソロAI・オフライン対戦、火山・全面霧・破壊工作・竜巻など全8シナリオに対応。",
     locale: "ja_JP",
     alternateLocale: "en_US",
   },

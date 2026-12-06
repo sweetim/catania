@@ -90,7 +90,7 @@ test.describe("Japanese browser locale", () => {
     await page.goto("/");
     await expectLanguage(page, "ja");
     await expect(page.locator("h1")).toContainText(/[\u3040-\u30ff\u3400-\u9fff]/);
-    await expect(page).toHaveTitle("Catania — 無料で遊べるカタン風ヘクス戦略ボードゲーム");
+    await expect(page).toHaveTitle("Catania — 無料の共有ボード＆全8シナリオ対応カタン風戦略ゲーム");
     expect(await page.evaluate(() => localStorage.getItem("catania.language"))).toBeNull();
     await expectNoHorizontalOverflow(page);
     await captureScreenshot(page, testInfo, "japanese-home.png");

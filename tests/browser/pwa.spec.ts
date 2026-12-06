@@ -41,7 +41,7 @@ test("links the manifest and icons from the app shell", async ({ page }) => {
 test("registers the service worker and launches offline", async ({ page, context }) => {
   await page.goto("/");
   // A fresh device opens on the landing page; the offline check verifies the cached shell renders offline.
-  await expect(page.getByRole("heading", { name: "Settle the island. Trade, sail, and outsmart the table.", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "One shared table. Private phones. Every expansion free.", exact: true })).toBeVisible();
   await page.waitForFunction(() => navigator.serviceWorker.controller?.scriptURL.endsWith("/sw.js") === true);
   // The registration hands the loaded asset URLs to the worker; wait until they are cached.
   await page.waitForFunction(async () => {
@@ -55,7 +55,7 @@ test("registers the service worker and launches offline", async ({ page, context
   await context.setOffline(true);
   await page.reload();
   await expect(
-    page.getByRole("heading", { name: "Settle the island. Trade, sail, and outsmart the table.", exact: true }),
+    page.getByRole("heading", { name: "One shared table. Private phones. Every expansion free.", exact: true }),
     "cached shell renders offline",
   ).toBeVisible();
   await page.getByRole("button", { name: "Play Now — Free in Browser", exact: true }).first().click();
