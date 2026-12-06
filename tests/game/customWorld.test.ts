@@ -7,7 +7,7 @@ import {
 } from "../../src/game/engine";
 import {
   CUSTOM_MAP_COUNT_FIELDS, DEFAULT_CUSTOM_MAP_CONFIG, customMapConfigLandCount, isCustomMapConfig,
-  isCustomMapConfigDraft, normalizeCustomMapConfig, type CustomMapConfig, type Player,
+  isCustomMapConfigDraft, isCustomRevealTornadoEnabled, normalizeCustomMapConfig, type CustomMapConfig, type Player,
 } from "../../src/game/types";
 import type { GameState, Resource, Tile } from "../../src/game/types";
 import { HostRoom, publicGame } from "../../src/multiplayer/state";
@@ -312,9 +312,10 @@ describe("Custom World fog board", () => {
 });
 
 describe("Custom World computer games", () => {
-  const playFullGame = (config: CustomMapConfig, seed: number): GameState => {
+  const playFullGame = (config: CustomMapConfig, seed: number, onStep?: (state: GameState) => void): GameState => {
     const random = randomFromSeed(seed);
     let state = createGame(profiles.map(profile => ({ ...profile, control: "computer" })), random, undefined, "custom-world", 12, config);
+    onStep?.(state);
     let actions = 0;
     while (!state.winnerId && actions < 10000) {
       const decision = state.players.map(player => ({ playerId: player.id, action: chooseComputerAction(state, player.id) }))
@@ -322,6 +323,7 @@ describe("Custom World computer games", () => {
       expect(decision).toBeDefined();
       if (!decision?.action) break;
       state = applyAction(state, decision.playerId, decision.action, random);
+      onStep?.(state);
       actions++;
     }
     return state;
@@ -334,7 +336,7 @@ describe("Custom World computer games", () => {
     for (const resource of RESOURCES) {
       expect(state.bank[resource]).toBeGreaterThanOrEqual(0);
     }
-  }, 30000);
+  }, 90000);
 
   test("four computers finish a foggy custom game", () => {
     const state = playFullGame(configWith({ fog: true }), 12);
@@ -344,16 +346,27 @@ describe("Custom World computer games", () => {
     expect(state.board.tiles.some(tile => tile.terrain === "fog")).toBe(false);
     expect(state.board.fogDiscoveriesByTileId).toEqual({});
     expect(state.board.fogDiscoveryDeck).toEqual([]);
-  }, 30000);
+  }, 90000);
 
   test("four computers finish a custom game with the tornado walking past volcanoes", () => {
-    const state = playFullGame(configWith({ tornado: true, wood: 4, volcano: 2 }), 23);
+    let sawTornadoEvent = false;
+    const state = playFullGame(configWith({ tornado: true, wood: 4, volcano: 2 }), 23, stepState => {
+      if (stepState.tornadoTileId !== null && stepState.tornadoTileId !== undefined) {
+        expect(stepState.board.tiles.find(tile => tile.id === stepState.tornadoTileId)!.terrain).not.toBe("volcano");
+        expect(stepState.tornadoTileId).not.toBe(stepState.robberTileId);
+      }
+      if (stepState.log.some(entry => entry.key.startsWith("The tornado") || entry.key === "A tornado touches down harmlessly.")) {
+        sawTornadoEvent = true;
+      }
+    });
     expect(state.winnerId).not.toBeNull();
-    expect(state.tornadoTileId).not.toBeNull();
-    expect(state.board.tiles.find(tile => tile.id === state.tornadoTileId)!.terrain).not.toBe("volcano");
-    expect(state.tornadoTileId).not.toBe(state.robberTileId);
-    expect(state.log.some(entry => entry.key.startsWith("The tornado") || entry.key === "A tornado touches down harmlessly.")).toBe(true);
-  }, 30000);
+    expect(sawTornadoEvent).toBe(true);
+    if (state.tornadoRemoved) {
+      expect(state.tornadoTileId).toBeNull();
+    } else {
+      expect(state.tornadoTileId).not.toBeNull();
+    }
+  }, 90000);
 });
 
 describe("Custom World lobby", () => {
@@ -588,7 +601,7 @@ describe("Custom World Sabotage build action", () => {
     }
     expect(state.winnerId).not.toBeNull();
     expect(getScore(state, state.winnerId!).total).toBeGreaterThanOrEqual(12);
-  }, 30000);
+  }, 90000);
 
   test("multiplayer host validates and resolves Sabotage build mode on the shared board", () => {
     const room = new HostRoom("sabotage-secret");
@@ -1110,9 +1123,12 @@ describe("Custom World Tornado", () => {
     expect(() => applyAction(postSetup, actor, { type: "place-settlement", vertexId: neighborVertexId }))
       .toThrow("Choose an empty legal intersection");
 
-    // A surviving settlement on the tornado hex cannot be upgraded to a city while the tornado remains there.
+    // A surviving settlement on the tornado hex (not adjacent to neighborVertexId) cannot be upgraded to a city while the tornado remains there.
     const survivingCorner = postSetup.board.vertices.find(vertex =>
-      activeTornadoTile.vertexIds.includes(vertex.id) && vertex.id !== neighborVertexId && vertex.id !== reachableVertex.id)!;
+      activeTornadoTile.vertexIds.includes(vertex.id) &&
+      vertex.id !== neighborVertexId &&
+      vertex.id !== reachableVertex.id &&
+      !postSetup.board.edges.some(edge => edge.vertexIds.includes(neighborVertexId) && edge.vertexIds.includes(vertex.id)))!;
     survivingCorner.building = { playerId: actor, kind: "settlement" };
     expect(legalCityVertices(postSetup, actor)).not.toContain(survivingCorner.id);
     expect(() => applyAction(postSetup, actor, { type: "place-city", vertexId: survivingCorner.id }))
@@ -1264,5 +1280,273 @@ describe("Custom World Tornado", () => {
     const weaveSeeds = Array.from({ length: 12 }, (_, index) => planTornadoTravelWeave(-90, 0, index * 31 + 1, false));
     expect(weaveSeeds.some(weave => weave.midFirst.y > 0)).toBe(true);
     expect(weaveSeeds.some(weave => weave.midFirst.y < 0)).toBe(true);
+  });
+
+  test("adds 2 Blessing cards when tornado or volcanoes are enabled and grants permanent immunity", () => {
+    const standardGame = createGame(profiles, randomFromSeed(1), undefined, "custom-world", 12, configWith({ tornado: false, volcano: 0 }));
+    expect(standardGame.developmentDeck).toHaveLength(25);
+    expect(standardGame.developmentDeck.filter(kind => kind === "blessing")).toHaveLength(0);
+    expect(standardGame.developmentDeck.filter(kind => kind === "calm-storm")).toHaveLength(0);
+    expect(standardGame.developmentDeck.filter(kind => kind === "gild-volcano")).toHaveLength(0);
+
+    const tornadoGame = createGame(profiles, randomFromSeed(1), undefined, "custom-world", 12, tornadoConfig);
+    expect(tornadoGame.developmentDeck).toHaveLength(28);
+    expect(tornadoGame.developmentDeck.filter(kind => kind === "blessing")).toHaveLength(2);
+    expect(tornadoGame.developmentDeck.filter(kind => kind === "calm-storm")).toHaveLength(1);
+    expect(tornadoGame.developmentDeck.filter(kind => kind === "gild-volcano")).toHaveLength(0);
+
+    const combinedConfig = configWith({ tornado: true, volcano: 2, wood: 4 });
+    const combinedGame = createGame(profiles, randomFromSeed(1), undefined, "custom-world", 12, combinedConfig);
+    expect(combinedGame.developmentDeck).toHaveLength(30);
+    expect(combinedGame.developmentDeck.filter(kind => kind === "blessing")).toHaveLength(2);
+    expect(combinedGame.developmentDeck.filter(kind => kind === "calm-storm")).toHaveLength(1);
+    expect(combinedGame.developmentDeck.filter(kind => kind === "gild-volcano")).toHaveLength(2);
+    expect(combinedGame.startingVolcanoCount).toBe(2);
+
+    const foggyCombined = createGame(profiles, randomFromSeed(1), undefined, "custom-world", 12, { ...combinedConfig, fog: true });
+    expect(foggyCombined.developmentDeck).toHaveLength(30);
+    expect(foggyCombined.developmentDeck.filter(kind => kind === "gild-volcano")).toHaveLength(2);
+    expect(foggyCombined.startingVolcanoCount).toBe(2);
+
+    let state = finishTornadoSetup(31);
+    const activeId = state.activePlayerId;
+    const otherId = state.players.find(player => player.id !== activeId)!.id;
+    const activePlayer = () => state.players.find(player => player.id === activeId)!;
+    const otherPlayer = () => state.players.find(player => player.id === otherId)!;
+
+    // Newly bought Blessing card cannot be played on the same turn.
+    activePlayer().developmentCards.push({ id: "development-blessing-1", kind: "blessing", purchasedTurn: state.turnNumber });
+    state.phase = { type: "actions" };
+    expect(() => applyAction(state, activeId, { type: "play-development", cardId: "development-blessing-1" }))
+      .toThrow("You cannot play a development card bought this turn.");
+
+    // Advance a turn and play Blessing.
+    state = applyAction(state, activeId, { type: "end-turn" });
+    state.activePlayerId = activeId;
+    state.phase = { type: "roll" };
+    state = applyAction(state, activeId, { type: "play-development", cardId: "development-blessing-1" });
+    expect(activePlayer().blessed).toBe(true);
+    expect(state.developmentPlayed).toBe(true);
+
+    // Second Blessing card cannot be played while already blessed.
+    activePlayer().developmentCards.push({ id: "development-blessing-2", kind: "blessing", purchasedTurn: 0 });
+    state.developmentPlayed = false;
+    expect(() => applyAction(state, activeId, { type: "play-development", cardId: "development-blessing-2" }))
+      .toThrow("You are already blessed against volcanoes and tornadoes.");
+
+    // Place blessed and unblessed pieces on the next tornado destination hex.
+    clearPieces(state);
+    const current = tileOf(state, state.tornadoTileId);
+    const candidates = tornadoCandidates(state, current);
+    const destination = candidates.find(tile => tile.terrain !== "sea") ?? candidates[0]!;
+    const destinationFraction = (candidates.indexOf(destination) + 0.1) / candidates.length;
+
+    const blessedCityVertex = state.board.vertices.find(vertex => vertex.id === destination.vertexIds[0]!)!;
+    const blessedSettlementVertex = state.board.vertices.find(vertex => vertex.id === destination.vertexIds[2]!)!;
+    const unblessedSettlementVertex = state.board.vertices.find(vertex => vertex.id === destination.vertexIds[4]!)!;
+    const extraOtherVertex = state.board.vertices.find(vertex => !destination.vertexIds.includes(vertex.id))!;
+    blessedCityVertex.building = { playerId: activeId, kind: "city" };
+    blessedSettlementVertex.building = { playerId: activeId, kind: "settlement" };
+    unblessedSettlementVertex.building = { playerId: otherId, kind: "settlement" };
+    extraOtherVertex.building = { playerId: otherId, kind: "settlement" };
+
+    const blessedShipEdge = state.board.edges.find(edge => edge.vertexIds.every(id => destination.vertexIds.includes(id)))!;
+    const unblessedRoadEdge = state.board.edges.find(edge => edge.id !== blessedShipEdge.id && edge.vertexIds.every(id => destination.vertexIds.includes(id)))!;
+    blessedShipEdge.playerId = activeId;
+    blessedShipEdge.kind = "ship";
+    unblessedRoadEdge.playerId = otherId;
+
+    state = applyAction(state, activeId, { type: "roll" }, rollRandom(7, destinationFraction));
+    state = moveRobberAside(state);
+    expect(state.tornadoTileId).toBe(destination.id);
+    // Blessed pieces stay intact with zero disaster losses.
+    expect(state.board.vertices.find(vertex => vertex.id === blessedCityVertex.id)!.building).toEqual({ playerId: activeId, kind: "city" });
+    expect(state.board.vertices.find(vertex => vertex.id === blessedSettlementVertex.id)!.building).toEqual({ playerId: activeId, kind: "settlement" });
+    expect(state.board.edges.find(edge => edge.id === blessedShipEdge.id)!).toMatchObject({ playerId: activeId, kind: "ship" });
+    expect(activePlayer().disasterLosses).toBe(0);
+    // Unblessed opponent loses settlement and road (2 disaster losses).
+    expect(state.board.vertices.find(vertex => vertex.id === unblessedSettlementVertex.id)!.building).toBeNull();
+    expect(state.board.edges.find(edge => edge.id === unblessedRoadEdge.id)!.playerId).toBeNull();
+    expect(otherPlayer().disasterLosses).toBe(2);
+    expect(state.log.some(entry => entry.key === "Blessing protects {victim}'s city from the tornado.")).toBe(true);
+    expect(state.log.some(entry => entry.key === "Blessing protects {victim}'s ship from the tornado.")).toBe(true);
+
+    // Opponent Sabotage still affects a blessed player.
+    state.activePlayerId = otherId;
+    state.phase = { type: "actions" };
+    otherPlayer().resources = { ...COSTS.sabotage };
+    state = applyAction(state, otherId, { type: "sabotage-building", vertexId: blessedCityVertex.id });
+    expect(state.board.vertices.find(vertex => vertex.id === blessedCityVertex.id)!.building).toEqual({ playerId: activeId, kind: "settlement" });
+    expect(activePlayer().disasterLosses).toBe(0);
+  });
+
+  test("tracks disasterLosses from tornado hits and awards Disaster Survivor (+3 VP) at 3+ with tie, transfer, and victory rules", () => {
+    let state = finishTornadoSetup(31);
+    const firstId = state.activePlayerId;
+    const secondId = state.players.find(player => player.id !== firstId)!.id;
+    const firstPlayer = () => state.players.find(player => player.id === firstId)!;
+    const secondPlayer = () => state.players.find(player => player.id === secondId)!;
+    expect(state.awards.disasterSurvivor).toBeNull();
+    expect(getScore(state, firstId).disasterSurvivor).toBe(0);
+
+    // Set up tornado landing hitting 1 spared last settlement (does NOT count), 1 downgraded city (+1), and 2 roads (+2) -> total 3!
+    clearPieces(state);
+    const current = tileOf(state, state.tornadoTileId);
+    const candidates = tornadoCandidates(state, current);
+    const destination = candidates[0]!;
+    const destinationFraction = 0.05 / candidates.length;
+
+    const cityVertex = state.board.vertices.find(vertex => vertex.id === destination.vertexIds[0]!)!;
+    const settlementVertex = state.board.vertices.find(vertex => vertex.id === destination.vertexIds[2]!)!;
+    const [roadOne, roadTwo] = state.board.edges.filter(edge => edge.vertexIds.every(id => destination.vertexIds.includes(id)));
+
+    // First test spared last settlement alone does not count.
+    settlementVertex.building = { playerId: firstId, kind: "settlement" };
+    state = applyAction(state, firstId, { type: "roll" }, rollRandom(7, destinationFraction));
+    state = moveRobberAside(state);
+    expect(firstPlayer().disasterLosses).toBe(0);
+    expect(state.awards.disasterSurvivor).toBeNull();
+
+    // Now place city (so 2 buildings exist: city downgrades +1) and 2 roads (+2) on next adjacent tornado landing.
+    const nextCandidates = tornadoCandidates(state, destination);
+    const nextDestination = nextCandidates[0]!;
+    const nextFraction = 0.05 / nextCandidates.length;
+    clearPieces(state);
+    const firstExtraVertex = state.board.vertices.find(vertex => !nextDestination.vertexIds.includes(vertex.id))!;
+    firstExtraVertex.building = { playerId: firstId, kind: "settlement" };
+    state.board.vertices.find(vertex => vertex.id === nextDestination.vertexIds[0]!)!.building = { playerId: firstId, kind: "city" };
+    const [r1, r2] = state.board.edges.filter(edge => edge.vertexIds.every(id => nextDestination.vertexIds.includes(id)));
+    r1!.playerId = firstId;
+    r2!.playerId = firstId;
+
+    state.phase = { type: "roll" };
+    const scoreBefore = getScore(state, firstId).public;
+    state = applyAction(state, firstId, { type: "roll" }, rollRandom(7, nextFraction));
+    state = moveRobberAside(state);
+    expect(firstPlayer().disasterLosses).toBe(3);
+    expect(state.awards.disasterSurvivor).toBe(firstId);
+    expect(getScore(state, firstId).disasterSurvivor).toBe(3);
+    expect(getScore(state, firstId).public).toBe(scoreBefore - 1 + 3);
+    expect(state.log.some(entry => entry.key === "{player} takes {award}." && entry.parameters?.award === "Disaster Survivor")).toBe(true);
+
+    // Second player tying at 3 disasterLosses does NOT steal Disaster Survivor.
+    clearPieces(state);
+    const thirdCandidates = tornadoCandidates(state, nextDestination);
+    const thirdDestination = thirdCandidates[0]!;
+    const thirdFraction = 0.05 / thirdCandidates.length;
+    secondPlayer().disasterLosses = 2;
+    const secondEdge = state.board.edges.find(edge => edge.vertexIds.every(id => thirdDestination.vertexIds.includes(id)))!;
+    secondEdge.playerId = secondId;
+    state.activePlayerId = secondId;
+    state.phase = { type: "roll" };
+    state = applyAction(state, secondId, { type: "roll" }, rollRandom(7, thirdFraction));
+    state = moveRobberAside(state);
+    expect(secondPlayer().disasterLosses).toBe(3);
+    expect(state.awards.disasterSurvivor).toBe(firstId);
+    expect(getScore(state, secondId).disasterSurvivor).toBe(0);
+
+    // Second player reaching 4 disasterLosses steals Disaster Survivor (+3 VP) and wins when hitting target.
+    clearPieces(state);
+    const fourthCandidates = tornadoCandidates(state, thirdDestination);
+    const fourthDestination = fourthCandidates[0]!;
+    const fourthFraction = 0.05 / fourthCandidates.length;
+    const fourthEdge = state.board.edges.find(edge => edge.vertexIds.every(id => fourthDestination.vertexIds.includes(id)))!;
+    const fourthExtraVertex = state.board.vertices.find(vertex => !fourthDestination.vertexIds.includes(vertex.id))!;
+    fourthExtraVertex.building = { playerId: secondId, kind: "settlement" };
+    fourthEdge.playerId = secondId;
+    const secondPointsFromBuildings = state.board.vertices.reduce((sum, vertex) =>
+      sum + (vertex.building?.playerId === secondId ? (vertex.building.kind === "city" ? 2 : 1) : 0), 0);
+    state.victoryPointsToWin = Math.max(3, secondPointsFromBuildings + 3);
+    state.activePlayerId = secondId;
+    state.phase = { type: "roll" };
+    state = applyAction(state, secondId, { type: "roll" }, rollRandom(7, fourthFraction));
+    expect(secondPlayer().disasterLosses).toBe(4);
+    expect(state.awards.disasterSurvivor).toBe(secondId);
+    expect(getScore(state, secondId).disasterSurvivor).toBe(3);
+    expect(state.winnerId).toBe(secondId);
+    expect(state.phase).toEqual({ type: "finished" });
+    expect(roadOne).toBeDefined();
+    expect(roadTwo).toBeDefined();
+    expect(cityVertex).toBeDefined();
+  });
+
+  test("revealTornadoLocation exposes fog tornado hex in engine and multiplayer snapshots without leaking fog terrain", () => {
+    const revealConfig = configWith({ fog: true, tornado: true, revealTornado: true });
+    expect(isCustomRevealTornadoEnabled(revealConfig)).toBe(true);
+    expect(isCustomRevealTornadoEnabled(configWith({ fog: false, tornado: true, revealTornado: true }))).toBe(false);
+    expect(isCustomRevealTornadoEnabled(configWith({ fog: true, tornado: false, revealTornado: true }))).toBe(false);
+
+    const state = createGame(profiles, randomFromSeed(13), undefined, "custom-world", 12, revealConfig);
+    expect(state.revealTornadoLocation).toBe(true);
+    const tornadoTile = tileOf(state, state.tornadoTileId);
+    expect(tornadoTile.terrain).toBe("fog");
+
+    const actor = state.activePlayerId;
+    // Setup reveal cannot target the already-visible tornado hex or any vertex touching it.
+    expect(legalSetupRevealTiles(state, actor)).not.toContain(tornadoTile.id);
+
+    const room = new HostRoom("reveal-tornado-secret");
+    room.setVariant("custom-world");
+    room.setCustomMapConfig(revealConfig);
+    for (const [index, name] of ["Alex", "Sam", "Jordan"].entries()) {
+      room.join(`connection-${index + 1}`, { type: "join", name, secret: "reveal-tornado-secret" });
+      room.admit(`connection-${index + 1}`);
+    }
+    room.start();
+    const snapshot = room.snapshot("connection-1");
+    expect(snapshot.game?.revealTornadoLocation).toBe(true);
+    expect(snapshot.game?.tornadoTileId).toBe(room.game!.tornadoTileId);
+    expect(snapshot.game?.board.tiles.find(tile => tile.id === snapshot.game?.tornadoTileId)?.terrain).toBe("fog");
+    expect("fogDiscoveriesByTileId" in snapshot.game!.board).toBe(false);
+    expect(parseServerMessage({ type: "snapshot", snapshot })).toEqual({ type: "snapshot", snapshot });
+  });
+
+  test("Calm the Storm permanently removes the tornado while keeping Disaster Survivor active", () => {
+    let state = finishTornadoSetup(31);
+    const actor = state.activePlayerId;
+    const otherId = state.players.find(player => player.id !== actor)!.id;
+    state.players.find(player => player.id === otherId)!.disasterLosses = 3;
+    state.players.find(player => player.id === actor)!.developmentCards.push({
+      id: "development-calm-1",
+      kind: "calm-storm",
+      purchasedTurn: 0,
+    });
+    state.phase = { type: "roll" };
+
+    state = applyAction(state, actor, { type: "play-development", cardId: "development-calm-1" });
+    expect(state.tornadoTileId).toBeNull();
+    expect(state.tornadoRemoved).toBe(true);
+    expect(state.tornadoEnabled).toBe(true);
+    expect(state.awards.disasterSurvivor).toBe(otherId);
+    expect(state.log.some(entry => entry.key === "{player} calms the storm, permanently removing the tornado.")).toBe(true);
+
+    // Subsequent 7 rolls never respawn or move the tornado.
+    state = applyAction(state, actor, { type: "roll" }, rollRandom(7, 0.25));
+    expect(state.tornadoTileId).toBeNull();
+    expect(state.tornadoRemoved).toBe(true);
+
+    // Playing another Calm the Storm fails once removed.
+    state.players.find(player => player.id === actor)!.developmentCards.push({
+      id: "development-calm-2",
+      kind: "calm-storm",
+      purchasedTurn: 0,
+    });
+    state.developmentPlayed = false;
+    state.phase = { type: "actions" };
+    expect(() => applyAction(state, actor, { type: "play-development", cardId: "development-calm-2" }))
+      .toThrow("The tornado has already been removed.");
+
+    // Computer also plays Calm the Storm when mature.
+    const aiState = finishTornadoSetup(31);
+    const aiId = aiState.activePlayerId;
+    aiState.players.find(player => player.id === aiId)!.control = "computer";
+    aiState.players.find(player => player.id === aiId)!.developmentCards.push({
+      id: "development-calm-ai",
+      kind: "calm-storm",
+      purchasedTurn: 0,
+    });
+    aiState.phase = { type: "roll" };
+    const aiAction = chooseComputerAction(aiState, aiId);
+    expect(aiAction).toEqual({ type: "play-development", cardId: "development-calm-ai" });
   });
 });

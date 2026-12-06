@@ -1,7 +1,7 @@
 import { normalizeMapSeed } from "./game/board";
 import { GameError } from "./game/messages";
 import {
-  CUSTOM_MAP_COUNT_FIELDS, DEFAULT_CUSTOM_MAP_CONFIG, isCustomMapConfig, isCustomSabotageEnabled,
+  CUSTOM_MAP_COUNT_FIELDS, DEFAULT_CUSTOM_MAP_CONFIG, isCustomMapConfig, isCustomRevealTornadoEnabled, isCustomSabotageEnabled,
   isCustomTornadoEnabled, isGameVariant, normalizeCustomMapConfig, type CustomMapConfig, type GameVariant,
 } from "./game/types";
 import { generateIdentifier } from "./identity";
@@ -73,6 +73,7 @@ export function buildReplayMapUrl(game: Pick<ProfileGame, "mapCode" | "variant" 
     parameters.set("fog", configuration.fog ? "1" : "0");
     parameters.set("sabotage", isCustomSabotageEnabled(configuration) ? "1" : "0");
     parameters.set("tornado", isCustomTornadoEnabled(configuration) ? "1" : "0");
+    parameters.set("revealTornado", isCustomRevealTornadoEnabled(configuration) ? "1" : "0");
   }
   return `/?${parameters.toString()}`;
 }

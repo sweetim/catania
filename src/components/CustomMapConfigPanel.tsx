@@ -6,6 +6,7 @@ import {
   CUSTOM_MAP_TILES,
   customMapConfigLandCount,
   isCustomMapConfig,
+  isCustomRevealTornadoEnabled,
   isCustomSabotageEnabled,
   isCustomTornadoEnabled,
   type CustomMapConfig,
@@ -17,7 +18,7 @@ import { useBoardTheme, type BoardTheme } from "../themes";
 import { boardTranslations } from "../translations/board";
 import { customMapTranslations } from "../translations/customMap";
 import { Dialog, PieceIcon, ResourceIcon } from "./GameUi";
-import { DesertIcon, FogIcon, GoldIcon, MinusIcon, PlusIcon, SeaIcon, TornadoIcon } from "./Icons";
+import { DesertIcon, FogIcon, GoldIcon, MinusIcon, PlusIcon, RevealTornadoIcon, SeaIcon, TornadoIcon } from "./Icons";
 
 const TERRAIN_LABELS: Record<CustomMapCountField, "wood" | "brick" | "wool" | "grain" | "ore" | "Gold" | "Volcano" | "Desert" | "Sea"> = {
   wood: "wood", brick: "brick", wool: "wool", grain: "grain", ore: "ore",
@@ -92,8 +93,8 @@ function CustomMapOptionCard({
 }) {
   const descriptionId = useId();
   return (
-    <div className="rounded-xl border border-line bg-white/55 p-2.5">
-      <label className="flex min-h-7 cursor-pointer items-center justify-between gap-3 text-sm font-semibold text-ink">
+    <div className="rounded-xl border border-line bg-white/55 p-2">
+      <label className="flex min-h-6 cursor-pointer items-center justify-between gap-3 text-sm font-semibold text-ink">
         <span className="flex min-w-0 items-center gap-2">
           <span aria-hidden="true" className="shrink-0">{icon}</span>
           <span className="truncate">{label}</span>
@@ -117,7 +118,7 @@ function CustomMapOptionCard({
           />
         </span>
       </label>
-      <p id={descriptionId} className="mt-1.5 text-xs leading-4 text-muted">{description}</p>
+      <p id={descriptionId} className="mt-1 text-[11px] leading-3.5 text-muted">{description}</p>
     </div>
   );
 }
@@ -138,6 +139,7 @@ export function CustomMapConfigDialog({ value, onChange, onClose, disabled = fal
   const valid = isCustomMapConfig(value);
   const sabotageEnabled = isCustomSabotageEnabled(value);
   const tornadoEnabled = isCustomTornadoEnabled(value);
+  const revealTornadoEnabled = isCustomRevealTornadoEnabled(value);
   const statusText = remaining > 0
     ? translateText(remaining === 1 ? "{count} tile left to assign." : "{count} tiles left to assign.", { count: remaining })
     : land < CUSTOM_LAND_MINIMUM
@@ -199,12 +201,12 @@ export function CustomMapConfigDialog({ value, onChange, onClose, disabled = fal
       wide
       onClose={onClose}
     >
-      <h3 className="eyebrow mb-1.5">{translateText("Tiles")}</h3>
-      <div className="grid grid-cols-1 gap-1.5 min-[360px]:grid-cols-2 sm:grid-cols-3 sm:gap-2">
+      <h3 className="eyebrow mb-1">{translateText("Tiles")}</h3>
+      <div className="grid grid-cols-1 gap-1.5 min-[360px]:grid-cols-2 sm:grid-cols-3">
         {CUSTOM_MAP_COUNT_FIELDS.map(field => (
           <div
             key={field}
-            className="flex items-center justify-between gap-2 rounded-xl border border-line bg-white/55 px-2.5 py-1.5 min-[360px]:block"
+            className="flex items-center justify-between gap-2 rounded-xl border border-line bg-white/55 px-2.5 py-1.5 min-[360px]:block sm:py-1"
             role="group"
             aria-label={terrainName(field)}
           >
@@ -212,13 +214,13 @@ export function CustomMapConfigDialog({ value, onChange, onClose, disabled = fal
               <TerrainFieldIcon field={field} />
               <span className="truncate">{terrainName(field)}</span>
             </p>
-            <div className="flex items-center justify-between gap-1.5 min-[360px]:mt-1.5">
+            <div className="flex items-center justify-between gap-1.5 min-[360px]:mt-1">
               <button
                 type="button"
                 aria-label={translateText("Decrease {terrain} tiles", { terrain: terrainName(field) })}
                 disabled={disabled || value[field] === 0}
                 onClick={() => adjust(field, -1)}
-                className="flex h-11 w-11 shrink-0 touch-manipulation items-center justify-center rounded-lg border border-line bg-paper text-ink transition-colors hover:bg-moss disabled:cursor-not-allowed disabled:opacity-40 sm:h-8 sm:w-8"
+                className="flex h-11 w-11 shrink-0 touch-manipulation items-center justify-center rounded-lg border border-line bg-paper text-ink transition-colors hover:bg-moss disabled:cursor-not-allowed disabled:opacity-40 sm:h-7 sm:w-7"
               ><MinusIcon className="h-3.5 w-3.5" /></button>
               <span className="min-w-7 text-center text-base font-bold tabular-nums text-ink" aria-label={terrainName(field)}>{value[field]}</span>
               <button
@@ -226,22 +228,22 @@ export function CustomMapConfigDialog({ value, onChange, onClose, disabled = fal
                 aria-label={translateText("Increase {terrain} tiles", { terrain: terrainName(field) })}
                 disabled={disabled || remaining === 0}
                 onClick={() => adjust(field, 1)}
-                className="flex h-11 w-11 shrink-0 touch-manipulation items-center justify-center rounded-lg border border-line bg-paper text-ink transition-colors hover:bg-moss disabled:cursor-not-allowed disabled:opacity-40 sm:h-8 sm:w-8"
+                className="flex h-11 w-11 shrink-0 touch-manipulation items-center justify-center rounded-lg border border-line bg-paper text-ink transition-colors hover:bg-moss disabled:cursor-not-allowed disabled:opacity-40 sm:h-7 sm:w-7"
               ><PlusIcon className="h-3.5 w-3.5" /></button>
             </div>
           </div>
         ))}
       </div>
 
-      <h3 className="eyebrow mb-1.5 mt-2">{translateText("Options")}</h3>
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+      <h3 className="eyebrow mb-1 mt-1.5">{translateText("Options")}</h3>
+      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
         <CustomMapOptionCard
           icon={<FogIcon className="h-4 w-4 text-[#477c91]" />}
           label={translateBoardText("Fog")}
           description={translateText("Fog hides the whole map until discovered.")}
           checked={value.fog}
           disabled={disabled}
-          onChange={fog => onChange({ ...value, fog })}
+          onChange={fog => onChange({ ...value, fog, ...(fog ? {} : { revealTornado: false }) })}
           accentClassName="peer-checked:bg-[#477c91]"
         />
         <CustomMapOptionCard
@@ -259,12 +261,21 @@ export function CustomMapConfigDialog({ value, onChange, onClose, disabled = fal
           description={translateText("Moves to a random adjacent hex on every 7 and wrecks the hex it lands on.")}
           checked={tornadoEnabled}
           disabled={disabled}
-          onChange={tornado => onChange({ ...value, tornado })}
+          onChange={tornado => onChange({ ...value, tornado, ...(tornado ? {} : { revealTornado: false }) })}
+          accentClassName="peer-checked:bg-[#477c91]"
+        />
+        <CustomMapOptionCard
+          icon={<RevealTornadoIcon className="h-4 w-4 text-[#477c91]" />}
+          label={translateText("Reveal tornado location")}
+          description={translateText("Shows the tornado over fog hexes without revealing their terrain. Requires Fog and Tornado.")}
+          checked={revealTornadoEnabled}
+          disabled={disabled || !value.fog || !tornadoEnabled}
+          onChange={revealTornado => onChange({ ...value, revealTornado })}
           accentClassName="peer-checked:bg-[#477c91]"
         />
       </div>
 
-      <div className="mt-2 flex justify-end border-t border-line pt-2">
+      <div className="mt-1.5 flex justify-end border-t border-line pt-1.5">
         <button type="button" className="button-primary" onClick={onClose}>
           {translateText("Done")}
         </button>

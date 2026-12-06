@@ -2,11 +2,11 @@ import { match } from "ts-pattern";
 import {
   blockedSettlementVertices, COSTS, emptyResources, getLongestRoadLength, getPublicScore, getScore, getTradeRatio,
   hasLegalSabotageTarget, legalCityVertices, legalRoadEdges, legalRobberOrPirateTiles, legalSabotageEdges, legalSabotageVertices,
-  legalSettlementVertices, legalShipDestinations, legalShipEdges, legalSetupRevealTiles, movableShipEdges,
+  legalSettlementVertices, legalShipDestinations, legalShipEdges, legalSetupRevealTiles, legalVolcanoGoldTiles, movableShipEdges,
   RESOURCES, resourceTotal,
 } from "./engine";
 import { edgeTiles, isLand, isPortRevealed, isResource } from "./board";
-import { isFogBoard, isSeafarers } from "./types";
+import { hasDisasterHazards, isFogBoard, isSeafarers } from "./types";
 import type { GameAction, GameState, Resource, Resources, Tile } from "./types";
 
 const PIP_MULTIPLIER_BY_TERRAIN: Record<Resource | "gold" | "volcano", number> = {
@@ -35,6 +35,7 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
   const foundPlayer = state.players.find(candidate => candidate.id === playerId);
   if (!foundPlayer || foundPlayer.control !== "computer" || state.phase.type === "finished") return null;
   const activePlayer = foundPlayer;
+  const totalDeckSize = 25 + (hasDisasterHazards(state) ? 2 : 0) + (state.tornadoEnabled ? 1 : 0) + (state.startingVolcanoCount ?? 0);
   const responding = state.phase.type === "actions" && state.trade && state.trade.offeredBy !== playerId &&
     !Object.hasOwn(state.trade.responses, playerId);
   const discarding = state.phase.type === "discard" && (state.phase.required[playerId] ?? 0) > 0;
@@ -61,7 +62,7 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
       if (actorId && actorId !== playerId) {
         opponentUnplayedDevelopmentCount.set(actorId, Math.max(0, (opponentUnplayedDevelopmentCount.get(actorId) ?? 0) - 1));
       }
-    } else if (entry.key === "{player} cancels Knight.") {
+    } else if (entry.key === "{player} cancels Knight." || entry.key === "{player} cancels Golden Alchemy.") {
       if (actorId && actorId !== playerId) {
         opponentUnplayedDevelopmentCount.set(actorId, (opponentUnplayedDevelopmentCount.get(actorId) ?? 0) + 1);
       }
@@ -485,7 +486,7 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
     const roadEdgesById = new Map(roadBoard.edges.map(edge => [edge.id, edge]));
     const blocked = new Set(blockedSettlementVertices(roadBoard));
     const tornadoTile = roadState.tornadoTileId
-      ? roadBoard.tiles.find(tile => tile.id === roadState.tornadoTileId && tile.terrain !== "fog")
+      ? roadBoard.tiles.find(tile => tile.id === roadState.tornadoTileId && (roadState.revealTornadoLocation || tile.terrain !== "fog"))
       : undefined;
     const blockedTornadoTileId = tornadoTile?.id ?? null;
     const canPlaceMoreSettlements = settlementCount < 5;
@@ -900,7 +901,7 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
         ? Math.min(1, estimatedRemainingVictoryPoints / state.developmentDeck.length)
         : 0;
       const winningDrawBonus = immediateVictoryPointChance * 28;
-      let developmentValue = 4.4 + 2.6 * state.developmentDeck.length / 25 + 8.0 * urgency +
+      let developmentValue = 4.4 + 2.6 * state.developmentDeck.length / totalDeckSize + 8.0 * urgency +
         armyBonus + armyDefenseBonus + engineReadyBonus + winningDrawBonus;
       // Avoid spending ore and grain on a speculative development card when 1 producible card away from a city.
       const almostFinishedCity = !responding && cityTarget !== null && cityCount < 3 &&
@@ -1523,7 +1524,7 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
     const immediateVictoryPointChance = nodeScore === state.victoryPointsToWin - 1 && node.deckRemaining > 0
       ? Math.min(1, estimatedRemainingVictoryPoints / node.deckRemaining)
       : 0;
-    const baseValue = 5.0 + 2.6 * node.deckRemaining / 25 + 8.0 * urgency +
+    const baseValue = 5.0 + 2.6 * node.deckRemaining / totalDeckSize + 8.0 * urgency +
       armyBonus + armyDefenseBonus + engineReadyBonus + immediateVictoryPointChance * 28;
     const stageScale = nodeScore >= state.victoryPointsToWin - 3 || armyDistance === 1
       ? 0.88
@@ -2134,6 +2135,27 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
       return { type: "discard", resources: bestDiscard ?? emptyResources() };
     })
     .with({ type: "robber" }, (): GameAction => robberMove().action)
+    .with({ type: "volcano-gold" }, (): GameAction => {
+      const candidates = legalVolcanoGoldTiles(state);
+      const bestTileId = candidates.toSorted((firstId, secondId) => {
+        const scoreTile = (tileId: string): number => {
+          const tile = tiles.get(tileId)!;
+          const pips = pipCount(tile.number);
+          let ownWeight = 0;
+          let opponentWeight = 0;
+          for (const vertexId of tile.vertexIds) {
+            const building = vertices.get(vertexId)!.building;
+            if (!building) continue;
+            const weight = building.kind === "city" ? 2 : 1;
+            if (building.playerId === playerId) ownWeight += weight;
+            else opponentWeight += weight;
+          }
+          return ownWeight * pips * 6 - opponentWeight * pips * 2 + pips;
+        };
+        return scoreTile(secondId) - scoreTile(firstId);
+      })[0]!;
+      return { type: "gild-volcano", tileId: bestTileId };
+    })
     .with({ type: "steal" }, (phase): GameAction => {
       const primaryTarget = buildTargets(null)[0];
       const neededResources = new Set(
@@ -2207,9 +2229,19 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
       const developmentActions: { action: GameAction; value: number }[] = [];
       for (const card of activePlayer.developmentCards) {
         if (state.developmentPlayed || card.purchasedTurn >= state.turnNumber ||
-          (phase.type === "roll" && card.kind !== "knight")) continue;
+          (phase.type === "roll" && card.kind !== "knight" && card.kind !== "blessing" && card.kind !== "calm-storm" && card.kind !== "gild-volcano")) continue;
         const choice = match(card.kind)
           .with("victory-point", () => null)
+          .with("blessing", (): typeof developmentActions[number] | null =>
+            activePlayer.blessed ? null : { action: { type: "play-development", cardId: card.id }, value: 36 })
+          .with("calm-storm", (): typeof developmentActions[number] | null =>
+            state.tornadoEnabled && !state.tornadoRemoved && state.tornadoTileId !== null
+              ? { action: { type: "play-development", cardId: card.id }, value: 38 }
+              : null)
+          .with("gild-volcano", (): typeof developmentActions[number] | null =>
+            legalVolcanoGoldTiles(state).length > 0
+              ? { action: { type: "play-development", cardId: card.id }, value: 34 }
+              : null)
           .with("knight", (): typeof developmentActions[number] | null => {
             const robberTile = tiles.get(state.robberTileId);
             const blocked = robberTile?.vertexIds.some(id => vertices.get(id)!.building?.playerId === playerId) ?? false;

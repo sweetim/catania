@@ -92,6 +92,7 @@ import {
   movableShipEdges,
   legalSettlementVertices,
   legalSetupRevealTiles,
+  legalVolcanoGoldTiles,
   RESOURCES,
   resourceTotal,
   victoryTarget,
@@ -99,7 +100,9 @@ import {
 import {
   CUSTOM_MAP_COUNT_FIELDS,
   DEFAULT_CUSTOM_MAP_CONFIG,
+  hasDisasterHazards,
   isCustomMapConfig,
+  isCustomRevealTornadoEnabled,
   isCustomSabotageEnabled,
   isCustomTornadoEnabled,
   isGameVariant,
@@ -151,6 +154,7 @@ function phaseDescription(state: GameState, language: Language) {
 function customMapConfigFromParameters(parameters: URLSearchParams): CustomMapConfig | null {
   const sabotageParameter = parameters.get("sabotage");
   const tornadoParameter = parameters.get("tornado");
+  const revealTornadoParameter = parameters.get("revealTornado");
   const candidate = {
     ...Object.fromEntries(CUSTOM_MAP_COUNT_FIELDS.map(field => [
       field,
@@ -159,6 +163,7 @@ function customMapConfigFromParameters(parameters: URLSearchParams): CustomMapCo
     fog: parameters.get("fog") === "1",
     ...(sabotageParameter !== null ? { sabotage: sabotageParameter !== "0" && sabotageParameter !== "false" } : {}),
     ...(tornadoParameter !== null ? { tornado: tornadoParameter !== "0" && tornadoParameter !== "false" } : {}),
+    ...(revealTornadoParameter !== null ? { revealTornado: revealTornadoParameter !== "0" && revealTornadoParameter !== "false" } : {}),
   };
   return isCustomMapConfig(candidate) ? candidate : null;
 }
@@ -522,7 +527,7 @@ export function App() {
     if (game?.phase.type === "roll" && next.phase.type === "actions") return;
     if (next.phase.type === "actions" && buildMode === "sabotage") return;
     setMobileView(
-      ["setup-settlement", "setup-reveal", "setup-road", "road-building", "robber"].includes(
+      ["setup-settlement", "setup-reveal", "setup-road", "road-building", "robber", "volcano-gold"].includes(
         next.phase.type,
       )
         ? "board"
@@ -548,6 +553,9 @@ export function App() {
 
   function perform(action: GameAction) {
     if (!game || rollBusy || !viewerId || !humanPlayers.some((player) => player.id === viewerId)) return;
+    const playedCardKind = action.type === "play-development"
+      ? game.players.find(player => player.id === viewerId)?.developmentCards.find(card => card.id === action.cardId)?.kind
+      : undefined;
     try {
       const next = applyAction(game, viewerId, action);
       setError("");
@@ -559,6 +567,9 @@ export function App() {
       setChosenResources(emptyResources());
       setDevelopmentCardId(null);
       presentAction(next, action);
+      if (!next.winnerId && (playedCardKind === "blessing" || playedCardKind === "calm-storm")) {
+        setMobileView("board");
+      }
     } catch (failure) {
       setError(gameErrorMessage(failure, "That action is not available."));
     }
@@ -581,6 +592,7 @@ export function App() {
   useVibrateOnYourTurn(isActive, boardSettings.vibrateOnYourTurn);
   const normalActions = isActive && !rollBusy && game?.phase.type === "actions";
   const canCancelKnight = isActive && !rollBusy && game?.phase.type === "robber" && Boolean(game.phase.pendingKnight);
+  const canCancelVolcanoGold = isActive && !rollBusy && game?.phase.type === "volcano-gold" && Boolean(game.phase.pendingVolcanoGold);
   const producingTileIds = rollPresentation && rollPresentation.stage !== "rolling"
     ? rollPresentation.outcome.producingTileIds : [];
   const rolledNumber = rollPresentation && rollPresentation.stage !== "rolling"
@@ -672,13 +684,22 @@ export function App() {
         ? legalSetupRevealTiles(game, viewer.id)
         : game.phase.type === "robber"
           ? legalRobberOrPirateTiles(game)
-          : []
+          : game.phase.type === "volcano-gold"
+            ? legalVolcanoGoldTiles(game)
+            : []
       : [];
   const selectedAction: GameAction | null =
     !selected || !game
       ? null
       : selected.kind === "tile"
-        ? { type: game.phase.type === "setup-reveal" ? "reveal-tile" : game.board.tiles.find(tile => tile.id === selected.id)?.terrain === "sea" ? "move-pirate" : "move-robber", tileId: selected.id }
+        ? {
+          type: game.phase.type === "setup-reveal"
+            ? "reveal-tile"
+            : game.phase.type === "volcano-gold"
+              ? "gild-volcano"
+              : game.board.tiles.find(tile => tile.id === selected.id)?.terrain === "sea" ? "move-pirate" : "move-robber",
+          tileId: selected.id,
+        }
         : selected.kind === "edge"
           ? buildMode === "sabotage"
             ? { type: "sabotage-route", edgeId: selected.id }
@@ -723,6 +744,8 @@ export function App() {
         active={game.activePlayerId === player.id} leading={showPublicScoreLeaders && score.public === highestPublicScore}
         largestArmy={game.awards.largestArmy === player.id} longestRoadAward={game.awards.longestRoad === player.id}
         masterSaboteur={game.awards.masterSaboteur === player.id} sabotageEnabled={game.sabotageEnabled === true}
+        disasterSurvivor={game.awards.disasterSurvivor === player.id} disastersEnabled={hasDisasterHazards(game)}
+        blessed={player.blessed}
         islandBonus={score.islands ?? 0}
         privateScore={player.id === viewerId ? score.total : undefined} />;
     });
@@ -1149,6 +1172,7 @@ export function App() {
                         [translateText(isSeafarers(game.variant) ? "Longest Route" : "Longest Road"), score.longestRoad],
                         [translateText("Largest Army"), score.largestArmy],
                         ...(game.sabotageEnabled ? [[translateText("Master Saboteur"), score.masterSaboteur ?? 0]] : []),
+                        ...(hasDisasterHazards(game) ? [[translateText("Disaster Survivor"), score.disasterSurvivor ?? 0]] : []),
                         ...(game.variant === "seafarers" || game.variant === "four-islands" ? [[translateText("Island bonuses"), score.islands ?? 0]] : []),
                         [translateText("Revealed victory-point cards"), score.hidden],
                       ].map(([label, points]) => (
@@ -1185,6 +1209,7 @@ export function App() {
                 robberTileId={game.robberTileId}
                 pirateTileId={game.pirateTileId}
                 tornadoTileId={game.tornadoTileId}
+                revealTornadoInFog={game.revealTornadoLocation === true}
                 showBlockedSettlementLocations={showBlockedSettlementLocations}
                 fillBoardWithWater={fillBoardWithWater}
                 interactive={false}
@@ -1283,6 +1308,8 @@ export function App() {
                     robberTileId={game.robberTileId}
                     pirateTileId={game.pirateTileId}
                     tornadoTileId={game.tornadoTileId}
+                    tornadoRemoved={game.tornadoRemoved === true}
+                    revealTornadoInFog={game.revealTornadoLocation === true}
                     routeMode={buildMode === "ship" || buildMode === "move-ship" || buildMode === "road" ? buildMode : null}
                     sabotageMode={buildMode === "sabotage"}
                     lastEruption={game.lastEruption ?? null}
@@ -1304,7 +1331,7 @@ export function App() {
                     legalVertexIds={legalVertices}
                     legalEdgeIds={legalEdges}
                     legalTileIds={legalTiles}
-                    tileSelectionMode={game.phase.type === "setup-reveal" ? "setup" : "robber"}
+                    tileSelectionMode={game.phase.type === "setup-reveal" ? "setup" : game.phase.type === "volcano-gold" ? "volcano-gold" : "robber"}
                     selectedId={selected?.id ?? movingShipId}
                     confirmation={selectedAction && selected ? {
                       title: selectedAction.type === "sabotage-route"
@@ -1320,7 +1347,11 @@ export function App() {
                             return translateText(building?.kind === "city" ? "Reduce {name}'s city to a settlement?" : "Destroy {name}'s settlement?", { name: owner?.name ?? "" });
                           })()
                           : selected.kind === "tile"
-                            ? translateText(selectedAction.type === "reveal-tile" ? "Choose this starting cell?" : selectedAction.type === "move-pirate" ? "Move the pirate here?" : "Move the robber here?")
+                            ? translateText(selectedAction.type === "reveal-tile"
+                              ? "Choose this starting cell?"
+                              : selectedAction.type === "gild-volcano"
+                                ? "Turn this volcano into gold?"
+                                : selectedAction.type === "move-pirate" ? "Move the pirate here?" : "Move the robber here?")
                             : selected.kind === "edge"
                               ? translateText(selectedAction.type === "move-ship" ? "Move the ship here?" : routeChoicePending ? "Road or ship here?" : selectedAction.type === "place-ship" ? "Build a ship here?" : "Build a road here?")
                               : buildMode === "city"
@@ -1690,6 +1721,7 @@ export function App() {
                         : "{name} is playing automatically.", { name: computerPlayer.name }) : instructionDescription}
                     computerActivity={Boolean(computerPlayer)}
                     onCancelKnight={canCancelKnight ? () => perform({ type: "cancel-knight" }) : undefined}
+                    onCancelVolcanoGold={canCancelVolcanoGold ? () => perform({ type: "cancel-volcano-gold" }) : undefined}
                   />
                   <div className="turn-action">
                     <button
@@ -1729,6 +1761,7 @@ export function App() {
                   { kind: "longest-road", label: translateText(isSeafarers(game.variant) ? "Longest Route" : "Longest Road"), points: winnerScore.longestRoad },
                   { kind: "largest-army", label: translateText("Largest Army"), points: winnerScore.largestArmy },
                   ...(game.sabotageEnabled ? [{ kind: "master-saboteur" as const, label: translateText("Master Saboteur"), points: winnerScore.masterSaboteur ?? 0 }] : []),
+                  ...(hasDisasterHazards(game) ? [{ kind: "disaster-survivor" as const, label: translateText("Disaster Survivor"), points: winnerScore.disasterSurvivor ?? 0 }] : []),
                   ...(game.variant === "seafarers" || game.variant === "four-islands" ? [{ kind: "islands" as const, label: translateText("Island bonuses"), note: winnerScore.islands ? translateText("{count} × {points} VP", { count: winnerScore.islands / 2, points: 2 }) : undefined, points: winnerScore.islands ?? 0 }] : []),
                   { kind: "victory-point-cards", label: translateText("Revealed victory-point cards"), note: winnerScore.hidden ? translateText("{count} × {points} VP", { count: winnerScore.hidden, points: 1 }) : undefined, points: winnerScore.hidden },
                 ]}
@@ -1771,7 +1804,7 @@ export function App() {
               <RollSummary seafarers={isSeafarers(game.variant)} outcome={rollPresentation?.outcome} stage={rollPresentation?.stage} />
               <BankSupply resources={game.bank} developmentCards={game.developmentDeck.length} />
             </div>
-            <Board board={game.board} fogRevealHistory={fogRevealHistory} boardMotionHistory={boardMotionHistory} players={game.players} robberTileId={game.robberTileId} pirateTileId={game.pirateTileId} tornadoTileId={game.tornadoTileId} lastEruption={game.lastEruption ?? null} showBlockedSettlementLocations={showBlockedSettlementLocations} fillBoardWithWater={fillBoardWithWater} producingTileIds={producingTileIds} rolledNumber={rolledNumber} onChangeTheme={() => setDialog("theme")} interactive={false} compact fit victoryTarget={victoryTarget(game.variant)} />
+            <Board board={game.board} fogRevealHistory={fogRevealHistory} boardMotionHistory={boardMotionHistory} players={game.players} robberTileId={game.robberTileId} pirateTileId={game.pirateTileId} tornadoTileId={game.tornadoTileId} tornadoRemoved={game.tornadoRemoved === true} revealTornadoInFog={game.revealTornadoLocation === true} lastEruption={game.lastEruption ?? null} showBlockedSettlementLocations={showBlockedSettlementLocations} fillBoardWithWater={fillBoardWithWater} producingTileIds={producingTileIds} rolledNumber={rolledNumber} onChangeTheme={() => setDialog("theme")} interactive={false} compact fit victoryTarget={victoryTarget(game.variant)} />
             {error && <p role="alert" className="mt-4 text-sm text-clay">{errorText}</p>}
           </main>
         )}
@@ -1805,6 +1838,9 @@ export function App() {
           variant={game?.variant ?? variant}
           sabotageEnabled={game ? game.sabotageEnabled === true : variant === "custom-world" && isCustomSabotageEnabled(customMapConfig)}
           tornadoEnabled={game ? game.tornadoEnabled === true : variant === "custom-world" && isCustomTornadoEnabled(customMapConfig)}
+          hasVolcanoes={game ? game.lastEruption !== undefined : variant === "volcano-islands" || (variant === "custom-world" && customMapConfig.volcano > 0)}
+          volcanoCount={game ? (game.startingVolcanoCount ?? 0) : variant === "volcano-islands" ? 3 : variant === "custom-world" ? customMapConfig.volcano : 0}
+          revealTornadoLocation={game ? game.revealTornadoLocation === true : variant === "custom-world" && isCustomRevealTornadoEnabled(customMapConfig)}
           onClose={() => setDialog(null)}
         />}
         {dialog === "scan" && !game && <ScanToJoin onClose={() => setDialog(null)} />}

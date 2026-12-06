@@ -4579,7 +4579,8 @@ test("owned development cards group by type with counts, descriptions and older-
   const development = page.getByRole("dialog", { name: "A card up your sleeve", exact: true });
   const cardNames = {
     knight: "Knight", "victory-point": "Victory point", "road-building": "Road building",
-    "year-of-plenty": "Year of plenty", monopoly: "Monopoly",
+    "year-of-plenty": "Year of plenty", monopoly: "Monopoly", blessing: "Blessing",
+    "calm-storm": "Calm the storm", "gild-volcano": "Golden alchemy",
   };
   const cardDescriptions = {
     knight: "Move the robber and steal one random resource from an adjacent opponent. Only played Knights count toward Largest Army (+2 points): at least three, and more than the current holder.",
@@ -4587,6 +4588,9 @@ test("owned development cards group by type with counts, descriptions and older-
     "road-building": "Place two roads for free, following the usual connection and piece-limit rules.",
     "year-of-plenty": "Choose two resources from the bank, or all that remain if fewer than two are available.",
     monopoly: "Name a resource. Every other player gives you all of that resource from their hand.",
+    blessing: "Grants permanent immunity against volcano eruptions and tornadoes for the rest of the game.",
+    "calm-storm": "Permanently removes the tornado from the board for the rest of the game.",
+    "gild-volcano": "Choose a revealed volcano hex on the board and permanently transform it into a gold hex.",
   };
   // These rolls fund one purchase each round. The first eight cards cover every kind and duplicates.
   const rolls: [number, number][] = [[1, 2], [2, 6], [5, 5]];

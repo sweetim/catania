@@ -188,6 +188,30 @@ export function DevelopmentCardIcon({ kind }: { kind: DevelopmentKind }) {
             <circle cx="16" cy="15.2" r="2" fill="white" />
           </>
         ))
+        .with("blessing", () => (
+          <>
+            <path d="m16 3 11 4v9c0 6.2-5.6 10.4-11 13C10.6 26.4 5 22.2 5 16V7Z" fill="currentColor" />
+            <path d="m16 8.5 1.8 4.4 4.7.6-3.4 3.2.9 4.7L16 19.1l-4 2.3.9-4.7-3.4-3.2 4.7-.6Z" fill="white" />
+          </>
+        ))
+        .with("calm-storm", () => (
+          <>
+            <path d="M5.5 11.5C9 7.5 14 6 19.5 6.8c3.6.5 6.5 2.5 7.5 5.2" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" />
+            <path d="M8 16.5c4-2.5 9.5-2.5 14 0M11 21c3-1.6 6.8-1.6 10 0" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" opacity=".7" />
+            <path d="M13 25.5h6" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" opacity=".45" />
+            <circle cx="24.5" cy="9.5" r="3.2" fill="currentColor" />
+            <path d="M24.5 4.2v1.4M24.5 13.4v1.4M19.2 9.5h1.4M28.4 9.5h1.4" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+          </>
+        ))
+        .with("gild-volcano", () => (
+          <>
+            <path d="m4 26 7.5-13.5 4.5 3 4.5-3L28 26Z" fill="currentColor" />
+            <path d="M11.5 12.5 16 15.5l4.5-3-2-3.5h-5Z" fill="currentColor" opacity=".7" />
+            <circle cx="16" cy="7.5" r="3.5" fill="currentColor" />
+            <circle cx="16" cy="7.5" r="1.4" fill="white" />
+            <path d="M16 17.8 17.1 20.6 20 21.7 17.1 22.8 16 25.6 14.9 22.8 12 21.7 14.9 20.6Z" fill="white" />
+          </>
+        ))
         .exhaustive()}
     </svg>
   );

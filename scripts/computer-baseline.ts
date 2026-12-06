@@ -1,7 +1,7 @@
 import { match } from "ts-pattern";
 import {
   blockedSettlementVertices, COSTS, emptyResources, getLongestRoadLength, getPublicScore, getScore, getTradeRatio, legalCityVertices, legalRoadEdges, legalSettlementVertices, legalShipEdges,
-  legalSetupRevealTiles, RESOURCES, resourceTotal,
+  legalSetupRevealTiles, legalVolcanoGoldTiles, RESOURCES, resourceTotal,
 } from "../src/game/engine";
 import { edgeTiles, isLand, isPortRevealed, isResource } from "../src/game/board";
 import { isFogBoard, isSeafarers } from "../src/game/types";
@@ -311,6 +311,7 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
       return { type: "discard", resources: discarded };
     })
     .with({ type: "robber" }, (): GameAction => robberMove().action)
+    .with({ type: "volcano-gold" }, (): GameAction => ({ type: "gild-volcano", tileId: legalVolcanoGoldTiles(state)[0]! }))
     .with({ type: "steal" }, (phase): GameAction => ({
       type: "steal",
       playerId: phase.victimIds.toSorted((first, second) => {
@@ -346,7 +347,7 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
         if (state.developmentPlayed || card.purchasedTurn >= state.turnNumber ||
           (phase.type === "roll" && card.kind !== "knight")) continue;
         const choice = match(card.kind)
-          .with("victory-point", () => null)
+          .with("victory-point", "blessing", "calm-storm", "gild-volcano", () => null)
           .with("knight", (): typeof developmentActions[number] | null => {
             const blocked = tiles.get(state.robberTileId)?.vertexIds.some(id => vertices.get(id)!.building?.playerId === playerId) ?? false;
             const army = state.awards.largestArmy !== playerId && player.knightsPlayed + 1 >= 3 &&

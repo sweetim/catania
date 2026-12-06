@@ -5,13 +5,18 @@ import { helpTranslations } from "../translations/help";
 import { getDevelopmentNames, getDevelopmentDescriptions } from "./GameplayDialogs";
 import { CardTypeIcon, Cost, DevelopmentCardIcon, Dialog, PieceIcon } from "./GameUi";
 
-export function HelpDialog({ onClose, multiplayer = false, variant = "original", victoryPointsToWin = victoryTarget(variant), sabotageEnabled = false, tornadoEnabled = false }: { onClose: () => void; multiplayer?: boolean; variant?: GameVariant; victoryPointsToWin?: number; sabotageEnabled?: boolean; tornadoEnabled?: boolean }) {
+export function HelpDialog({ onClose, multiplayer = false, variant = "original", victoryPointsToWin = victoryTarget(variant), sabotageEnabled = false, tornadoEnabled = false, hasVolcanoes = false, volcanoCount = 0, revealTornadoLocation = false }: { onClose: () => void; multiplayer?: boolean; variant?: GameVariant; victoryPointsToWin?: number; sabotageEnabled?: boolean; tornadoEnabled?: boolean; hasVolcanoes?: boolean; volcanoCount?: number; revealTornadoLocation?: boolean }) {
   const { language } = useLanguage();
   const translateText = useTranslation(helpTranslations);
   const developmentNames = getDevelopmentNames(language);
   const developmentDescriptions = getDevelopmentDescriptions(language, variant, victoryPointsToWin);
   const showSabotage = variant === "custom-world" && sabotageEnabled;
   const showTornado = variant === "custom-world" && tornadoEnabled;
+  const resolvedVolcanoCount = volcanoCount > 0 ? volcanoCount : variant === "volcano-islands" ? 3 : hasVolcanoes ? 1 : 0;
+  const disastersEnabled = variant === "volcano-islands" || resolvedVolcanoCount > 0 || showTornado;
+  const totalDevelopmentCards = 25 + (disastersEnabled ? 2 : 0) + (showTornado ? 1 : 0) + resolvedVolcanoCount;
+  const disasterCardTypeCount = 5 + (disastersEnabled ? 1 : 0) + (showTornado ? 1 : 0) + (resolvedVolcanoCount > 0 ? 1 : 0);
+  const showRevealTornado = showTornado && revealTornadoLocation;
   const scenarioRules = variant === "four-islands"
     ? "Start on any of the four islands. Your first settlement on each island not occupied by either of your two starting settlements earns 2 extra points, even if another player settled there first. Reach {points} points on your own turn to win."
     : variant === "fog-islands"
@@ -80,9 +85,11 @@ export function HelpDialog({ onClose, multiplayer = false, variant = "original",
                   <h4 className="font-semibold text-ink">{translateText(name)}</h4>
                 </div>
                 <Cost resources={COSTS[piece]} />
-                <p className="mt-3 text-xs leading-6">{translateText(isSeafarers(variant) && piece === "settlement"
-                  ? "Build on an empty land intersection beside your roads or ships, at least two edges from every building. Worth 1 point; produces 1 resource per matching land hex. Limit: 5 settlements."
-                  : description)}</p>
+                <p className="mt-3 text-xs leading-6">{piece === "development" && disastersEnabled
+                  ? translateText("Draw a hidden card from the shuffled deck. There are {count} cards; purchases stop when the deck is empty. Cards cannot be traded.", { count: totalDevelopmentCards })
+                  : translateText(isSeafarers(variant) && piece === "settlement"
+                    ? "Build on an empty land intersection beside your roads or ships, at least two edges from every building. Worth 1 point; produces 1 resource per matching land hex. Limit: 5 settlements."
+                    : description)}</p>
               </li>
             ))}
             {showSabotage && <li className="min-w-0 rounded-xl border border-line bg-white/30 p-4">
@@ -96,12 +103,17 @@ export function HelpDialog({ onClose, multiplayer = false, variant = "original",
         <section aria-labelledby="help-development-cards">
           <h3 id="help-development-cards" className="mb-4 font-serif text-2xl text-ink">{translateText("Development cards")}</h3>
           <p className="mb-4">
-            {translateText("All five card types are shown here, whether or not you own them. Counts show the starting deck, not the cards remaining. Play at most one action development card per turn, never on the turn you bought it. Finish mandatory choices before playing a card. Victory-point cards count automatically and do not use this allowance.")}
+            {disastersEnabled
+              ? translateText("All {count} card types for this scenario are shown here, whether or not you own them. Counts show the starting deck, not the cards remaining. Play at most one action development card per turn, never on the turn you bought it. Finish mandatory choices before playing a card. Victory-point cards count automatically and do not use this allowance.", { count: disasterCardTypeCount })
+              : translateText("All five card types are shown here, whether or not you own them. Counts show the starting deck, not the cards remaining. Play at most one action development card per turn, never on the turn you bought it. Finish mandatory choices before playing a card. Victory-point cards count automatically and do not use this allowance.")}
           </p>
           <ul aria-label={translateText("All development cards")} className="space-y-3">
             {([
               ["knight", 14], ["victory-point", 5], ["road-building", 2],
               ["year-of-plenty", 2], ["monopoly", 2],
+              ...(disastersEnabled ? [["blessing", 2] as const] : []),
+              ...(showTornado ? [["calm-storm", 1] as const] : []),
+              ...(resolvedVolcanoCount > 0 ? [["gild-volcano", resolvedVolcanoCount] as const] : []),
             ] as const).map(([kind, count]) => (
               <li key={kind} className="flex gap-3 rounded-xl border border-line bg-white/30 p-4">
                 <span className="text-forest"><DevelopmentCardIcon kind={kind} /></span>
@@ -134,6 +146,13 @@ export function HelpDialog({ onClose, multiplayer = false, variant = "original",
             <p>
               <strong className="text-ink">{translateText("The tornado.")}</strong>{" "}
               {translateText("A tornado starts on a random resource or gold hex. On every seven it moves to one random adjacent hex, never onto a volcano or a hex holding the robber or pirate. Where it lands, every city becomes a settlement, every settlement, road, and ship on that hex is destroyed (a player's last building is spared), and nothing produces there until it moves on. The robber and pirate cannot move onto its hex. Nothing can be built on, upgraded on, or moved onto or off its hex while it is there. In fog, the tornado stays hidden and harmless until it steps onto a revealed hex.")}
+              {showRevealTornado && ` ${translateText("When Reveal tornado location is enabled, the tornado stays visible over fog hexes without revealing their terrain.")}`}
+            </p>
+          )}
+          {disastersEnabled && (
+            <p>
+              <strong className="text-ink">{translateText("Disaster Survivor.")}</strong>{" "}
+              {translateText("Each settlement destroyed, city downgraded, or road or ship destroyed by a volcano eruption or tornado counts as one disaster loss (spared last settlements and protected pieces do not count). Reaching at least three disaster losses claims Disaster Survivor (+3 victory points); ties stay with the holder, and surpassing the holder transfers the award.")}
             </p>
           )}
           <p>

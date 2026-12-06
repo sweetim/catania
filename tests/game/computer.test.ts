@@ -728,6 +728,24 @@ describe("computer development cards and limited supplies", () => {
     expect(result.state.winnerId).toBe(player.id);
     expect(result.state.phase.type).toBe("finished");
   });
+
+  test("plays a mature Blessing card before rolling when unblessed and skips duplicate Blessing cards", () => {
+    const state = settledGame();
+    const player = state.players.find(player => player.id === state.activePlayerId)!;
+    player.developmentCards = [{ id: "blessing-1", kind: "blessing", purchasedTurn: 0 }];
+    const played = chooseAndApply(state);
+    expect(played.action).toEqual({ type: "play-development", cardId: "blessing-1" });
+    expect(played.state.players.find(candidate => candidate.id === player.id)!.blessed).toBe(true);
+
+    const alreadyBlessed = played.state;
+    alreadyBlessed.turnNumber += 1;
+    alreadyBlessed.developmentPlayed = false;
+    alreadyBlessed.phase = { type: "roll" };
+    alreadyBlessed.players.find(candidate => candidate.id === player.id)!.developmentCards = [
+      { id: "blessing-2", kind: "blessing", purchasedTurn: 0 },
+    ];
+    expect(chooseComputerAction(alreadyBlessed, player.id)).toEqual({ type: "roll" });
+  });
 });
 
 describe("computer trades and public information", () => {

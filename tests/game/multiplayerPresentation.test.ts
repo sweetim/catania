@@ -19,7 +19,7 @@ describe("shared board roll production", () => {
   test("reports producing tiles and excludes tiles blocked by robber or bank shortages", () => {
     const room = startedRoom();
     const game = room.game!;
-    const targetTile = game.board.tiles.find(tile => tile.terrain === "wood" && tile.number !== null && tile.id !== game.robberTileId)!;
+    const targetTile = game.board.tiles.find(tile => tile.terrain === "wood" && tile.number !== null && tile.id !== game.robberTileId && tile.id !== game.tornadoTileId)!;
     const secondTile = game.board.tiles.find(tile =>
       tile.id !== targetTile.id &&
       tile.terrain !== "desert" &&
@@ -118,7 +118,7 @@ describe("shared board roll production with the tornado", () => {
     }
     room.start();
     const game = room.game!;
-    const targetTile = game.board.tiles.find(tile => tile.terrain === "wood" && tile.number !== null && tile.id !== game.robberTileId)!;
+    const targetTile = game.board.tiles.find(tile => tile.terrain === "wood" && tile.number !== null && tile.id !== game.robberTileId && tile.id !== game.tornadoTileId)!;
     for (const tile of game.board.tiles) {
       if (tile.id !== targetTile.id && tile.number === targetTile.number) tile.number = tile.number === 12 ? 2 : 12;
     }
@@ -199,6 +199,26 @@ describe("private sabotage victim detection", () => {
     const fullLogAfter = room.snapshot().game!;
     expect(detectPlayerSabotages(fullLogBefore, fullLogAfter, "player-2", allocateId)).toEqual([
       expect.objectContaining({ saboteurId: "player-1", victimId: "player-2", kind: "road" }),
+    ]);
+
+    // Disaster Survivor award claim/steal and disaster dev card plays appear in shared public events.
+    game.awards.disasterSurvivor = "player-1";
+    game.log.push(
+      { key: "{player} plays {kind}.", parameters: { player: "Grace", kind: "blessing" } },
+      { key: "{player} plays {kind}.", parameters: { player: "Ada", kind: "calm-storm" } },
+      { key: "{player} plays {kind}.", parameters: { player: "Grace", kind: "gild-volcano" } },
+    );
+    const withDisasterBefore = room.snapshot().game!;
+    game.awards.disasterSurvivor = "player-2";
+    const withDisasterAfter = room.snapshot().game!;
+    expect(detectSharedPublicEvents(fullLogAfter, withDisasterBefore, allocateId)).toEqual([
+      expect.objectContaining({ kind: "award", award: "disaster-survivor", playerName: "Ada" }),
+      expect.objectContaining({ kind: "development", cardKind: "blessing", playerName: "Grace" }),
+      expect.objectContaining({ kind: "development", cardKind: "calm-storm", playerName: "Ada" }),
+      expect.objectContaining({ kind: "development", cardKind: "gild-volcano", playerName: "Grace" }),
+    ]);
+    expect(detectSharedPublicEvents(withDisasterBefore, withDisasterAfter, allocateId)).toEqual([
+      expect.objectContaining({ kind: "award", award: "disaster-survivor", playerName: "Grace", previousHolderName: "Ada" }),
     ]);
   });
 });

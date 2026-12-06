@@ -4,9 +4,11 @@ import { match } from "ts-pattern";
 import { DiceIcon, EndTurnIcon } from "../components/ActionIcons";
 import {
   AddRobotIcon,
+  BlessingIcon,
   CheckIcon,
   CloseIcon,
   CopyIcon,
+  DisasterSurvivorAwardIcon,
   DiscardCardIcon,
   EyeIcon,
   GoldIcon,
@@ -51,7 +53,7 @@ import { CollapsibleSection } from "../components/CollapsibleSection";
 import { CustomMapConfigDialog } from "../components/CustomMapConfigPanel";
 import { COSTS, emptyResources, hasLegalSabotageTarget, legalCityVertices, legalRoadEdges, legalSettlementVertices, legalShipEdges, legalShipDestinations, movableShipEdges, RESOURCES, resourceTotal } from "../game/engine";
 import { pirateStartTileId, seededRandom } from "../game/board";
-import { DEFAULT_CUSTOM_MAP_CONFIG, isCustomMapConfig, isCustomSabotageEnabled, isCustomTornadoEnabled, isSeafarers, type DevelopmentKind, type GameAction, type GameVariant, type Resources } from "../game/types";
+import { DEFAULT_CUSTOM_MAP_CONFIG, hasDisasterHazards, isCustomMapConfig, isCustomRevealTornadoEnabled, isCustomSabotageEnabled, isCustomTornadoEnabled, isSeafarers, type DevelopmentKind, type GameAction, type GameVariant, type Resources } from "../game/types";
 import { formatGameMessage } from "../game/messages";
 import { pieceName, resourceName, type TranslationParameters } from "../i18n";
 import { useLanguage, useTranslation } from "../localization";
@@ -105,7 +107,14 @@ function PlayerList({ snapshot, removePlayer, renameComputer, disabled }: {
           <div className="min-w-0 flex-1">
             {!snapshot.game && player.control === "computer" && renameComputer
               ? <button className="min-h-11 max-w-full break-words text-left text-sm font-semibold underline decoration-line decoration-dotted underline-offset-4 disabled:opacity-50" aria-label={translateText("Rename {name}", { name: player.name })} disabled={disabled} onClick={() => setEditing({ playerId: player.id, name: player.name })}>{player.name}</button>
-              : <strong className="block break-words text-sm">{player.name}</strong>}
+              : <strong className="flex items-center gap-1.5 break-words text-sm">
+                <span className="min-w-0">{player.name}</span>
+                {statistics?.blessed && (
+                  <span role="img" aria-label={translateText("Blessed against volcanoes and tornadoes")} title={translateText("Blessed against volcanoes and tornadoes")} className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[#2f6653]/15 text-[#2f6653]">
+                    <BlessingIcon className="h-3 w-3" />
+                  </span>
+                )}
+              </strong>}
             {player.control === "human" && (disconnected
               ? <span className="player-disconnected-pill mt-1">
                   <DisconnectedIcon className="h-3 w-3 shrink-0" />
@@ -123,11 +132,13 @@ function PlayerList({ snapshot, removePlayer, renameComputer, disabled }: {
           <p className="mt-1 text-[11px] text-muted">
             {translateText(isSeafarers(snapshot.variant) ? "{knights} played Knights / Longest route: {roads}" : "{knights} played Knights / Longest road: {roads}", { knights: statistics.knightsPlayed, roads: statistics.longestRoad })}
             {snapshot.game?.sabotageEnabled ? ` / ${translateText("{count} sabotages", { count: statistics.sabotagesPlayed ?? 0 })}` : ""}
+            {snapshot.game && hasDisasterHazards(snapshot.game) ? ` / ${translateText("{count} disaster losses", { count: statistics.disasterLosses ?? 0 })}` : ""}
           </p>
           <p className="text-[11px] font-semibold">
             {snapshot.game?.awards.longestRoad === player.id && translateText(isSeafarers(snapshot.variant) ? "Longest Route (+2) " : "Longest Road (+2) ")}
             {snapshot.game?.awards.largestArmy === player.id && `${translateText("Largest Army (+2)")} `}
-            {snapshot.game?.awards.masterSaboteur === player.id && translateText("Master Saboteur (+2)")}
+            {snapshot.game?.awards.masterSaboteur === player.id && `${translateText("Master Saboteur (+2)")} `}
+            {snapshot.game?.awards.disasterSurvivor === player.id && translateText("Disaster Survivor (+3)")}
           </p>
         </>}
       </li>;
@@ -163,6 +174,7 @@ function victoryBreakdownRows(
     { kind: "longest-road", label: translateText(isSeafarers(variant) ? "Longest Route" : "Longest Road"), points: breakdown.longestRoad },
     { kind: "largest-army", label: translateText("Largest Army"), points: breakdown.largestArmy },
     ...(breakdown.masterSaboteur !== undefined ? [{ kind: "master-saboteur" as const, label: translateText("Master Saboteur"), points: breakdown.masterSaboteur }] : []),
+    ...(breakdown.disasterSurvivor !== undefined ? [{ kind: "disaster-survivor" as const, label: translateText("Disaster Survivor"), points: breakdown.disasterSurvivor }] : []),
     ...(variant === "seafarers" || variant === "four-islands" ? [{ kind: "islands" as const, label: translateText("Island bonuses"), note: breakdown.islands ? translateText("{count} × {points} VP", { count: breakdown.islands / 2, points: 2 }) : undefined, points: breakdown.islands ?? 0 }] : []),
     { kind: "victory-point-cards", label: translateText("Revealed victory-point cards"), note: breakdown.hidden ? translateText("{count} × {points} VP", { count: breakdown.hidden, points: 1 }) : undefined, points: breakdown.hidden },
   ];
@@ -196,6 +208,7 @@ function SharedBoardPhaseBanner({ game, buildMode }: { game: PublicGame; buildMo
     .with({ type: "robber" }, () => translateText(isSeafarers(game.variant)
       ? "{name}: Move the robber or pirate"
       : "{name}: Move the robber", { name: activePlayer.name }))
+    .with({ type: "volcano-gold" }, () => translateText("{name}: Choose a volcano to turn into gold", { name: activePlayer.name }))
     .with({ type: "road-building" }, phase => translateText(isSeafarers(game.variant)
       ? (phase.remaining === 1 ? "{name}: Place {count} free route" : "{name}: Place {count} free routes")
       : (phase.remaining === 1 ? "{name}: Place {count} free road" : "{name}: Place {count} free roads"),
@@ -214,7 +227,7 @@ function SharedBoardPhaseBanner({ game, buildMode }: { game: PublicGame; buildMo
     .otherwise(() => null);
 
   if (!label) return null;
-  const urgent = game.phase.type === "discard" || game.phase.type === "robber" || buildMode === "sabotage";
+  const urgent = game.phase.type === "discard" || game.phase.type === "robber" || game.phase.type === "volcano-gold" || buildMode === "sabotage";
 
   return (
     <div
@@ -256,19 +269,37 @@ function SharedBoardEventToast({ event, variant }: { event: SharedPublicEvent | 
         .with("master-saboteur", () => item.previousHolderName
           ? translateText("{name} stole Master Saboteur from {previous} (+2 VP)", { name: item.playerName, previous: item.previousHolderName })
           : translateText("{name} claimed Master Saboteur (+2 VP)", { name: item.playerName }))
+        .with("disaster-survivor", () => item.previousHolderName
+          ? translateText("{name} stole Disaster Survivor from {previous} (+3 VP)", { name: item.playerName, previous: item.previousHolderName })
+          : translateText("{name} claimed Disaster Survivor (+3 VP)", { name: item.playerName }))
         .with("islands", () => translateText("{name} earned an Island Bonus (+2 VP)", { name: item.playerName }))
         .exhaustive();
       const icon = match(item.award)
         .with("longest-road", () => <span className="text-[#b58a2d] [&>svg]:h-4 [&>svg]:w-4"><LongestRoadAwardIcon /></span>)
         .with("largest-army", () => <span className="text-[#b58a2d] [&>svg]:h-4 [&>svg]:w-4"><LargestArmyIcon /></span>)
         .with("master-saboteur", () => <span className="text-[#b58a2d] [&>svg]:h-4 [&>svg]:w-4"><MasterSaboteurAwardIcon /></span>)
+        .with("disaster-survivor", () => <span className="text-[#b58a2d] [&>svg]:h-4 [&>svg]:w-4"><DisasterSurvivorAwardIcon /></span>)
         .with("islands", () => <span className="text-[#b58a2d]"><IslandIcon /></span>)
         .exhaustive();
       return { text, icon, accentColor: item.playerColor, tone: "award" as const };
     })
     .with({ kind: "development" }, item => ({
       text: translateText("{name} played {card}", { name: item.playerName, card: developmentNames[item.cardKind] }),
-      icon: <span className="text-ink [&>svg]:h-4 [&>svg]:w-4"><DevelopmentCardIcon kind={item.cardKind} /></span>,
+      icon: (
+        <span
+          className={`[&>svg]:h-4 [&>svg]:w-4 ${
+            item.cardKind === "blessing"
+              ? "text-[#2f6653]"
+              : item.cardKind === "calm-storm"
+                ? "text-[#285b66]"
+                : item.cardKind === "gild-volcano"
+                  ? "text-[#b58a2d]"
+                  : "text-ink"
+          }`}
+        >
+          <DevelopmentCardIcon kind={item.cardKind} />
+        </span>
+      ),
       accentColor: item.playerColor,
       tone: "event" as const,
     }))
@@ -678,6 +709,7 @@ function PlayerControls({ snapshot, disabled, syncing, error, perform, selectBui
     victoryPointsToWin: game.victoryPointsToWin,
     secondSettlement: game.board.vertices.filter(vertex => vertex.building).length >= game.players.length,
     pendingKnight: game.canCancelKnight,
+    pendingVolcanoGold: game.canCancelVolcanoGold,
     sharedBoard: true,
   });
   const myTradeResponse = trade && trade.offeredBy !== player.id ? trade.responses[player.id] : undefined;
@@ -757,6 +789,11 @@ function PlayerControls({ snapshot, disabled, syncing, error, perform, selectBui
       text: translateText(isSeafarers(game.variant) ? "Move the robber or pirate on the shared board" : "Move the robber on the shared board"),
       cancelable: false,
     }))
+    .with({ type: "volcano-gold" }, () => ({
+      iconPiece: null,
+      text: translateText("Choose a volcano hex on the shared board"),
+      cancelable: false,
+    }))
     .with({ type: "road-building" }, phase => ({
       iconPiece: "road" as const,
       text: translateText(isSeafarers(game.variant)
@@ -778,9 +815,11 @@ function PlayerControls({ snapshot, disabled, syncing, error, perform, selectBui
         leading={ownStatistics.score === highestPublicScore && game.players.some(other => other.score < highestPublicScore)}
         largestArmy={game.awards.largestArmy === player.id} longestRoadAward={game.awards.longestRoad === player.id}
         masterSaboteur={game.awards.masterSaboteur === player.id} sabotageEnabled={game.sabotageEnabled === true}
+        disasterSurvivor={game.awards.disasterSurvivor === player.id} disastersEnabled={hasDisasterHazards(game)}
+        blessed={player.blessed}
         islandBonus={ownStatistics.islands ?? 0}
         privateScore={totalScore}
-        stacked={game.awards.largestArmy === player.id || game.awards.longestRoad === player.id || game.awards.masterSaboteur === player.id || (ownStatistics.islands ?? 0) > 0}
+        stacked={game.awards.largestArmy === player.id || game.awards.longestRoad === player.id || game.awards.masterSaboteur === player.id || game.awards.disasterSurvivor === player.id || (ownStatistics.islands ?? 0) > 0}
         badge={<>
           <strong className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-semibold leading-5 text-ink tabular-nums ${resourceTotal(player.resources) > 7 ? "card-count-at-risk bg-clay/30" : "bg-moss"}`}>
             {resourceTotal(player.resources) > 7 && <WarningIcon className="h-3 w-3 shrink-0 text-clay" />}
@@ -917,6 +956,8 @@ function PlayerControls({ snapshot, disabled, syncing, error, perform, selectBui
             <span className="flex h-6 w-6 shrink-0 items-center justify-center [&>svg]:h-6 [&>svg]:w-6">
               {boardPhaseBanner.iconPiece ? (
                 <PieceIcon piece={boardPhaseBanner.iconPiece} />
+              ) : game.phase.type === "volcano-gold" ? (
+                <GoldIcon className="h-5 w-5 text-[#b58a2d]" />
               ) : (
                 <RobberIcon className="h-5 w-5 text-clay" />
               )}
@@ -987,7 +1028,8 @@ function PlayerControls({ snapshot, disabled, syncing, error, perform, selectBui
                 </span>
               </button>
                 : active && game.canCancelKnight ? <button className="button-secondary" disabled={disabled} onClick={() => send({ type: "cancel-knight" })}>{translateText("Cancel Knight")}</button>
-                  : <button className="button-primary" disabled={disabled || !active || game.phase.type !== "roll"} onClick={() => send({ type: "roll" })}><DiceIcon />{translateText("Roll the dice")}</button>}
+                  : active && game.canCancelVolcanoGold ? <button className="button-secondary" disabled={disabled} onClick={() => send({ type: "cancel-volcano-gold" })}>{translateText("Cancel Golden alchemy")}</button>
+                    : <button className="button-primary" disabled={disabled || !active || game.phase.type !== "roll"} onClick={() => send({ type: "roll" })}><DiceIcon />{translateText("Roll the dice")}</button>}
         {active && game.phase.type === "road-building" && snapshot.boardTargets.edges.length === 0 ? <button className="button-secondary" disabled={disabled} onClick={() => send({ type: "skip-roads" })}>{translateText("Finish Road Building")}</button>
           : <button className="button-secondary" disabled={disabled || !normalActions} onClick={() => send({ type: "end-turn" })}><EndTurnIcon />{translateText("End turn")}</button>}
       </div>
@@ -1045,11 +1087,11 @@ function PlayerControls({ snapshot, disabled, syncing, error, perform, selectBui
           send(action, editorVersion, editorTrade ?? undefined);
         }
       }} />}
-    {editor === "development" && <DevelopmentDialog variant={game.variant} victoryPointsToWin={game.victoryPointsToWin} player={player} bank={game.bank} turnNumber={game.turnNumber} phaseType={game.phase.type} developmentPlayed={game.developmentPlayed} initialCardId={developmentCardId} active={active} disabled={disabled || editorStale} error={editorStale ? staleMessage : error}
+    {editor === "development" && <DevelopmentDialog variant={game.variant} victoryPointsToWin={game.victoryPointsToWin} player={player} bank={game.bank} turnNumber={game.turnNumber} phaseType={game.phase.type} developmentPlayed={game.developmentPlayed} tornadoActive={game.tornadoEnabled === true && game.tornadoRemoved !== true} hasRevealedVolcano={game.board.tiles.some(tile => tile.terrain === "volcano")} initialCardId={developmentCardId} active={active} disabled={disabled || editorStale} error={editorStale ? staleMessage : error}
       onClose={() => setEditor(null)} onSubmit={action => send(action, editorVersion)} />}
     {drawnCard && <Dialog title={translateText("Development card drawn")} eyebrow={<span className="eyebrow">{translateText("You drew a development card")}</span>} onClose={() => setDrawnCard(null)}>
       <div className="drawn-card-reveal flex flex-col items-center text-center">
-        <div className={`drawn-card-frame mb-4 flex h-24 w-20 flex-col items-center justify-center rounded-2xl border-2 shadow-md ${drawnCard.kind === "victory-point" ? "border-[#d7aa44] bg-gradient-to-b from-[#fffaf0] to-[#f4e4bc] text-[#947231]" : "border-forest bg-gradient-to-b from-[#fffdf6] to-[#e9eddf] text-ink"}`}>
+        <div className={`drawn-card-frame mb-4 flex h-24 w-20 flex-col items-center justify-center rounded-2xl border-2 shadow-md ${drawnCard.kind === "victory-point" || drawnCard.kind === "gild-volcano" ? "border-[#d7aa44] bg-gradient-to-b from-[#fffaf0] to-[#f4e4bc] text-[#947231]" : drawnCard.kind === "blessing" ? "border-[#2f6653] bg-gradient-to-b from-[#f6fbf8] to-[#dcece3] text-[#2f6653]" : drawnCard.kind === "calm-storm" ? "border-[#3d7c87] bg-gradient-to-b from-[#f3fafb] to-[#d9eef1] text-[#285b66]" : "border-forest bg-gradient-to-b from-[#fffdf6] to-[#e9eddf] text-ink"}`}>
           <span className="[&>svg]:h-12 [&>svg]:w-12"><DevelopmentCardIcon kind={drawnCard.kind} /></span>
         </div>
         <h3 className="font-serif text-2xl text-ink">{developmentNames[drawnCard.kind]}</h3>
@@ -1410,7 +1452,14 @@ export function MultiplayerApp() {
   const currentSelection = selected?.version === snapshot?.version ? selected : null;
   const movingShipId = movingShip?.version === snapshot?.version && snapshot?.buildMode === "move-ship" ? movingShip?.edgeId : null;
   const selectedAction: GameAction | null = !currentSelection || !game ? null : match(currentSelection.kind)
-    .with("tile", (): GameAction => ({ type: game.phase.type === "setup-reveal" ? "reveal-tile" : game.board.tiles.find(tile => tile.id === currentSelection.id)?.terrain === "sea" ? "move-pirate" : "move-robber", tileId: currentSelection.id }))
+    .with("tile", (): GameAction => ({
+      type: game.phase.type === "setup-reveal"
+        ? "reveal-tile"
+        : game.phase.type === "volcano-gold"
+          ? "gild-volcano"
+          : game.board.tiles.find(tile => tile.id === currentSelection.id)?.terrain === "sea" ? "move-pirate" : "move-robber",
+      tileId: currentSelection.id,
+    }))
     .with("edge", (): GameAction => snapshot?.buildMode === "sabotage"
       ? { type: "sabotage-route", edgeId: currentSelection.id }
       : movingShipId
@@ -1640,6 +1689,8 @@ export function MultiplayerApp() {
                 leading={player.score === highestPublicScore && game.players.some(other => other.score < highestPublicScore)}
                 largestArmy={game.awards.largestArmy === player.id} longestRoadAward={game.awards.longestRoad === player.id}
                 masterSaboteur={game.awards.masterSaboteur === player.id} sabotageEnabled={game.sabotageEnabled === true}
+                disasterSurvivor={game.awards.disasterSurvivor === player.id} disastersEnabled={hasDisasterHazards(game)}
+                blessed={player.blessed === true}
                 islandBonus={player.islands ?? 0}
                 disconnected={player.control === "human" && !player.connected} />
             </li>)}
@@ -1651,7 +1702,7 @@ export function MultiplayerApp() {
                 <SharedBoardPhaseBanner game={game} buildMode={snapshot.buildMode} />
                 <SharedBoardEventToast event={activeSharedEvent} variant={game.variant} />
               </div>
-              <Board board={game.board} players={game.players} robberTileId={game.robberTileId} pirateTileId={game.pirateTileId} tornadoTileId={game.tornadoTileId} fit
+              <Board board={game.board} players={game.players} robberTileId={game.robberTileId} pirateTileId={game.pirateTileId} tornadoTileId={game.tornadoTileId} tornadoRemoved={game.tornadoRemoved === true} revealTornadoInFog={game.revealTornadoLocation === true} fit
                 victoryTarget={game.victoryPointsToWin}
                 routeMode={snapshot.buildMode === "ship" || snapshot.buildMode === "move-ship" || snapshot.buildMode === "road" ? snapshot.buildMode : null}
                 sabotageMode={snapshot.buildMode === "sabotage"}
@@ -1662,7 +1713,7 @@ export function MultiplayerApp() {
                   onSelect: () => session.current?.perform({ type: "move-pirate", tileId: null }, snapshot.version),
                 } : undefined}
                 legalVertexIds={snapshot.boardTargets.vertices} legalEdgeIds={movingShipId ? legalShipDestinations(game, game.activePlayerId, movingShipId) : snapshot.boardTargets.edges} legalTileIds={snapshot.boardTargets.tiles}
-                tileSelectionMode={game.phase.type === "setup-reveal" ? "setup" : "robber"}
+                tileSelectionMode={game.phase.type === "setup-reveal" ? "setup" : game.phase.type === "volcano-gold" ? "volcano-gold" : "robber"}
                 interactive={!disabled && activePlayer?.control !== "computer" && !game.winnerId} selectedId={currentSelection?.id ?? movingShipId}
                 showBlockedSettlementLocations={boardSettings.showBlockedSettlementLocations} fillBoardWithWater={boardSettings.fillBoardWithWater}
                 producingTileIds={settledSharedProducingTileIds}
@@ -1688,7 +1739,8 @@ export function MultiplayerApp() {
                         return translateText(building?.kind === "city" ? "Reduce {name}'s city to a settlement?" : "Destroy {name}'s settlement?", { name: owner?.name ?? "" });
                       })()
                       : selectedAction.type === "reveal-tile" ? translateText("Choose this starting cell?")
-                        : selectedAction.type === "move-robber" ? translateText("Move the robber here?")
+                        : selectedAction.type === "gild-volcano" ? translateText("Turn this volcano into gold?")
+                          : selectedAction.type === "move-robber" ? translateText("Move the robber here?")
                           : selectedAction.type === "move-pirate" ? translateText("Move the pirate here?")
                             : selectedAction.type === "move-ship" ? translateText("Move the ship here?")
                               : routeChoicePending ? translateText("Road or ship here?")
@@ -1792,7 +1844,7 @@ export function MultiplayerApp() {
           {invitationLink}
         </div>
       </Dialog>}
-      {dialog === "help" && <HelpDialog variant={game?.variant ?? snapshot?.variant ?? "original"} victoryPointsToWin={game?.victoryPointsToWin ?? snapshot?.victoryPointsToWin} sabotageEnabled={game ? game.sabotageEnabled === true : isCustomSabotageEnabled(snapshot?.customMapConfig)} tornadoEnabled={game ? game.tornadoEnabled === true : isCustomTornadoEnabled(snapshot?.customMapConfig)} multiplayer onClose={() => setDialog(null)} />}
+      {dialog === "help" && <HelpDialog variant={game?.variant ?? snapshot?.variant ?? "original"} victoryPointsToWin={game?.victoryPointsToWin ?? snapshot?.victoryPointsToWin} sabotageEnabled={game ? game.sabotageEnabled === true : isCustomSabotageEnabled(snapshot?.customMapConfig)} tornadoEnabled={game ? game.tornadoEnabled === true : isCustomTornadoEnabled(snapshot?.customMapConfig)} hasVolcanoes={game ? game.lastEruption !== undefined : (snapshot?.variant === "volcano-islands" || (snapshot?.variant === "custom-world" && (snapshot.customMapConfig?.volcano ?? 0) > 0))} volcanoCount={game ? (game.startingVolcanoCount ?? 0) : snapshot?.variant === "volcano-islands" ? 3 : snapshot?.variant === "custom-world" ? (snapshot.customMapConfig?.volcano ?? 0) : 0} revealTornadoLocation={game ? game.revealTornadoLocation === true : (snapshot?.variant === "custom-world" && isCustomRevealTornadoEnabled(snapshot?.customMapConfig))} multiplayer onClose={() => setDialog(null)} />}
       {dialog === "settings" && <BoardSettingsDialog {...boardSettings} onClose={() => setDialog(null)} />}
       {dialog === "reset" && host && game && <Dialog title={translateText("Reset this game?")} onClose={() => setDialog(null)}>
         <p className="mb-5 text-sm leading-6">{translateText("Restart from the first settlement on the same island with the same players. All current progress will be lost.")}</p>

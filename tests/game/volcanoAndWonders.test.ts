@@ -6,7 +6,7 @@ import {
 } from "../../src/game/engine";
 import { DEFAULT_CUSTOM_MAP_CONFIG, type CustomMapConfig, type GameState, type Player } from "../../src/game/types";
 import { HostRoom } from "../../src/multiplayer/state";
-import { parseServerMessage } from "../../src/multiplayer/protocol";
+import { parseAction, parseServerMessage } from "../../src/multiplayer/protocol";
 
 function randomFromSeed(seed: number) {
   return () => {
@@ -324,5 +324,129 @@ describe("Custom World Volcanoes", () => {
     const afterPirate = applyAction(pirateOnlyState, activeComputer.id, pirateAction!, randomFromSeed(41));
     expect(afterPirate.pirateTileId).toBeNull();
     expect(afterPirate.phase).toEqual({ type: "actions" });
+  });
+
+  test("Volcano Islands includes 2 Blessing cards and 3 Golden Alchemy cards (30 total), protects blessed pieces, and awards Disaster Survivor (+3 VP) on eruption losses", () => {
+    const initial = createGame(profiles, randomFromSeed(5), undefined, "volcano-islands");
+    expect(initial.developmentDeck).toHaveLength(30);
+    expect(initial.developmentDeck.filter(kind => kind === "blessing")).toHaveLength(2);
+    expect(initial.developmentDeck.filter(kind => kind === "gild-volcano")).toHaveLength(3);
+    expect(initial.startingVolcanoCount).toBe(3);
+    expect(initial.awards.disasterSurvivor).toBeNull();
+
+    const state = finishSetup("volcano-islands", 17);
+    const volcano = state.board.tiles.find(tile => tile.terrain === "volcano" && tile.number === 6)!;
+    const [playerOne, playerTwo] = state.players as [Player, Player];
+    for (const vertex of state.board.vertices) vertex.building = null;
+    for (const edge of state.board.edges) {
+      edge.playerId = null;
+      delete edge.kind;
+    }
+
+    const firstVertex = state.board.vertices.find(vertex => vertex.id === volcano.vertexIds[0]!)!;
+    const secondVertex = state.board.vertices.find(vertex => vertex.id === volcano.vertexIds[1]!)!;
+    const thirdVertex = state.board.vertices.find(vertex => vertex.id === volcano.vertexIds[2]!)!;
+    const sharedEdge = state.board.edges.find(edge =>
+      edge.vertexIds.includes(firstVertex.id) && edge.vertexIds.includes(secondVertex.id))!;
+    const outwardRoad = state.board.edges.find(edge =>
+      edge.vertexIds.includes(secondVertex.id) && edge.id !== sharedEdge.id)!;
+
+    // PlayerOne is blessed: city, settlement, and road on struck vertices stay intact with 0 disasterLosses.
+    firstVertex.building = { playerId: playerOne.id, kind: "city" };
+    sharedEdge.playerId = playerOne.id;
+    playerOne.developmentCards.push({ id: "development-99", kind: "blessing", purchasedTurn: 0 });
+    state.activePlayerId = playerOne.id;
+    state.phase = { type: "roll" };
+    let blessedState = applyAction(state, playerOne.id, { type: "play-development", cardId: "development-99" });
+
+    // PlayerTwo is unblessed with 2 buildings + 2 roads: loses city downgrade (+1), settlement (+1), and road (+1) -> 3 disasterLosses -> Disaster Survivor!
+    const extraTwoVertex = blessedState.board.vertices.find(vertex => !volcano.vertexIds.includes(vertex.id))!;
+    extraTwoVertex.building = { playerId: playerTwo.id, kind: "settlement" };
+    blessedState.board.vertices.find(vertex => vertex.id === secondVertex.id)!.building = { playerId: playerTwo.id, kind: "city" };
+    blessedState.board.vertices.find(vertex => vertex.id === thirdVertex.id)!.building = { playerId: playerTwo.id, kind: "settlement" };
+    blessedState.board.edges.find(edge => edge.id === outwardRoad.id)!.playerId = playerTwo.id;
+
+    // Strike all 3 consecutive vertices: indices 0, 1, 2 (count=2/3->3 strikes, picks 0, 0, 0).
+    const draws = [2 / 6, 2 / 6, 2 / 3, 0, 0, 0];
+    let drawIndex = 0;
+    blessedState = applyAction(blessedState, playerOne.id, { type: "roll" }, () => draws[drawIndex++]!);
+    expect(blessedState.board.vertices.find(vertex => vertex.id === firstVertex.id)!.building).toEqual({ playerId: playerOne.id, kind: "city" });
+    expect(blessedState.board.edges.find(edge => edge.id === sharedEdge.id)!.playerId).toBe(playerOne.id);
+    expect(blessedState.players.find(player => player.id === playerOne.id)!.disasterLosses).toBe(0);
+    expect(blessedState.log.some(entry => entry.key === "Blessing protects {victim}'s city from the volcano eruption.")).toBe(true);
+    expect(blessedState.log.some(entry => entry.key === "Blessing protects {victim}'s road from the volcano eruption.")).toBe(true);
+
+    const updatedTwo = blessedState.players.find(player => player.id === playerTwo.id)!;
+    expect(updatedTwo.disasterLosses).toBe(3);
+    expect(blessedState.awards.disasterSurvivor).toBe(playerTwo.id);
+    expect(getScore(blessedState, playerTwo.id).disasterSurvivor).toBe(3);
+  });
+
+  test("Golden Alchemy enters volcano-gold phase, supports cancellation, turns the chosen volcano into gold keeping its number, and guides AI choice", () => {
+    let state = finishSetup("volcano-islands", 17);
+    const actor = state.activePlayerId;
+    const volcanoes = state.board.tiles.filter(tile => tile.terrain === "volcano");
+    const targetVolcano = volcanoes[0]!;
+    const originalNumber = targetVolcano.number;
+    const actorPlayer = () => state.players.find(player => player.id === actor)!;
+    actorPlayer().developmentCards.push({ id: "development-gild-1", kind: "gild-volcano", purchasedTurn: 0 });
+    state.phase = { type: "actions" };
+
+    // Play enters volcano-gold phase and allows cancelling cleanly.
+    state = applyAction(state, actor, { type: "play-development", cardId: "development-gild-1" });
+    expect(state.phase.type).toBe("volcano-gold");
+    expect(state.developmentPlayed).toBe(true);
+    state = applyAction(state, actor, { type: "cancel-volcano-gold" });
+    expect(state.phase).toEqual({ type: "actions" });
+    expect(state.developmentPlayed).toBe(false);
+    expect(actorPlayer().developmentCards.some(card => card.id === "development-gild-1")).toBe(true);
+
+    // Confirming converts the volcano to gold, keeps its number, clears stale eruption on that hex, and allows the robber onto it.
+    state.lastEruption = {
+      id: 1,
+      tileId: targetVolcano.id,
+      turnNumber: state.turnNumber,
+      strikes: [{ vertexId: targetVolcano.vertexIds[0]!, affectedPlayerId: actor, effect: "destroyed" }],
+      destroyedRoads: [],
+    };
+    state = applyAction(state, actor, { type: "play-development", cardId: "development-gild-1" });
+    state = applyAction(state, actor, { type: "gild-volcano", tileId: targetVolcano.id });
+    const converted = state.board.tiles.find(tile => tile.id === targetVolcano.id)!;
+    expect(converted.terrain).toBe("gold");
+    expect(converted.number).toBe(originalNumber);
+    expect(state.lastEruption).toBeNull();
+    expect(state.phase).toEqual({ type: "actions" });
+    expect(legalRobberOrPirateTiles(state)).toContain(converted.id);
+
+    // Computer prefers a volcano beside its own buildings and converts it.
+    const aiVolcano = volcanoes[1]!;
+    for (const vertex of state.board.vertices) vertex.building = null;
+    state.board.vertices.find(vertex => vertex.id === aiVolcano.vertexIds[0]!)!.building = { playerId: actor, kind: "city" };
+    actorPlayer().control = "computer";
+    actorPlayer().developmentCards.push({ id: "development-gild-2", kind: "gild-volcano", purchasedTurn: 0 });
+    state.developmentPlayed = false;
+    state.phase = { type: "volcano-gold", returnPhase: "actions" };
+    const aiChoice = chooseComputerAction(state, actor);
+    expect(aiChoice).toEqual({ type: "gild-volcano", tileId: aiVolcano.id });
+
+    // Multiplayer protocol accepts Golden Alchemy actions, volcano-gold phase, tornadoRemoved, startingVolcanoCount, and 70-card cap.
+    expect(parseAction({ type: "gild-volcano", tileId: aiVolcano.id })).toEqual({ type: "gild-volcano", tileId: aiVolcano.id });
+    expect(parseAction({ type: "cancel-volcano-gold" })).toEqual({ type: "cancel-volcano-gold" });
+    const room = new HostRoom("volcano-gold-secret");
+    room.setVariant("custom-world");
+    room.setCustomMapConfig({
+      wood: 0, brick: 0, wool: 0, grain: 0, ore: 0, gold: 0, volcano: 42, desert: 0, sea: 0, fog: false, sabotage: false, tornado: false, revealTornado: false,
+    });
+    room.join("phone-1", { type: "join", name: "Alex", secret: "volcano-gold-secret" });
+    room.admit("phone-1");
+    room.addComputer();
+    room.addComputer();
+    room.start();
+    expect(room.game!.developmentDeck).toHaveLength(69);
+    const snap = room.snapshot("phone-1");
+    snap.game!.tornadoRemoved = true;
+    snap.game!.canCancelVolcanoGold = true;
+    snap.game!.phase = { type: "volcano-gold", returnPhase: "actions" };
+    expect(parseServerMessage({ type: "snapshot", snapshot: snap })).toEqual({ type: "snapshot", snapshot: snap });
   });
 });
