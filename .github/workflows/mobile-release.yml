@@ -1,17 +1,17 @@
 name: Mobile Release
 
 on:
-  push:
-    branches:
-      - master
-    paths-ignore:
-      - "docs/**"
-      - "tests/**"
-      - "*.md"
-      - ".agents/**"
-      - "playwright*.config.ts"
   workflow_dispatch:
     inputs:
+      bump:
+        description: "Semantic version part to bump"
+        required: true
+        default: "patch"
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
       platform:
         description: "Platform to build and submit"
         required: false
@@ -23,10 +23,10 @@ on:
           - android
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
-  group: mobile-release-${{ github.ref }}
+  group: mobile-release
   cancel-in-progress: false
 
 jobs:
@@ -34,8 +34,19 @@ jobs:
     runs-on: [self-hosted, linux, catania]
     timeout-minutes: 60
     steps:
+      - name: Check EXPO_TOKEN
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          if [ -z "$EXPO_TOKEN" ]; then
+            echo "::error::EXPO_TOKEN GitHub Actions secret is not set."
+            exit 1
+          fi
+
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Install root dependencies
         run: bun install --frozen-lockfile
@@ -47,17 +58,31 @@ jobs:
       - name: Build offline mobile web bundle
         run: bun run mobile:bundle
 
+      - name: Bump version, commit, and tag
+        env:
+          BUMP: ${{ inputs.bump }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          VERSION="$(npm version "$BUMP" --no-git-tag-version)"
+          VERSION="${VERSION#v}"
+          (cd mobile && npm version "$VERSION" --no-git-tag-version --allow-same-version)
+          sed -i -E "s/(\"version\": *\")[^\"]+(\")/\1${VERSION}\2/" mobile/app.json
+          grep -q "\"version\": \"${VERSION}\"" mobile/app.json
+          echo "Releasing v${VERSION}"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898183+github-actions[bot]@users.noreply.github.com"
+          git commit -am "release: v${VERSION}"
+          git tag -a "v${VERSION}" -m "v${VERSION}"
+          git push --atomic origin "HEAD:${BRANCH}" "v${VERSION}"
+
       - name: Build and submit mobile apps via EAS
         working-directory: mobile
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
         run: |
-          if [ -z "$EXPO_TOKEN" ]; then
-            echo "::error::EXPO_TOKEN GitHub Actions secret is not set."
-            exit 1
-          fi
           eas build \
-            --platform "${{ inputs.platform || 'all' }}" \
+            --platform "${{ inputs.platform }}" \
             --profile production \
             --auto-submit-with-profile=production \
             --non-interactive
