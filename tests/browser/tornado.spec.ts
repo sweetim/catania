@@ -1123,8 +1123,11 @@ test("buying and playing Blessing animates and differentiates buildings, Disaste
   await developmentDialog.getByRole("button", { name: "Confirm Blessing", exact: true }).click();
 
   await expect(page.locator(".board-surface g[data-blessing-activation]")).toHaveCount(2);
+  await expect(page.locator(".board-surface g[data-blessing-activation] .board-blessing-beam")).toHaveCount(2);
   await expect(page.locator('.board-surface g[data-blessed="true"]')).toHaveCount(2);
   await expect(page.locator('.board-surface g[data-blessed="true"] .board-blessed-aura')).toHaveCount(2);
+  await expect(page.locator('.board-surface g[data-blessed="true"] .board-blessed-dome')).toHaveCount(2);
+  await expect(page.locator('.board-surface g[data-blessed="true"] .board-blessed-mote')).toHaveCount(6);
   await expect(page.locator('.board-surface g[data-blessed="true"] .board-blessed-crest')).toHaveCount(2);
   await expect(page.getByRole("img", { name: "Jordan's blessed settlement at vertex-81", exact: true })).toBeVisible();
   await expect(page.getByRole("img", { name: "Jordan's blessed settlement at vertex-30", exact: true })).toBeVisible();

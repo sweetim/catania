@@ -746,8 +746,10 @@ export function DisasterSurvivorAwardIcon({ className = "h-6 w-5 shrink-0", labe
 export function BlessingIcon({ className = "h-4 w-4 shrink-0", label }: IconProperties) {
   return (
     <StrokeIcon className={className} label={label}>
-      <path d="M12 3 20 6v5.5c0 4.8-3.4 8.4-8 10.2-4.6-1.8-8-5.4-8-10.2V6Z" fill="currentColor" fillOpacity="0.18" />
-      <path d="m12 7.2 1.2 2.9 3 .4-2.2 2 .6 3-2.6-1.4-2.6 1.4.6-3-2.2-2 3-.4Z" fill="currentColor" stroke="none" />
+      <path d="M5 19.5C5 11.4 8.2 8.2 12 8.2s7 3.2 7 11.3a7 2.1 0 0 1-14 0Z" fill="currentColor" fillOpacity="0.18" />
+      <path d="M10.4 7.6c-1.8-1.2-4-1.6-5.4-.7 1.1 1 2.4 1.5 5.2 1.6Z" fill="currentColor" stroke="none" />
+      <path d="M13.6 7.6c1.8-1.2 4-1.6 5.4-.7-1.1 1-2.4 1.5-5.2 1.6Z" fill="currentColor" stroke="none" />
+      <path d="m12 3.4 1 2.5 2.5 1-2.5 1-1 2.5-1-2.5-2.5-1 2.5-1Z" fill="currentColor" stroke="none" />
     </StrokeIcon>
   );
 }

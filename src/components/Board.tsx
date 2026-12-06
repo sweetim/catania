@@ -267,13 +267,98 @@ const CITY_SILHOUETTE_PATH =
   "M-16.5 10.5V-1.8H-18.2L-8-12.6-1.8-15.5.5-13.1V-19.7H3.1V-16.8H4.7V-19.7H7.3V-16.8H8.9V-19.7H11.5L13.6-20.7V-18L15.6-18.9V-21.6L17.7-22.6V7.6L11.5 10.5Z";
 
 const BLESSING_SPARKLE_OFFSETS = [
-  { horizontal: -15, vertical: -14, delay: 0, size: 1 },
-  { horizontal: 15, vertical: -16, delay: 90, size: 0.9 },
-  { horizontal: -18, vertical: 2, delay: 160, size: 0.78 },
-  { horizontal: 18, vertical: 0, delay: 220, size: 0.85 },
-  { horizontal: -6, vertical: -22, delay: 130, size: 0.88 },
-  { horizontal: 7, vertical: -24, delay: 260, size: 0.75 },
+  { horizontal: -21, vertical: -6, delay: 0, size: 0.85 },
+  { horizontal: 21, vertical: -8, delay: 55, size: 0.9 },
+  { horizontal: -15, vertical: -22, delay: 110, size: 0.72 },
+  { horizontal: 16, vertical: -23, delay: 165, size: 0.78 },
+  { horizontal: -23, vertical: 5, delay: 210, size: 0.6 },
+  { horizontal: 23, vertical: 4, delay: 255, size: 0.65 },
 ] as const;
+
+const SETTLEMENT_SANCTUARY_DOME_PATH =
+  "M-17.5 9.5 C-18.5 -14.5 -11 -23 0 -23 C11 -23 18.5 -14.5 17.5 9.5 A17.5 5.2 0 0 1 -17.5 9.5 Z";
+
+const CITY_SANCTUARY_DOME_PATH =
+  "M-23.5 9.5 C-26 -26 -16 -31.5 0 -31.5 C16 -31.5 26 -26 23.5 9.5 A23.5 6.2 0 0 1 -23.5 9.5 Z";
+
+const SETTLEMENT_SANCTUARY_GLOSS_PATH =
+  "M-12.8 -3 C-11.2 -12.2 -6.8 -17.4 -2.8 -19";
+
+const CITY_SANCTUARY_GLOSS_PATH =
+  "M-18.2 -5 C-16.5 -17.5 -10.5 -24.5 -4.2 -26.5";
+
+const SETTLEMENT_SANCTUARY_SHEEN_POINTS = "-7,-36 3,-36 -7,22 -17,22";
+
+const CITY_SANCTUARY_SHEEN_POINTS = "-9,-40 4,-40 -10,24 -23,24";
+
+const WINGED_STAR_LEFT_WING_PATH =
+  "M-1.5 0.5 C-4.4 -1.9 -7.8 -2.8 -10.2 -1.3 C-8.3 0.3 -7.2 1.2 -4.6 1.8 C-6 2.5 -7.5 2.7 -8.6 2.3 C-6.1 3.7 -3.4 2.9 -1.4 1.6 Z";
+
+const WINGED_STAR_RIGHT_WING_PATH =
+  "M1.5 0.5 C4.4 -1.9 7.8 -2.8 10.2 -1.3 C8.3 0.3 7.2 1.2 4.6 1.8 C6 2.5 7.5 2.7 8.6 2.3 C6.1 3.7 3.4 2.9 1.4 1.6 Z";
+
+const WINGED_STAR_CORE_PATH =
+  "M0-4.5 1.125-1.125 4.5 0 1.125 1.125 0 4.5-1.125 1.125-4.5 0-1.125-1.125Z";
+
+const SETTLEMENT_BLESSED_MOTES = [
+  { horizontal: -11.5, vertical: -2, radius: 1.2, phaseOffsetMilliseconds: 0 },
+  { horizontal: 11.8, vertical: -1.5, radius: 1.3, phaseOffsetMilliseconds: -1333 },
+  { horizontal: -9.2, vertical: 3.5, radius: 1.08, phaseOffsetMilliseconds: -2666 },
+] as const;
+
+const CITY_BLESSED_MOTES = [
+  { horizontal: -14.5, vertical: -4, radius: 1.25, phaseOffsetMilliseconds: 0 },
+  { horizontal: 15, vertical: -3, radius: 1.35, phaseOffsetMilliseconds: -1333 },
+  { horizontal: -10.5, vertical: 3, radius: 1.15, phaseOffsetMilliseconds: -2666 },
+] as const;
+
+type SanctuaryGeometry = {
+  backdropVerticalOffset: number;
+  backdropHorizontalRadius: number;
+  backdropVerticalRadius: number;
+  baseHorizontalRadius: number;
+  baseVerticalRadius: number;
+  domePath: string;
+  glossPath: string;
+  sheenPoints: string;
+  sheenClassName: string;
+  finialVerticalOffset: number;
+  motes: readonly { horizontal: number; vertical: number; radius: number; phaseOffsetMilliseconds: number }[];
+  clipSuffix: "settlement" | "city";
+};
+
+function sanctuaryGeometryForPiece(kind: "settlement" | "city"): SanctuaryGeometry {
+  return match(kind)
+    .with("settlement", () => ({
+      backdropVerticalOffset: -3,
+      backdropHorizontalRadius: 19,
+      backdropVerticalRadius: 20,
+      baseHorizontalRadius: 17.5,
+      baseVerticalRadius: 5.2,
+      domePath: SETTLEMENT_SANCTUARY_DOME_PATH,
+      glossPath: SETTLEMENT_SANCTUARY_GLOSS_PATH,
+      sheenPoints: SETTLEMENT_SANCTUARY_SHEEN_POINTS,
+      sheenClassName: "board-blessed-dome-sheen",
+      finialVerticalOffset: -23.3,
+      motes: SETTLEMENT_BLESSED_MOTES,
+      clipSuffix: "settlement" as const,
+    }))
+    .with("city", () => ({
+      backdropVerticalOffset: -6,
+      backdropHorizontalRadius: 23.5,
+      backdropVerticalRadius: 24,
+      baseHorizontalRadius: 22.5,
+      baseVerticalRadius: 6.2,
+      domePath: CITY_SANCTUARY_DOME_PATH,
+      glossPath: CITY_SANCTUARY_GLOSS_PATH,
+      sheenPoints: CITY_SANCTUARY_SHEEN_POINTS,
+      sheenClassName: "board-blessed-dome-sheen board-blessed-dome-sheen-city",
+      finialVerticalOffset: -31.8,
+      motes: CITY_BLESSED_MOTES,
+      clipSuffix: "city" as const,
+    }))
+    .exhaustive();
+}
 
 const VOLCANO_GILD_SPARKLES = [
   { horizontal: -26, vertical: -16, delay: 60 },
@@ -283,20 +368,175 @@ const VOLCANO_GILD_SPARKLES = [
   { horizontal: 22, vertical: 16, delay: 300 },
 ] as const;
 
-function BlessedCrest({ horizontal, vertical }: { horizontal: number; vertical: number }) {
+function BlessedSanctuaryBackdrop({
+  geometry,
+  illustrationId,
+  blessingActivating,
+  blessingDelayMilliseconds,
+  blessingPhaseDelayMilliseconds,
+}: {
+  geometry: SanctuaryGeometry;
+  illustrationId?: string;
+  blessingActivating: boolean;
+  blessingDelayMilliseconds: number;
+  blessingPhaseDelayMilliseconds: number;
+}) {
+  const animationStyle = {
+    "--blessing-delay": `${blessingDelayMilliseconds}ms`,
+    "--blessed-phase-delay": `${blessingPhaseDelayMilliseconds}ms`,
+  } as CSSProperties;
   return (
-    <g transform={`translate(${horizontal} ${vertical})`} className="board-blessed-crest" aria-hidden="true">
-      <path
-        d="M0-5.4 4.8-3.4V0.4C4.8 3.2 2.6 5 0 6.1-2.6 5-4.8 3.2-4.8 0.4V-3.4Z"
-        fill="#245d49"
-        stroke="#f7d05c"
-        strokeWidth="1.4"
-        strokeLinejoin="round"
+    <g
+      className={`board-blessed-aura${blessingActivating ? " board-blessed-aura-entering" : ""}`}
+      style={animationStyle}
+      aria-hidden="true"
+    >
+      <ellipse
+        className="board-blessed-backdrop"
+        cx="0"
+        cy={geometry.backdropVerticalOffset}
+        rx={geometry.backdropHorizontalRadius}
+        ry={geometry.backdropVerticalRadius}
+        fill={illustrationId ? `url(#${illustrationId}-blessed-backdrop)` : "#fff3c4"}
+        fillOpacity={illustrationId ? undefined : "0.35"}
       />
-      <path
-        d="M0-2.9 0.9-0.8 3 0 0.9 0.8 0 2.9-0.9 0.8-3 0-0.9-0.8Z"
-        fill="#fff7cc"
+      <ellipse
+        className="board-blessed-base-ring"
+        cx="0"
+        cy="9.5"
+        rx={geometry.baseHorizontalRadius}
+        ry={geometry.baseVerticalRadius}
+        fill="none"
+        stroke="#ba7f15"
+        strokeWidth="2.1"
+        strokeOpacity="0.72"
       />
+      <ellipse
+        className="board-blessed-base-ring"
+        cx="0"
+        cy="9.5"
+        rx={geometry.baseHorizontalRadius}
+        ry={geometry.baseVerticalRadius}
+        fill="none"
+        stroke="#fffef6"
+        strokeWidth="1.2"
+      />
+    </g>
+  );
+}
+
+function BlessedSanctuaryDome({
+  geometry,
+  illustrationId,
+  blessingActivating,
+  blessingDelayMilliseconds,
+  blessingPhaseDelayMilliseconds,
+}: {
+  geometry: SanctuaryGeometry;
+  illustrationId?: string;
+  blessingActivating: boolean;
+  blessingDelayMilliseconds: number;
+  blessingPhaseDelayMilliseconds: number;
+}) {
+  const animationStyle = {
+    "--blessing-delay": `${blessingDelayMilliseconds}ms`,
+    "--blessed-phase-delay": `${blessingPhaseDelayMilliseconds}ms`,
+  } as CSSProperties;
+  return (
+    <g
+      className={`board-blessed-dome${blessingActivating ? " board-blessed-dome-entering" : ""}`}
+      style={animationStyle}
+      aria-hidden="true"
+    >
+      <g className="board-blessed-dome-rise">
+        <path
+          d={geometry.domePath}
+          fill={illustrationId ? `url(#${illustrationId}-blessed-glass)` : "none"}
+        />
+        {illustrationId && (
+          <g clipPath={`url(#${illustrationId}-blessed-dome-clip-${geometry.clipSuffix})`}>
+            <polygon
+              className={geometry.sheenClassName}
+              points={geometry.sheenPoints}
+              fill={`url(#${illustrationId}-blessed-sheen)`}
+            />
+          </g>
+        )}
+        <path
+          className="board-blessed-dome-rim"
+          d={geometry.domePath}
+          fill="none"
+          stroke="#aa7010"
+          strokeWidth="2.2"
+          strokeOpacity="0.68"
+          strokeLinejoin="round"
+        />
+        <path
+          d={geometry.domePath}
+          fill="none"
+          stroke="#fffef8"
+          strokeWidth="1.35"
+          strokeOpacity="0.96"
+          strokeLinejoin="round"
+        />
+        <path
+          d={geometry.glossPath}
+          fill="none"
+          stroke="#ffffff"
+          strokeWidth="1.8"
+          strokeLinecap="round"
+          strokeOpacity="0.82"
+        />
+        {geometry.motes.map((mote, index) => (
+          <circle
+            key={index}
+            className="board-blessed-mote"
+            cx={mote.horizontal}
+            cy={mote.vertical}
+            r={mote.radius}
+            fill="#ffffff"
+            stroke="#d4981e"
+            strokeWidth="0.45"
+            style={{ "--mote-delay": `${blessingPhaseDelayMilliseconds + mote.phaseOffsetMilliseconds}ms` } as CSSProperties}
+          />
+        ))}
+      </g>
+      <g
+        transform={`translate(0 ${geometry.finialVerticalOffset})`}
+        className={`board-blessed-crest${blessingActivating ? " board-blessed-crest-entering" : ""}`}
+      >
+        <g className={blessingActivating ? "board-blessed-finial-enter" : "board-blessed-finial-float"}>
+          <circle
+            className="board-blessed-star-flare"
+            r="9.5"
+            fill={illustrationId ? `url(#${illustrationId}-blessed-flare)` : "#fffdf2"}
+          />
+          <path
+            className="board-blessed-wing-left"
+            d={WINGED_STAR_LEFT_WING_PATH}
+            fill="#fff8d4"
+            stroke="#8c590a"
+            strokeWidth="0.75"
+            strokeLinejoin="round"
+          />
+          <path
+            className="board-blessed-wing-right"
+            d={WINGED_STAR_RIGHT_WING_PATH}
+            fill="#fff8d4"
+            stroke="#8c590a"
+            strokeWidth="0.75"
+            strokeLinejoin="round"
+          />
+          <path
+            className="board-blessed-star"
+            d={WINGED_STAR_CORE_PATH}
+            fill="#ffffff"
+            stroke="#a66d0f"
+            strokeWidth="0.78"
+            strokeLinejoin="round"
+          />
+        </g>
+      </g>
     </g>
   );
 }
@@ -307,29 +547,33 @@ function BoardBuildingPiece({
   playerLabel,
   selected,
   blessed = false,
+  illustrationId,
+  blessingActivating = false,
+  blessingDelayMilliseconds = 0,
+  blessingPhaseDelayMilliseconds = 0,
 }: {
   kind: "settlement" | "city";
   playerColor: string;
   playerLabel: string | number;
   selected: boolean;
   blessed?: boolean;
+  illustrationId?: string;
+  blessingActivating?: boolean;
+  blessingDelayMilliseconds?: number;
+  blessingPhaseDelayMilliseconds?: number;
 }) {
+  const geometry = blessed ? sanctuaryGeometryForPiece(kind) : null;
   return match(kind)
     .with("settlement", () => (
       <>
-        {blessed && (
-          <g className="board-blessed-aura" aria-hidden="true">
-            <circle
-              r="18.5"
-              fill="#f7d05c"
-              fillOpacity="0.22"
-              stroke="#d99f1f"
-              strokeWidth="1.4"
-              strokeOpacity="0.85"
-              strokeDasharray="3.5 2"
-            />
-            <circle r="13.5" fill="#fff7cc" fillOpacity="0.3" />
-          </g>
+        {geometry && (
+          <BlessedSanctuaryBackdrop
+            geometry={geometry}
+            illustrationId={illustrationId}
+            blessingActivating={blessingActivating}
+            blessingDelayMilliseconds={blessingDelayMilliseconds}
+            blessingPhaseDelayMilliseconds={blessingPhaseDelayMilliseconds}
+          />
         )}
         <ellipse
           transform="translate(2.5 10.5) rotate(-10)"
@@ -350,8 +594,8 @@ function BoardBuildingPiece({
         <path
           d={SETTLEMENT_SILHOUETTE_PATH}
           fill={playerColor}
-          stroke={blessed ? "#f7d05c" : "#fff7df"}
-          strokeWidth={blessed ? "4.6" : "3.6"}
+          stroke={blessed ? "#fffdf2" : "#fff7df"}
+          strokeWidth={blessed ? "4.0" : "3.6"}
           strokeLinejoin="round"
         />
         <path d={SETTLEMENT_SILHOUETTE_PATH} fill={playerColor} />
@@ -416,8 +660,8 @@ function BoardBuildingPiece({
         <path
           d={SETTLEMENT_SILHOUETTE_PATH}
           fill="none"
-          stroke={blessed ? "#7d540e" : "#2f3f36"}
-          strokeWidth={blessed ? "1.45" : "1.3"}
+          stroke={blessed ? "#5e4216" : "#2f3f36"}
+          strokeWidth={blessed ? "1.25" : "1.3"}
           strokeLinejoin="round"
         />
         <path
@@ -437,24 +681,27 @@ function BoardBuildingPiece({
         >
           {playerLabel}
         </text>
-        {blessed && <BlessedCrest horizontal={11} vertical={-15} />}
+        {geometry && (
+          <BlessedSanctuaryDome
+            geometry={geometry}
+            illustrationId={illustrationId}
+            blessingActivating={blessingActivating}
+            blessingDelayMilliseconds={blessingDelayMilliseconds}
+            blessingPhaseDelayMilliseconds={blessingPhaseDelayMilliseconds}
+          />
+        )}
       </>
     ))
     .with("city", () => (
       <>
-        {blessed && (
-          <g className="board-blessed-aura" aria-hidden="true">
-            <circle
-              r="22.5"
-              fill="#f7d05c"
-              fillOpacity="0.22"
-              stroke="#d99f1f"
-              strokeWidth="1.4"
-              strokeOpacity="0.85"
-              strokeDasharray="4 2.5"
-            />
-            <circle r="17" fill="#fff7cc" fillOpacity="0.3" />
-          </g>
+        {geometry && (
+          <BlessedSanctuaryBackdrop
+            geometry={geometry}
+            illustrationId={illustrationId}
+            blessingActivating={blessingActivating}
+            blessingDelayMilliseconds={blessingDelayMilliseconds}
+            blessingPhaseDelayMilliseconds={blessingPhaseDelayMilliseconds}
+          />
         )}
         <ellipse
           transform="translate(2.5 10.5) rotate(-8)"
@@ -475,8 +722,8 @@ function BoardBuildingPiece({
         <path
           d={CITY_SILHOUETTE_PATH}
           fill={playerColor}
-          stroke={blessed ? "#f7d05c" : "#fff7df"}
-          strokeWidth={blessed ? "4.6" : "3.6"}
+          stroke={blessed ? "#fffdf2" : "#fff7df"}
+          strokeWidth={blessed ? "4.0" : "3.6"}
           strokeLinejoin="round"
         />
         <path d={CITY_SILHOUETTE_PATH} fill={playerColor} />
@@ -541,8 +788,8 @@ function BoardBuildingPiece({
         <path
           d={CITY_SILHOUETTE_PATH}
           fill="none"
-          stroke={blessed ? "#7d540e" : "#2f3f36"}
-          strokeWidth={blessed ? "1.45" : "1.3"}
+          stroke={blessed ? "#5e4216" : "#2f3f36"}
+          strokeWidth={blessed ? "1.25" : "1.3"}
           strokeLinejoin="round"
         />
         <path
@@ -585,7 +832,15 @@ function BoardBuildingPiece({
         >
           {playerLabel}
         </text>
-        {blessed && <BlessedCrest horizontal={15} vertical={-20} />}
+        {geometry && (
+          <BlessedSanctuaryDome
+            geometry={geometry}
+            illustrationId={illustrationId}
+            blessingActivating={blessingActivating}
+            blessingDelayMilliseconds={blessingDelayMilliseconds}
+            blessingPhaseDelayMilliseconds={blessingPhaseDelayMilliseconds}
+          />
+        )}
       </>
     ))
     .exhaustive();
@@ -1745,6 +2000,10 @@ export function Board({
         ? burst.tornado.impactDelay + 20 + burst.tornado.order * 35 + 18 + TORNADO_BURST_LIFETIME + 1500
         : 2500,
     })),
+    ...activeBlessingBursts.map(burst => ({
+      key: burst.key,
+      timeoutMs: Math.min(burst.index, 6) * 55 + 1800,
+    })),
   ];
   const completeActiveTornadoAndSabotageMotions = useEffectEvent(() => {
     if (activeMotionExpiries.length === 0) return;
@@ -2171,6 +2430,40 @@ export function Board({
                 <stop offset="70%" stopColor="#d9380c" stopOpacity="0.72" />
                 <stop offset="100%" stopColor="#4f1408" stopOpacity="0" />
               </radialGradient>
+              <radialGradient id={`${illustrationId}-blessed-backdrop`} cx="50%" cy="50%" r="50%">
+                <stop offset="0%" stopColor="#ffffff" stopOpacity="0.88" />
+                <stop offset="45%" stopColor="#fff3c4" stopOpacity="0.42" />
+                <stop offset="78%" stopColor="#e6f5ff" stopOpacity="0.16" />
+                <stop offset="100%" stopColor="#e6f5ff" stopOpacity="0" />
+              </radialGradient>
+              <linearGradient id={`${illustrationId}-blessed-glass`} x1="20%" y1="0%" x2="80%" y2="100%">
+                <stop offset="0%" stopColor="#ffffff" stopOpacity="0.18" />
+                <stop offset="28%" stopColor="#fffaf0" stopOpacity="0" />
+                <stop offset="76%" stopColor="#ffea9e" stopOpacity="0.03" />
+                <stop offset="100%" stopColor="#ffe794" stopOpacity="0.16" />
+              </linearGradient>
+              <linearGradient id={`${illustrationId}-blessed-sheen`} x1="0%" y1="0%" x2="100%" y2="0%">
+                <stop offset="0%" stopColor="#ffffff" stopOpacity="0" />
+                <stop offset="50%" stopColor="#ffffff" stopOpacity="0.72" />
+                <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
+              </linearGradient>
+              <radialGradient id={`${illustrationId}-blessed-flare`} cx="50%" cy="50%" r="50%">
+                <stop offset="0%" stopColor="#ffffff" stopOpacity="0.96" />
+                <stop offset="45%" stopColor="#fff3b0" stopOpacity="0.58" />
+                <stop offset="100%" stopColor="#ffd244" stopOpacity="0" />
+              </radialGradient>
+              <linearGradient id={`${illustrationId}-blessing-beam`} x1="0%" y1="0%" x2="0%" y2="100%">
+                <stop offset="0%" stopColor="#ffffff" stopOpacity="0.08" />
+                <stop offset="35%" stopColor="#fffce8" stopOpacity="0.75" />
+                <stop offset="82%" stopColor="#ffe680" stopOpacity="0.42" />
+                <stop offset="100%" stopColor="#ffd244" stopOpacity="0" />
+              </linearGradient>
+              <clipPath id={`${illustrationId}-blessed-dome-clip-settlement`}>
+                <path d={SETTLEMENT_SANCTUARY_DOME_PATH} />
+              </clipPath>
+              <clipPath id={`${illustrationId}-blessed-dome-clip-city`}>
+                <path d={CITY_SANCTUARY_DOME_PATH} />
+              </clipPath>
               <clipPath id={`${illustrationId}-hex-clip`}>
                 <path d={HEX_ARTWORK_CLIP_PATH} />
               </clipPath>
@@ -3123,6 +3416,10 @@ export function Board({
                           )}
                           selected={selectedId === vertex.id}
                           blessed={blessed}
+                          illustrationId={illustrationId}
+                          blessingActivating={Boolean(blessingBurst)}
+                          blessingDelayMilliseconds={blessingBurst ? Math.min(blessingBurst.index, 6) * 55 : 0}
+                          blessingPhaseDelayMilliseconds={-(hashText(vertex.id) % 4000)}
                         />
                       </g>
                     </g>
@@ -3140,30 +3437,40 @@ export function Board({
                   aria-hidden="true"
                   data-blessing-activation={burst.vertexId}
                 >
+                  <polygon
+                    className="board-blessing-beam"
+                    points="-10,-46 10,-46 22,14 -22,14"
+                    fill={`url(#${illustrationId}-blessing-beam)`}
+                    style={{ animationDelay: `${delayMilliseconds}ms` }}
+                  />
                   <circle
                     className="board-blessing-glow"
-                    r="20"
-                    fill="#ffe57f"
+                    r="22"
+                    fill={`url(#${illustrationId}-blessed-flare)`}
                     style={{ animationDelay: `${delayMilliseconds}ms` }}
                     onAnimationEnd={event => {
                       if (event.animationName === "board-blessing-glow") completeMotionKey(burst.key);
                     }}
                   />
-                  <circle
+                  <ellipse
                     className="board-blessing-ring"
-                    r="16"
+                    cy="9.5"
+                    rx="16"
+                    ry="5"
                     fill="none"
-                    stroke="#f2c249"
-                    strokeWidth="3"
-                    style={{ animationDelay: `${delayMilliseconds}ms` }}
+                    stroke="#ffd244"
+                    strokeWidth="2.4"
+                    style={{ animationDelay: `${delayMilliseconds + 100}ms` }}
                   />
-                  <circle
+                  <ellipse
                     className="board-blessing-ring board-blessing-ring-secondary"
-                    r="14"
+                    cy="9.5"
+                    rx="14"
+                    ry="4.4"
                     fill="none"
-                    stroke="#3b8266"
-                    strokeWidth="2.2"
-                    style={{ animationDelay: `${delayMilliseconds + 120}ms` }}
+                    stroke="#fffef2"
+                    strokeWidth="1.6"
+                    style={{ animationDelay: `${delayMilliseconds + 240}ms` }}
                   />
                   {BLESSING_SPARKLE_OFFSETS.map((sparkle, index) => (
                     <g
@@ -3172,11 +3479,12 @@ export function Board({
                     >
                       <path
                         className="board-blessing-sparkle"
-                        style={{ animationDelay: `${delayMilliseconds + sparkle.delay}ms` }}
-                        d="M0-5 1.4-1.4 5 0 1.4 1.4 0 5-1.4 1.4-5 0-1.4-1.4Z"
-                        fill="#fff8cc"
-                        stroke="#c78d1c"
-                        strokeWidth="0.9"
+                        style={{ animationDelay: `${delayMilliseconds + 260 + sparkle.delay}ms` }}
+                        d={WINGED_STAR_CORE_PATH}
+                        fill="#fffef5"
+                        stroke="#ae7310"
+                        strokeWidth="0.7"
+                        strokeLinejoin="round"
                       />
                     </g>
                   ))}

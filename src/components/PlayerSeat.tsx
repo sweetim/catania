@@ -141,7 +141,7 @@ export function PlayerSeat({ player, number, active, leading, largestArmy, longe
             role="img"
             aria-label={translateText("Blessed against volcanoes and tornadoes")}
             title={translateText("Blessed against volcanoes and tornadoes")}
-            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#2f6653]/15 text-[#2f6653]"
+            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-[#d7a135]/70 bg-gradient-to-b from-[#fffdf4] to-[#fcebb8] text-[#8f5b09] shadow-[0_1px_2px_rgba(143,91,9,0.16)]"
           >
             <BlessingIcon className="h-3.5 w-3.5" />
           </span>
