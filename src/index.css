@@ -4739,6 +4739,165 @@
   transform-origin: center;
 }
 
+.board-blessed-aura {
+  pointer-events: none;
+}
+
+.board-blessed-crest {
+  pointer-events: none;
+}
+
+.board-blessing-building-pulse {
+  animation: board-blessing-building-pulse 860ms cubic-bezier(0.22, 1, 0.36, 1) var(--blessing-delay, 0ms) both;
+}
+
+@keyframes board-blessing-building-pulse {
+  0% {
+    transform: scale(1);
+  }
+
+  35% {
+    transform: scale(1.16) translateY(-2px);
+    filter: drop-shadow(0 0 6px #f7d05c);
+  }
+
+  100% {
+    transform: scale(1);
+    filter: none;
+  }
+}
+
+.board-blessing-glow {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: board-blessing-glow 920ms ease-out both;
+}
+
+@keyframes board-blessing-glow {
+  0% {
+    opacity: 0;
+    transform: scale(0.55);
+  }
+
+  25% {
+    opacity: 0.55;
+    transform: scale(1.18);
+  }
+
+  100% {
+    opacity: 0;
+    transform: scale(1.65);
+  }
+}
+
+.board-blessing-ring {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: board-blessing-ring-expand 920ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.board-blessing-ring-secondary {
+  animation-duration: 840ms;
+}
+
+@keyframes board-blessing-ring-expand {
+  0% {
+    opacity: 0.92;
+    transform: scale(0.5);
+  }
+
+  55% {
+    opacity: 0.65;
+  }
+
+  100% {
+    opacity: 0;
+    transform: scale(2.25);
+  }
+}
+
+.board-blessing-sparkle {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: board-blessing-sparkle-rise 900ms cubic-bezier(0.2, 0.85, 0.25, 1) both;
+}
+
+@keyframes board-blessing-sparkle-rise {
+  0% {
+    opacity: 0;
+    transform: translateY(4px) scale(0.4) rotate(0deg);
+  }
+
+  25% {
+    opacity: 1;
+    transform: translateY(-4px) scale(1.1) rotate(25deg);
+  }
+
+  100% {
+    opacity: 0;
+    transform: translateY(-14px) scale(0.6) rotate(65deg);
+  }
+}
+
+.board-volcano-gild-flash {
+  animation: board-volcano-gild-flash 850ms ease-out both;
+}
+
+@keyframes board-volcano-gild-flash {
+  0% {
+    opacity: 0;
+  }
+
+  22% {
+    opacity: 0.58;
+  }
+
+  100% {
+    opacity: 0;
+  }
+}
+
+.board-volcano-gild-ring {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: board-volcano-gild-ring 920ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes board-volcano-gild-ring {
+  0% {
+    opacity: 0.95;
+    transform: scale(0.45);
+  }
+
+  100% {
+    opacity: 0;
+    transform: scale(2.1);
+  }
+}
+
+.board-volcano-gild-sparkle {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: board-volcano-gild-sparkle 860ms cubic-bezier(0.2, 0.85, 0.25, 1) both;
+}
+
+@keyframes board-volcano-gild-sparkle {
+  0% {
+    opacity: 0;
+    transform: translateY(4px) scale(0.4);
+  }
+
+  30% {
+    opacity: 1;
+    transform: translateY(-4px) scale(1.12);
+  }
+
+  100% {
+    opacity: 0;
+    transform: translateY(-16px) scale(0.55);
+  }
+}
+
 @keyframes fog-lift {
   0% {
     opacity: 1;
@@ -6088,6 +6247,12 @@
   .board-tornado-trail,
   .board-tornado-exit,
   .board-tornado-spared-puff,
+  .board-blessing-glow,
+  .board-blessing-ring,
+  .board-blessing-sparkle,
+  .board-volcano-gild-flash,
+  .board-volcano-gild-ring,
+  .board-volcano-gild-sparkle,
   .confetti-layer,
   .victory-card::after,
   .victory-emblem::after,

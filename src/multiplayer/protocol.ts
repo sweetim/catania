@@ -79,7 +79,7 @@ export function parseAction(value: unknown): GameAction {
   if (!record(value)) throw new GameError("Invalid game action.");
   let valid = false;
   switch (value.type) {
-    case "roll": case "end-turn": case "cancel-knight": case "cancel-trade": case "buy-development": case "skip-roads":
+    case "roll": case "end-turn": case "cancel-knight": case "cancel-volcano-gold": case "cancel-trade": case "buy-development": case "skip-roads":
       valid = fields(value, ["type"]); break;
     case "place-settlement": case "place-city": case "sabotage-building":
       valid = fields(value, ["type", "vertexId"]) && identifier(value.vertexId, "vertex"); break;
@@ -89,7 +89,7 @@ export function parseAction(value: unknown): GameAction {
       valid = fields(value, ["type", "edgeId", "destinationEdgeId"]) && identifier(value.edgeId, "edge") && identifier(value.destinationEdgeId, "edge"); break;
     case "move-pirate":
       valid = fields(value, ["type", "tileId"]) && (value.tileId === null || identifier(value.tileId, "tile")); break;
-    case "move-robber": case "reveal-tile":
+    case "move-robber": case "reveal-tile": case "gild-volcano":
       valid = fields(value, ["type", "tileId"]) && identifier(value.tileId, "tile"); break;
     case "steal": case "complete-trade":
       valid = fields(value, ["type", "playerId"]) && identifier(value.playerId, "player"); break;
@@ -140,13 +140,15 @@ function array(value: unknown, maximum: number, check: (value: unknown) => boole
 const SCORE_BREAKDOWN_FIELDS = ["public", "total", "settlements", "cities", "longestRoad", "largestArmy", "hidden"] as const;
 
 function scoreBreakdown(value: unknown): boolean {
-  if (!record(value) || !fields(value, [...SCORE_BREAKDOWN_FIELDS], ["masterSaboteur", "islands"]) ||
+  if (!record(value) || !fields(value, [...SCORE_BREAKDOWN_FIELDS], ["masterSaboteur", "disasterSurvivor", "islands"]) ||
     (Object.hasOwn(value, "masterSaboteur") && !integer(value.masterSaboteur, 2)) ||
+    (Object.hasOwn(value, "disasterSurvivor") && value.disasterSurvivor !== 0 && value.disasterSurvivor !== 3) ||
     (Object.hasOwn(value, "islands") && !integer(value.islands, 6))) return false;
-  if (!SCORE_BREAKDOWN_FIELDS.every(field => integer(value[field], 30))) return false;
+  if (!SCORE_BREAKDOWN_FIELDS.every(field => integer(value[field], 35))) return false;
   const parts = value as Record<typeof SCORE_BREAKDOWN_FIELDS[number], number>;
   return parts.public === parts.settlements + parts.cities + parts.longestRoad + parts.largestArmy +
     (typeof value.masterSaboteur === "number" ? value.masterSaboteur : 0) +
+    (typeof value.disasterSurvivor === "number" ? value.disasterSurvivor : 0) +
     (typeof value.islands === "number" ? value.islands : 0) &&
     parts.total === parts.public + parts.hidden;
 }
@@ -154,20 +156,23 @@ function scoreBreakdown(value: unknown): boolean {
 function roomPlayer(value: unknown, publicPlayer = false): boolean {
   if (!record(value) || !fields(value, publicPlayer
     ? ["id", "name", "color", "control", "connected", "resourceCount", "developmentCount", "knightsPlayed", "longestRoad", "score"]
-    : ["id", "name", "color", "control", "connected"], publicPlayer ? ["sabotagesPlayed", "islands", "scoreBreakdown"] : [])) return false;
+    : ["id", "name", "color", "control", "connected"], publicPlayer ? ["sabotagesPlayed", "blessed", "disasterLosses", "islands", "scoreBreakdown"] : [])) return false;
   return identifier(value.id, "player") && validName(value.name) && typeof value.color === "string" && /^#[a-f0-9]{6}$/i.test(value.color) &&
     (value.control === "human" || value.control === "computer") &&
     typeof value.connected === "boolean" &&
     (!publicPlayer || (["resourceCount", "developmentCount", "knightsPlayed", "longestRoad", "score"].every(key => integer(value[key], 95)) &&
       (!Object.hasOwn(value, "sabotagesPlayed") || integer(value.sabotagesPlayed, 95)) &&
+      (!Object.hasOwn(value, "blessed") || typeof value.blessed === "boolean") &&
+      (!Object.hasOwn(value, "disasterLosses") || integer(value.disasterLosses, 95)) &&
       (!Object.hasOwn(value, "islands") || integer(value.islands, 6)) &&
       (!Object.hasOwn(value, "scoreBreakdown") || scoreBreakdown(value.scoreBreakdown))));
 }
 function privatePlayer(value: unknown): boolean {
-  return record(value) && fields(value, ["id", "name", "color", "control", "resources", "developmentCards", "knightsPlayed", "sabotagesPlayed"]) &&
+  return record(value) && fields(value, ["id", "name", "color", "control", "resources", "developmentCards", "knightsPlayed", "sabotagesPlayed", "blessed", "disasterLosses"]) &&
     roomPlayer({ id: value.id, name: value.name, color: value.color, control: value.control, connected: true }) && value.control === "human" && resources(value.resources) && integer(value.knightsPlayed, 14) && integer(value.sabotagesPlayed, 95) &&
-    array(value.developmentCards, 25, card => record(card) && fields(card, ["id", "kind", "purchasedTurn"]) && identifier(card.id, "development") && integer(card.purchasedTurn) &&
-      ["knight", "victory-point", "road-building", "year-of-plenty", "monopoly"].includes(card.kind as string));
+    typeof value.blessed === "boolean" && integer(value.disasterLosses, 95) &&
+    array(value.developmentCards, 70, card => record(card) && fields(card, ["id", "kind", "purchasedTurn"]) && identifier(card.id, "development") && integer(card.purchasedTurn) &&
+      ["knight", "victory-point", "road-building", "year-of-plenty", "monopoly", "blessing", "calm-storm", "gild-volcano"].includes(card.kind as string));
 }
 function phase(value: unknown): boolean {
   if (!record(value)) return false;
@@ -176,7 +181,7 @@ function phase(value: unknown): boolean {
     case "setup-settlement": return fields(value, ["type"], ["tileId"]) && (!Object.hasOwn(value, "tileId") || identifier(value.tileId, "tile"));
     case "setup-road": return fields(value, ["type", "vertexId"]) && identifier(value.vertexId, "vertex");
     case "discard": case "gold": return fields(value, ["type", "required"]) && record(value.required) && Object.entries(value.required).every(([key, count]) => identifier(key, "player") && integer(count, 47));
-    case "robber": return fields(value, ["type", "returnPhase"]) && ["roll", "actions"].includes(value.returnPhase as string);
+    case "robber": case "volcano-gold": return fields(value, ["type", "returnPhase"]) && ["roll", "actions"].includes(value.returnPhase as string);
     case "steal": return fields(value, ["type", "victimIds", "returnPhase"]) && array(value.victimIds, 3, value => identifier(value, "player")) && ["roll", "actions"].includes(value.returnPhase as string);
     case "road-building": return fields(value, ["type", "remaining", "returnPhase"]) && integer(value.remaining, 2) && ["roll", "actions"].includes(value.returnPhase as string);
     default: return false;
@@ -224,11 +229,14 @@ function volcanoEruption(value: unknown): boolean {
   );
 }
 function publicGame(value: unknown): boolean {
-  if (!record(value) || !fields(value, ["variant", "victoryPointsToWin", "gameId", "pirateTileId", "shipMoved", "shipsBuiltThisTurn", "board", "bank", "activePlayerId", "turnNumber", "dice", "diceRollTotals", "robberTileId", "awards", "winnerId", "trade", "log", "developmentPlayed", "players", "phase", "canCancelKnight", "developmentRemaining"], ["sabotageEnabled", "tornadoEnabled", "tornadoTileId", "lastEruption"])) return false;
+  if (!record(value) || !fields(value, ["variant", "victoryPointsToWin", "gameId", "pirateTileId", "shipMoved", "shipsBuiltThisTurn", "board", "bank", "activePlayerId", "turnNumber", "dice", "diceRollTotals", "robberTileId", "awards", "winnerId", "trade", "log", "developmentPlayed", "players", "phase", "canCancelKnight", "canCancelVolcanoGold", "developmentRemaining"], ["sabotageEnabled", "tornadoEnabled", "tornadoRemoved", "startingVolcanoCount", "revealTornadoLocation", "tornadoTileId", "lastEruption"])) return false;
   const trade = value.trade;
   return isGameVariant(value.variant) && isVictoryPointsToWin(value.victoryPointsToWin) &&
     (!Object.hasOwn(value, "sabotageEnabled") || typeof value.sabotageEnabled === "boolean") &&
     (!Object.hasOwn(value, "tornadoEnabled") || typeof value.tornadoEnabled === "boolean") &&
+    (!Object.hasOwn(value, "tornadoRemoved") || typeof value.tornadoRemoved === "boolean") &&
+    (!Object.hasOwn(value, "startingVolcanoCount") || integer(value.startingVolcanoCount, 42)) &&
+    (!Object.hasOwn(value, "revealTornadoLocation") || typeof value.revealTornadoLocation === "boolean") &&
     (!Object.hasOwn(value, "tornadoTileId") || value.tornadoTileId === null || identifier(value.tornadoTileId, "tile")) &&
     (!Object.hasOwn(value, "lastEruption") || volcanoEruption(value.lastEruption)) && token(value.gameId) &&
     (value.pirateTileId === null || identifier(value.pirateTileId, "tile")) && typeof value.shipMoved === "boolean" &&
@@ -236,13 +244,13 @@ function publicGame(value: unknown): boolean {
     board(value.board) && resources(value.bank) && identifier(value.activePlayerId, "player") && integer(value.turnNumber) &&
     (value.dice === null || (Array.isArray(value.dice) && value.dice.length === 2 && value.dice.every(value => integer(value, 6) && value >= 1))) &&
     Array.isArray(value.diceRollTotals) && value.diceRollTotals.length === 11 && value.diceRollTotals.every(value => integer(value, 10_000)) && (identifier(value.robberTileId, "tile") || ((value.variant === "four-islands" || value.variant === "custom-world" || isFogWorld(value.variant)) && value.robberTileId === "")) &&
-    record(value.awards) && fields(value.awards, ["longestRoad", "largestArmy"], ["masterSaboteur"]) && Object.values(value.awards).every(value => value === null || identifier(value, "player")) &&
+    record(value.awards) && fields(value.awards, ["longestRoad", "largestArmy"], ["masterSaboteur", "disasterSurvivor"]) && Object.values(value.awards).every(value => value === null || identifier(value, "player")) &&
     (value.winnerId === null || identifier(value.winnerId, "player")) &&
     (trade === null || (record(trade) && fields(trade, ["offeredBy", "give", "receive", "responses"], ["expiresAt"]) &&
       (!Object.hasOwn(trade, "expiresAt") || integer(trade.expiresAt)) && identifier(trade.offeredBy, "player") &&
       (trade.give === null || resources(trade.give)) && resources(trade.receive) && record(trade.responses) && Object.entries(trade.responses).every(([key, value]) => identifier(key, "player") && (value === false || resources(value))))) &&
     array(value.log, 100, isGameMessage) && typeof value.developmentPlayed === "boolean" &&
-    array(value.players, 4, value => roomPlayer(value, true)) && phase(value.phase) && typeof value.canCancelKnight === "boolean" && integer(value.developmentRemaining, 25);
+    array(value.players, 4, value => roomPlayer(value, true)) && phase(value.phase) && typeof value.canCancelKnight === "boolean" && typeof value.canCancelVolcanoGold === "boolean" && integer(value.developmentRemaining, 70);
 }
 function snapshot(value: unknown): value is RoomSnapshot {
   if (!record(value) || !fields(value, ["variant", "victoryPointsToWin", "version", "players", "game", "playerId", "privatePlayer", "privateThefts", "privateMonopolies", "privateScore", "buildMode", "boardTargets"], ["mapSeed", "customMapConfig", "boardThemeId"])) return false;

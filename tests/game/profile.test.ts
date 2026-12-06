@@ -229,7 +229,7 @@ describe("recording finished games", () => {
       variant: "custom-world",
       customMapConfig: {
         wood: 5, brick: 3, wool: 5, grain: 5, ore: 3, gold: 1, volcano: 2, desert: 1, sea: 17,
-        fog: true, sabotage: false, tornado: true,
+        fog: true, sabotage: false, tornado: true, revealTornado: true,
       },
     }), "https://catania.example");
     expect(customUrl.searchParams.get("map")).toBe("23456789");
@@ -238,6 +238,7 @@ describe("recording finished games", () => {
     expect(customUrl.searchParams.get("fog")).toBe("1");
     expect(customUrl.searchParams.get("sabotage")).toBe("0");
     expect(customUrl.searchParams.get("tornado")).toBe("1");
+    expect(customUrl.searchParams.get("revealTornado")).toBe("1");
 
     const fallbackUrl = new URL(buildReplayMapUrl({
       mapCode: "23456789",
@@ -245,5 +246,6 @@ describe("recording finished games", () => {
     }), "https://catania.example");
     expect(fallbackUrl.searchParams.get("wood")).toBe(String(DEFAULT_CUSTOM_MAP_CONFIG.wood));
     expect(fallbackUrl.searchParams.get("volcano")).toBe(String(DEFAULT_CUSTOM_MAP_CONFIG.volcano));
+    expect(fallbackUrl.searchParams.get("revealTornado")).toBe("0");
   });
 });

@@ -4419,3 +4419,97 @@ test("private phone shows inline roll gains, mandatory choices, development reve
   await present();
   await expect(sabotageNotice.getByText(`${opponent.name} reduced your city to a settlement.`, { exact: true })).toBeVisible();
 });
+
+test("host and phone keep multiplayer parity for Reveal tornado location, Blessing, Calm the storm, Golden alchemy, and Disaster Survivor (+3 VP)", { tag: "@desktop-only" }, async ({ multiplayer }) => {
+  // 1. Real host + phone room with Fog + Tornado + Reveal tornado location enabled.
+  const host = await multiplayer.newPage("host");
+  await host.goto("/?multiplayer=1");
+  await selectGameVersion(host, "custom-world");
+  const dialog = host.getByRole("dialog", { name: "Customize the map", exact: true });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("checkbox", { name: "Fog", exact: true }).check();
+  await dialog.getByRole("checkbox", { name: "Tornado", exact: true }).check();
+  const revealToggle = dialog.getByRole("checkbox", { name: "Reveal tornado location", exact: true });
+  await expect(revealToggle).toBeEnabled();
+  await revealToggle.check();
+  await dialog.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(dialog).toBeHidden();
+
+  const invitationUrl = await host.locator("#room-invitation-url").inputValue();
+  const alex = await multiplayer.newPage("alex", true);
+  await requestSeat(alex, invitationUrl, "Alex");
+  await host.getByRole("button", { name: "Admit Alex", exact: true }).click();
+  const sam = await multiplayer.newPage("sam", true);
+  await requestSeat(sam, invitationUrl, "Sam");
+  await host.getByRole("button", { name: "Admit Sam", exact: true }).click();
+  const jordan = await multiplayer.newPage("jordan", true);
+  await requestSeat(jordan, invitationUrl, "Jordan");
+  await host.getByRole("button", { name: "Admit Jordan", exact: true }).click();
+  await host.getByRole("button", { name: "Start game", exact: true }).click();
+
+  await expect(host.getByTestId("game-phase")).toBeVisible();
+  await expect(host.locator("g[data-tornado-tile]")).toBeVisible();
+  await expect(host.getByRole("img", { name: "Tornado in fog; location revealed", exact: true })).toBeVisible();
+  await expect(host.getByRole("img", { name: /Unexplored fog; terrain and number concealed/ })).toHaveCount(42);
+  const alexSnapshot = await latestSnapshot(alex);
+  expect(alexSnapshot.game?.revealTornadoLocation).toBe(true);
+  expect(alexSnapshot.game?.tornadoTileId).toBeTruthy();
+  expect(alexSnapshot.game?.board.tiles.every(tile => tile.terrain === "fog")).toBe(true);
+
+  // 2. Private phone + PlayerSeat UI parity for Blessing, Calm the storm, Golden alchemy, volcano-gold cancel, and Disaster Survivor (+3 VP).
+  const fixture = await privateDialogFixture(multiplayer);
+  const { phone, snapshot, present } = fixture;
+  const player = snapshot.privatePlayer!;
+  const game = snapshot.game!;
+  game.tornadoEnabled = true;
+  game.activePlayerId = player.id;
+  player.blessed = true;
+  const publicSelf = game.players.find(candidate => candidate.id === player.id)!;
+  publicSelf.blessed = true;
+  publicSelf.disasterLosses = 3;
+  publicSelf.score = 3;
+  game.awards.disasterSurvivor = player.id;
+  game.phase = { type: "volcano-gold", returnPhase: "actions" };
+  game.canCancelVolcanoGold = true;
+  player.developmentCards = [
+    { id: "development-89", kind: "calm-storm", purchasedTurn: 1 },
+    { id: "development-90", kind: "gild-volcano", purchasedTurn: 1 },
+  ];
+  await present();
+
+  const handCards = phone.getByRole("region", { name: "Your development cards", exact: true });
+  await expect(handCards).toContainText("Calm the storm");
+  await expect(handCards).toContainText("Golden alchemy");
+  await expect(phone.getByRole("img", { name: "Blessed against volcanoes and tornadoes", exact: true })).toBeVisible();
+  await expect(phone.getByRole("img", { name: "3 pieces lost to disasters", exact: true })).toBeVisible();
+  await expect(phone.getByRole("img", { name: "Disaster Survivor (+3 victory points)", exact: true })).toBeVisible();
+  await expect(phone.getByText("Choose a volcano hex on the shared board", { exact: true })).toBeVisible();
+  await expect(phone.getByRole("button", { name: "Cancel Golden alchemy", exact: true })).toBeEnabled();
+
+  game.phase = { type: "actions" };
+  game.canCancelVolcanoGold = false;
+  player.resources = { wood: 0, brick: 0, wool: 1, grain: 1, ore: 1 };
+  await present();
+
+  await phone.evaluate(() => {
+    const channel = (window as unknown as ObservedWindow).multiplayerProbe.channels.find(channel => channel.readyState === "open")!;
+    (channel as unknown as { __originalSend?: RTCDataChannel["send"] }).__originalSend = channel.send.bind(channel);
+    channel.send = () => {};
+  });
+
+  await phone.getByRole("button", { name: "Buy a card", exact: true }).click();
+  await phone.getByRole("dialog", { name: "Buy a development card?", exact: true }).getByRole("button", { name: "Buy", exact: true }).click();
+  player.developmentCards = [...player.developmentCards, { id: "development-88", kind: "blessing", purchasedTurn: game.turnNumber }];
+  await present();
+  await phone.evaluate(() => {
+    const channel = (window as unknown as ObservedWindow).multiplayerProbe.channels.find(channel => channel.readyState === "open")!;
+    const original = (channel as unknown as { __originalSend?: RTCDataChannel["send"] }).__originalSend;
+    if (original) channel.send = original;
+  });
+
+  const drawnDialog = phone.getByRole("dialog", { name: "Development card drawn", exact: true });
+  await expect(drawnDialog).toBeVisible();
+  await expect(drawnDialog).toContainText("Blessing");
+  await expect(drawnDialog).toContainText("Playable starting on your next turn.");
+  await drawnDialog.getByRole("button", { name: "Got it", exact: true }).click();
+});

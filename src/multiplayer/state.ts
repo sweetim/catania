@@ -3,10 +3,10 @@ import { createBoard, generateMapSeed, normalizeMapSeed, seededRandom } from "..
 import { chooseComputerAction } from "../game/computer";
 import {
   applyAction, COSTS, createGame, getLongestRoadLength, getScore, legalCityVertices,
-  legalRoadEdges, legalRobberOrPirateTiles, legalSabotageEdges, legalSabotageVertices, legalSettlementVertices, legalSetupRevealTiles, legalShipEdges, legalShipDestinations, movableShipEdges, RESOURCES, resourceTotal, victoryTarget,
+  legalRoadEdges, legalRobberOrPirateTiles, legalSabotageEdges, legalSabotageVertices, legalSettlementVertices, legalSetupRevealTiles, legalShipEdges, legalShipDestinations, legalVolcanoGoldTiles, movableShipEdges, RESOURCES, resourceTotal, victoryTarget,
 } from "../game/engine";
 import {
-  DEFAULT_CUSTOM_MAP_CONFIG, isCustomMapConfig, isCustomMapConfigDraft, isGameVariant, isSeafarers, isVictoryPointsToWin,
+  DEFAULT_CUSTOM_MAP_CONFIG, hasDisasterHazards, isCustomMapConfig, isCustomMapConfigDraft, isGameVariant, isSeafarers, isVictoryPointsToWin,
   normalizeCustomMapConfig, type Board, type CustomMapConfig, type GameAction, type GameState, type GameVariant,
 } from "../game/types";
 import { GameError, gameErrorMessage } from "../game/messages";
@@ -20,7 +20,7 @@ import type { Command, CommandResult, JoinMessage } from "./protocol";
 import type { BuildMode, PublicGame, RoomPlayer, RoomSnapshot } from "./types";
 
 export const PLAYER_COLORS = ["#b85d47", "#477c91", "#c1953d", "#76608c"];
-const BOARD_ACTIONS = new Set(["place-settlement", "reveal-tile", "place-road", "place-ship", "move-ship", "place-city", "move-robber", "move-pirate", "sabotage-route", "sabotage-building"]);
+const BOARD_ACTIONS = new Set(["place-settlement", "reveal-tile", "place-road", "place-ship", "move-ship", "place-city", "move-robber", "move-pirate", "gild-volcano", "sabotage-route", "sabotage-building"]);
 
 function requireRoom(condition: unknown, message: GameMessage["key"]): asserts condition {
   if (!condition) throw new GameError(message);
@@ -32,6 +32,7 @@ function publicBoard(board: Board): PublicGame["board"] {
 }
 
 function revealedTornadoTileId(game: GameState): string | null {
+  if (game.revealTornadoLocation) return game.tornadoTileId ?? null;
   return game.board.tiles.find(tile => tile.id === game.tornadoTileId)?.terrain === "fog" ? null : game.tornadoTileId ?? null;
 }
 
@@ -47,11 +48,14 @@ export function publicGame(game: GameState, players: RoomPlayer[], gameId: strin
     .with({ type: "robber" }, phase => ({ type: "robber", returnPhase: phase.returnPhase } as const))
     .with({ type: "steal" }, phase => ({ type: "steal" as const, victimIds: [...phase.victimIds], returnPhase: phase.returnPhase }))
     .with({ type: "road-building" }, phase => ({ type: "road-building", remaining: phase.remaining, returnPhase: phase.returnPhase } as const))
+    .with({ type: "volcano-gold" }, phase => ({ type: "volcano-gold", returnPhase: phase.returnPhase } as const))
     .with({ type: "finished" }, () => ({ type: "finished" } as const))
     .exhaustive();
   return structuredClone({
     variant: game.variant, victoryPointsToWin: game.victoryPointsToWin, ...(game.sabotageEnabled ? { sabotageEnabled: true } : {}),
-    ...(game.tornadoEnabled ? { tornadoEnabled: true, tornadoTileId: revealedTornadoTileId(game) } : {}), gameId, pirateTileId: game.pirateTileId, shipMoved: game.shipMoved, shipsBuiltThisTurn: game.shipsBuiltThisTurn,
+    ...(game.tornadoEnabled ? { tornadoEnabled: true, ...(game.tornadoRemoved ? { tornadoRemoved: true } : {}), ...(game.revealTornadoLocation ? { revealTornadoLocation: true } : {}), tornadoTileId: revealedTornadoTileId(game) } : {}),
+    ...(game.startingVolcanoCount !== undefined ? { startingVolcanoCount: game.startingVolcanoCount } : {}),
+    gameId, pirateTileId: game.pirateTileId, shipMoved: game.shipMoved, shipsBuiltThisTurn: game.shipsBuiltThisTurn,
     board: publicBoard(game.board), bank: game.bank, activePlayerId: game.activePlayerId,
     turnNumber: game.turnNumber, dice: game.dice, diceRollTotals: game.diceRollTotals, robberTileId: game.robberTileId,
     awards: game.awards, winnerId: game.winnerId, trade: game.trade,
@@ -66,6 +70,8 @@ export function publicGame(game: GameState, players: RoomPlayer[], gameId: strin
         resourceCount: resourceTotal(player.resources), developmentCount: player.developmentCards.length,
         knightsPlayed: player.knightsPlayed,
         ...(game.sabotageEnabled ? { sabotagesPlayed: player.sabotagesPlayed } : {}),
+        ...(player.blessed ? { blessed: true } : {}),
+        ...(hasDisasterHazards(game) ? { disasterLosses: player.disasterLosses } : {}),
         longestRoad: getLongestRoadLength(game, player.id),
         score: game.phase.type === "finished" ? score.total : score.public,
         // Publish bonus points, not the host's starting-island bookkeeping.
@@ -75,6 +81,7 @@ export function publicGame(game: GameState, players: RoomPlayer[], gameId: strin
       };
     }),
     phase, canCancelKnight: game.phase.type === "robber" && !!game.phase.pendingKnight,
+    canCancelVolcanoGold: game.phase.type === "volcano-gold" && !!game.phase.pendingVolcanoGold,
     developmentRemaining: game.developmentDeck.length,
   });
 }
@@ -374,6 +381,7 @@ export class HostRoom {
       .with({ type: "move-pirate" }, action => action.tileId === null
         ? isSeafarers(game.variant) && game.phase.type === "robber" && game.pirateTileId !== null
         : targets.tiles.includes(action.tileId))
+      .with({ type: "gild-volcano" }, action => game.phase.type === "volcano-gold" && targets.tiles.includes(action.tileId))
       .with({ type: "sabotage-route" }, action => game.phase.type === "actions" && this.buildMode === "sabotage" && targets.edges.includes(action.edgeId))
       .with({ type: "sabotage-building" }, action => game.phase.type === "actions" && this.buildMode === "sabotage" && targets.vertices.includes(action.vertexId))
       .otherwise(() => false);
@@ -467,6 +475,8 @@ export class HostRoom {
       targets.tiles = legalSetupRevealTiles(game, game.activePlayerId);
     } else if (game.phase.type === "robber") {
       targets.tiles = legalRobberOrPirateTiles(game);
+    } else if (game.phase.type === "volcano-gold") {
+      targets.tiles = legalVolcanoGoldTiles(game);
     } else if (game.phase.type === "actions" && this.buildMode === "sabotage") {
       targets.edges = legalSabotageEdges(game, game.activePlayerId);
       targets.vertices = legalSabotageVertices(game, game.activePlayerId);

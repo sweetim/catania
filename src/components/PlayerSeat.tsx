@@ -1,15 +1,15 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { CardTypeIcon, DevelopmentCardIcon, getPlayerLabel, IslandIcon, PieceIcon } from "./GameUi";
-import { DisconnectedIcon, LargestArmyIcon, LongestRoadAwardIcon, MasterSaboteurAwardIcon } from "./Icons";
+import { BlessingIcon, DisasterLossIcon, DisasterSurvivorAwardIcon, DisconnectedIcon, LargestArmyIcon, LongestRoadAwardIcon, MasterSaboteurAwardIcon } from "./Icons";
 import { useTranslation } from "../localization";
 import { gameplayTranslations } from "../translations/gameplay";
 import { isSeafarers, type GameVariant } from "../game/types";
 
 export { DisconnectedIcon };
 
-export function PlayerSeat({ player, number, active, leading, largestArmy, longestRoadAward, masterSaboteur = false, sabotageEnabled = false, islandBonus = 0, stacked = false, privateScore, variant = "original", badge, disconnected = false }: {
+export function PlayerSeat({ player, number, active, leading, largestArmy, longestRoadAward, masterSaboteur = false, sabotageEnabled = false, disasterSurvivor = false, disastersEnabled = false, blessed = false, islandBonus = 0, stacked = false, privateScore, variant = "original", badge, disconnected = false }: {
   variant?: GameVariant;
-  player: { name: string; color: string; control: "human" | "computer"; resourceCount: number; developmentCount: number; knightsPlayed: number; sabotagesPlayed?: number; longestRoad: number; score: number };
+  player: { name: string; color: string; control: "human" | "computer"; resourceCount: number; developmentCount: number; knightsPlayed: number; sabotagesPlayed?: number; disasterLosses?: number; longestRoad: number; score: number };
   number: number;
   active: boolean;
   leading: boolean;
@@ -17,6 +17,9 @@ export function PlayerSeat({ player, number, active, leading, largestArmy, longe
   longestRoadAward: boolean;
   masterSaboteur?: boolean;
   sabotageEnabled?: boolean;
+  disasterSurvivor?: boolean;
+  disastersEnabled?: boolean;
+  blessed?: boolean;
   islandBonus?: number;
   stacked?: boolean;
   privateScore?: number;
@@ -27,6 +30,8 @@ export function PlayerSeat({ player, number, active, leading, largestArmy, longe
   const knightLabel = translateText(player.knightsPlayed === 1 ? "{count} knight played" : "{count} knights played", { count: player.knightsPlayed });
   const sabotageCount = player.sabotagesPlayed ?? 0;
   const sabotageLabel = translateText(sabotageCount === 1 ? "{count} sabotage used" : "{count} sabotages used", { count: sabotageCount });
+  const disasterLossCount = player.disasterLosses ?? 0;
+  const disasterLossLabel = translateText(disasterLossCount === 1 ? "{count} piece lost to disasters" : "{count} pieces lost to disasters", { count: disasterLossCount });
   const roadLabel = translateText(isSeafarers(variant) ? "{count} connected roads and ships" : player.longestRoad === 1 ? "{count} connected road" : "{count} connected roads", { count: player.longestRoad });
   const islandCount = islandBonus / 2;
   const islandLabel = translateText(islandCount === 1 ? "Island bonus: {count} island (+{points} victory points)" : "Island bonus: {count} islands (+{points} victory points)", { count: islandCount, points: islandBonus });
@@ -37,11 +42,13 @@ export function PlayerSeat({ player, number, active, leading, largestArmy, longe
     developmentCount: number;
     knightsPlayed: number;
     sabotagesPlayed: number;
+    disasterLosses: number;
     longestRoad: number;
     score: number;
     largestArmy: boolean;
     longestRoadAward: boolean;
     masterSaboteur: boolean;
+    disasterSurvivor: boolean;
     islandBonus: number;
   } | null>(null);
   const [statGenerations, setStatGenerations] = useState({
@@ -49,11 +56,13 @@ export function PlayerSeat({ player, number, active, leading, largestArmy, longe
     developmentCount: 0,
     knightsPlayed: 0,
     sabotagesPlayed: 0,
+    disasterLosses: 0,
     longestRoad: 0,
     score: 0,
     largestArmy: 0,
     longestRoadAward: 0,
     masterSaboteur: 0,
+    disasterSurvivor: 0,
     islandBonus: 0,
   });
 
@@ -64,23 +73,27 @@ export function PlayerSeat({ player, number, active, leading, largestArmy, longe
       const developmentChanged = player.developmentCount !== previous.developmentCount;
       const knightsChanged = player.knightsPlayed !== previous.knightsPlayed;
       const sabotagesChanged = sabotageCount !== previous.sabotagesPlayed;
+      const disasterLossesChanged = disasterLossCount !== previous.disasterLosses;
       const roadChanged = player.longestRoad !== previous.longestRoad;
       const scoreChanged = displayedScore !== previous.score;
       const armyGained = largestArmy && !previous.largestArmy;
       const roadAwardGained = longestRoadAward && !previous.longestRoadAward;
       const sabotageAwardGained = masterSaboteur && !previous.masterSaboteur;
+      const disasterAwardGained = disasterSurvivor && !previous.disasterSurvivor;
       const islandGained = islandBonus > previous.islandBonus;
-      if (resourceChanged || developmentChanged || knightsChanged || sabotagesChanged || roadChanged || scoreChanged || armyGained || roadAwardGained || sabotageAwardGained || islandGained) {
+      if (resourceChanged || developmentChanged || knightsChanged || sabotagesChanged || disasterLossesChanged || roadChanged || scoreChanged || armyGained || roadAwardGained || sabotageAwardGained || disasterAwardGained || islandGained) {
         setStatGenerations(current => ({
           resourceCount: current.resourceCount + (resourceChanged ? 1 : 0),
           developmentCount: current.developmentCount + (developmentChanged ? 1 : 0),
           knightsPlayed: current.knightsPlayed + (knightsChanged ? 1 : 0),
           sabotagesPlayed: current.sabotagesPlayed + (sabotagesChanged ? 1 : 0),
+          disasterLosses: current.disasterLosses + (disasterLossesChanged ? 1 : 0),
           longestRoad: current.longestRoad + (roadChanged ? 1 : 0),
           score: current.score + (scoreChanged ? 1 : 0),
           largestArmy: current.largestArmy + (armyGained ? 1 : 0),
           longestRoadAward: current.longestRoadAward + (roadAwardGained ? 1 : 0),
           masterSaboteur: current.masterSaboteur + (sabotageAwardGained ? 1 : 0),
+          disasterSurvivor: current.disasterSurvivor + (disasterAwardGained ? 1 : 0),
           islandBonus: current.islandBonus + (islandGained ? 1 : 0),
         }));
       }
@@ -90,14 +103,16 @@ export function PlayerSeat({ player, number, active, leading, largestArmy, longe
       developmentCount: player.developmentCount,
       knightsPlayed: player.knightsPlayed,
       sabotagesPlayed: sabotageCount,
+      disasterLosses: disasterLossCount,
       longestRoad: player.longestRoad,
       score: displayedScore,
       largestArmy,
       longestRoadAward,
       masterSaboteur,
+      disasterSurvivor,
       islandBonus,
     };
-  }, [player.resourceCount, player.developmentCount, player.knightsPlayed, sabotageCount, player.longestRoad, displayedScore, largestArmy, longestRoadAward, masterSaboteur, islandBonus]);
+  }, [player.resourceCount, player.developmentCount, player.knightsPlayed, sabotageCount, disasterLossCount, player.longestRoad, displayedScore, largestArmy, longestRoadAward, masterSaboteur, disasterSurvivor, islandBonus]);
 
   return <div
     data-disconnected={disconnected ? "true" : undefined}
@@ -119,7 +134,19 @@ export function PlayerSeat({ player, number, active, leading, largestArmy, longe
           </span>
         )}
       </span>
-      <p className="player-name min-w-0 flex-1 truncate text-sm font-semibold" title={player.name}>{player.name}</p>
+      <p className="player-name flex min-w-0 flex-1 items-center gap-1.5 text-sm font-semibold" title={player.name}>
+        <span className="min-w-0 truncate">{player.name}</span>
+        {blessed && (
+          <span
+            role="img"
+            aria-label={translateText("Blessed against volcanoes and tornadoes")}
+            title={translateText("Blessed against volcanoes and tornadoes")}
+            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#2f6653]/15 text-[#2f6653]"
+          >
+            <BlessingIcon className="h-3.5 w-3.5" />
+          </span>
+        )}
+      </p>
       {disconnected && (
         <span role="status" className="player-disconnected-pill">
           <DisconnectedIcon className="h-3 w-3 shrink-0" />
@@ -143,15 +170,19 @@ export function PlayerSeat({ player, number, active, leading, largestArmy, longe
         {sabotageEnabled && <span role="img" aria-label={sabotageLabel} title={sabotageLabel} className="player-card-stat text-clay">
           <PieceIcon piece="sabotage" /><strong key={statGenerations.sabotagesPlayed} className={statGenerations.sabotagesPlayed > 0 ? "stat-bump" : undefined}>{sabotageCount}</strong>
         </span>}
+        {disastersEnabled && <span role="img" aria-label={disasterLossLabel} title={disasterLossLabel} className="player-card-stat text-[#b8563c]">
+          <DisasterLossIcon /><strong key={statGenerations.disasterLosses} className={statGenerations.disasterLosses > 0 ? "stat-bump" : undefined}>{disasterLossCount}</strong>
+        </span>}
       </div>
       <div role="group" aria-label={translateText("{player}'s victory points", { player: player.name })} className={`player-score col-start-3 row-start-1 flex shrink-0 items-center justify-end gap-1 text-right ${leading ? "text-[#8b6425]" : ""}`}>
         <span className="text-[9px] text-muted">{translateText("VP")}</span>
         <span key={statGenerations.score} className={`font-serif text-2xl ${statGenerations.score > 0 ? "stat-bump" : ""}`}>{displayedScore}</span>
-        {(largestArmy || longestRoadAward || masterSaboteur || islandBonus > 0) && <div role="group" aria-label={translateText("Victory point awards")} className="ml-1.5 flex shrink-0 items-center gap-2.5">
+        {(largestArmy || longestRoadAward || masterSaboteur || disasterSurvivor || islandBonus > 0) && <div role="group" aria-label={translateText("Victory point awards")} className="ml-1.5 flex shrink-0 items-center gap-2.5">
           {islandBonus > 0 && <span key={`island-${statGenerations.islandBonus}`} role="img" aria-label={islandLabel} title={islandLabel} className={`flex shrink-0 items-end gap-px text-[#b58a2d] ${statGenerations.islandBonus > 0 ? "award-badge-enter" : ""}`}><IslandIcon className="shrink-0" /><strong className="translate-y-0.5 text-[10px] font-bold leading-none tabular-nums">{islandCount}</strong></span>}
           {largestArmy && <LargestArmyIcon key={`army-${statGenerations.largestArmy}`} label={translateText("Largest Army (+2 victory points)")} className={`shrink-0 text-[#b58a2d] ${statGenerations.largestArmy > 0 ? "award-badge-enter" : ""}`} />}
           {longestRoadAward && <span key={`road-${statGenerations.longestRoadAward}`} role="img" aria-label={translateText(isSeafarers(variant) ? "Longest Route (+2 victory points)" : "Longest Road (+2 victory points)")} title={translateText(isSeafarers(variant) ? "Longest Route (+2 victory points)" : "Longest Road (+2 victory points)")} className={`shrink-0 text-[#b58a2d] ${statGenerations.longestRoadAward > 0 ? "award-badge-enter" : ""}`}><LongestRoadAwardIcon className="shrink-0" /></span>}
           {masterSaboteur && <MasterSaboteurAwardIcon key={`sabotage-${statGenerations.masterSaboteur}`} label={translateText("Master Saboteur (+2 victory points)")} className={`shrink-0 text-[#b58a2d] ${statGenerations.masterSaboteur > 0 ? "award-badge-enter" : ""}`} />}
+          {disasterSurvivor && <DisasterSurvivorAwardIcon key={`disaster-${statGenerations.disasterSurvivor}`} label={translateText("Disaster Survivor (+3 victory points)")} className={`shrink-0 text-[#b58a2d] ${statGenerations.disasterSurvivor > 0 ? "award-badge-enter" : ""}`} />}
         </div>}
       </div>
       {badge && <div className="player-seat-badge col-start-3 row-start-2 flex shrink-0 items-center justify-end gap-1.5">{badge}</div>}

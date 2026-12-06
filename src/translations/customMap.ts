@@ -19,4 +19,6 @@ export const customMapTranslations = {
   "Spends 1 of each resource to destroy an opponent's piece or reduce a city.": "各資源1枚ずつで、相手の街道・船・開拓地を1つ破壊、または都市を開拓地に格下げします。",
   "Tornado": "竜巻",
   "Moves to a random adjacent hex on every 7 and wrecks the hex it lands on.": "7が出るたびに隣接するランダムなタイルへ1つ移動し、着地したタイルを破壊します。",
+  "Reveal tornado location": "竜巻の位置を表示",
+  "Shows the tornado over fog hexes without revealing their terrain. Requires Fog and Tornado.": "霧のタイルの地形を公開せずに、竜巻の位置だけを表示します（霧と竜巻の両方が必要です）。",
 } satisfies TranslationCatalog;

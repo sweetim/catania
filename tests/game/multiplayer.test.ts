@@ -800,7 +800,7 @@ describe("public and private multiplayer projections", () => {
     const host = room.snapshot();
     const guest = room.snapshot("connection-1");
     expect(Object.keys(host.game!).sort()).toEqual([
-      "activePlayerId", "awards", "bank", "board", "canCancelKnight", "developmentPlayed", "developmentRemaining", "dice", "diceRollTotals", "gameId", "log", "phase", "players", "robberTileId", "pirateTileId", "variant", "victoryPointsToWin", "shipMoved", "shipsBuiltThisTurn", "trade", "turnNumber", "winnerId",
+      "activePlayerId", "awards", "bank", "board", "canCancelKnight", "canCancelVolcanoGold", "developmentPlayed", "developmentRemaining", "dice", "diceRollTotals", "gameId", "log", "phase", "players", "robberTileId", "pirateTileId", "variant", "victoryPointsToWin", "shipMoved", "shipsBuiltThisTurn", "trade", "turnNumber", "winnerId",
     ].sort());
     expect(host.game!.phase).toEqual({ type: "robber", returnPhase: "actions" });
     expect(host.game!.canCancelKnight).toBe(true);
@@ -812,7 +812,7 @@ describe("public and private multiplayer projections", () => {
     expect(guest.privateScore).toBe(1);
     expect(guest.game!.players.find(player => player.id === "player-1")!.score).toBe(0);
     const serialized = JSON.stringify(guest);
-    for (const hidden of ["developmentDeck", "setupOrder", "setupIndex", "pendingKnight", "cardIndex", "development-2", "development-3", "monopoly"]) expect(serialized).not.toContain(hidden);
+    for (const hidden of ["developmentDeck", "setupOrder", "setupIndex", "pendingKnight", "pendingVolcanoGold", "cardIndex", "development-2", "development-3", "monopoly"]) expect(serialized).not.toContain(hidden);
     expect(guest).not.toHaveProperty("pendingPlayers");
     expect(() => parseServerMessage({ type: "snapshot", snapshot: guest })).not.toThrow();
     game.phase = { type: "finished" };
@@ -834,7 +834,9 @@ describe("public and private multiplayer projections", () => {
     { type: "setup-settlement" }, { type: "setup-road", vertexId: "vertex-1" }, { type: "roll" }, { type: "actions" },
     { type: "discard", required: { "player-1": 4 } }, { type: "robber", returnPhase: "roll" },
     { type: "steal", victimIds: ["player-2"], returnPhase: "actions" },
-    { type: "road-building", remaining: 2, returnPhase: "roll" }, { type: "finished" },
+    { type: "road-building", remaining: 2, returnPhase: "roll" },
+    { type: "volcano-gold", returnPhase: "actions" },
+    { type: "finished" },
   ])("serializes and validates public phase %j", phase => {
     const { room } = started();
     room.game!.phase = phase;

@@ -20,9 +20,9 @@ export const CUSTOM_MAP_TILES = 42;
 export const CUSTOM_LAND_MINIMUM = 8;
 export const CUSTOM_MAP_COUNT_FIELDS = ["wood", "brick", "wool", "grain", "ore", "gold", "volcano", "desert", "sea"] as const;
 export type CustomMapCountField = typeof CUSTOM_MAP_COUNT_FIELDS[number];
-export type CustomMapConfig = Record<CustomMapCountField, number> & { fog: boolean; sabotage?: boolean; tornado?: boolean };
+export type CustomMapConfig = Record<CustomMapCountField, number> & { fog: boolean; sabotage?: boolean; tornado?: boolean; revealTornado?: boolean };
 export const DEFAULT_CUSTOM_MAP_CONFIG: CustomMapConfig = {
-  wood: 6, brick: 4, wool: 6, grain: 6, ore: 4, gold: 2, volcano: 0, desert: 1, sea: 13, fog: false, sabotage: true, tornado: false,
+  wood: 6, brick: 4, wool: 6, grain: 6, ore: 4, gold: 2, volcano: 0, desert: 1, sea: 13, fog: false, sabotage: true, tornado: false, revealTornado: false,
 };
 
 export function isCustomSabotageEnabled(config: Pick<CustomMapConfig, "sabotage"> | undefined): boolean {
@@ -33,17 +33,23 @@ export function isCustomTornadoEnabled(config: Pick<CustomMapConfig, "tornado"> 
   return config?.tornado === true;
 }
 
+export function isCustomRevealTornadoEnabled(config: Pick<CustomMapConfig, "fog" | "tornado" | "revealTornado"> | undefined): boolean {
+  return config?.fog === true && config?.tornado === true && config?.revealTornado === true;
+}
+
 function customMapCounts(value: unknown): Record<CustomMapCountField, number> | null {
   if (typeof value !== "object" || value === null || Array.isArray(value) ||
     Object.getPrototypeOf(value) !== Object.prototype) return null;
   const candidate = value as Record<string, unknown>;
   const hasSabotage = Object.hasOwn(candidate, "sabotage");
   const hasTornado = Object.hasOwn(candidate, "tornado");
+  const hasRevealTornado = Object.hasOwn(candidate, "revealTornado");
   const hasVolcano = Object.hasOwn(candidate, "volcano");
-  const expectedKeys = CUSTOM_MAP_COUNT_FIELDS.length - (hasVolcano ? 0 : 1) + 1 + (hasSabotage ? 1 : 0) + (hasTornado ? 1 : 0);
+  const expectedKeys = CUSTOM_MAP_COUNT_FIELDS.length - (hasVolcano ? 0 : 1) + 1 + (hasSabotage ? 1 : 0) + (hasTornado ? 1 : 0) + (hasRevealTornado ? 1 : 0);
   if (Object.keys(candidate).length !== expectedKeys || typeof candidate.fog !== "boolean") return null;
   if (hasSabotage && typeof candidate.sabotage !== "boolean") return null;
   if (hasTornado && typeof candidate.tornado !== "boolean") return null;
+  if (hasRevealTornado && typeof candidate.revealTornado !== "boolean") return null;
   const counts = {} as Record<CustomMapCountField, number>;
   for (const field of CUSTOM_MAP_COUNT_FIELDS) {
     if (field === "volcano" && !hasVolcano) {
@@ -71,6 +77,7 @@ export function normalizeCustomMapConfig(config: CustomMapConfig): CustomMapConf
     fog: config.fog,
     ...(Object.hasOwn(config, "sabotage") ? { sabotage: config.sabotage } : {}),
     ...(Object.hasOwn(config, "tornado") ? { tornado: config.tornado } : {}),
+    ...(Object.hasOwn(config, "revealTornado") ? { revealTornado: config.revealTornado } : {}),
   };
 }
 
@@ -116,7 +123,10 @@ export type DevelopmentKind =
   | "victory-point"
   | "road-building"
   | "year-of-plenty"
-  | "monopoly";
+  | "monopoly"
+  | "blessing"
+  | "calm-storm"
+  | "gild-volcano";
 
 export type Building = { playerId: string; kind: "settlement" | "city" };
 export type Tile = {
@@ -169,6 +179,8 @@ export type Player = {
   developmentCards: { id: string; kind: DevelopmentKind; purchasedTurn: number }[];
   knightsPlayed: number;
   sabotagesPlayed: number;
+  blessed: boolean;
+  disasterLosses: number;
 };
 export type ExplorationResumePhase =
   | { type: "setup-settlement"; tileId?: string }
@@ -196,6 +208,14 @@ export type GamePhase =
     }
   | { type: "steal"; victimIds: string[]; returnPhase: "roll" | "actions" }
   | { type: "road-building"; remaining: number; returnPhase: "roll" | "actions" }
+  | {
+      type: "volcano-gold";
+      returnPhase: "roll" | "actions";
+      pendingVolcanoGold?: {
+        card: Player["developmentCards"][number];
+        cardIndex: number;
+      };
+    }
   | { type: "finished" };
 export type TradeOffer = {
   offeredBy: string;
@@ -211,6 +231,9 @@ export type GameState = {
   victoryPointsToWin: number;
   sabotageEnabled?: boolean;
   tornadoEnabled?: boolean;
+  tornadoRemoved?: boolean;
+  startingVolcanoCount?: number;
+  revealTornadoLocation?: boolean;
   tornadoTileId?: string | null;
   board: Board;
   players: Player[];
@@ -228,7 +251,7 @@ export type GameState = {
   pirateTileId: string | null;
   shipMoved: boolean;
   shipsBuiltThisTurn: string[];
-  awards: { longestRoad: string | null; largestArmy: string | null; masterSaboteur?: string | null };
+  awards: { longestRoad: string | null; largestArmy: string | null; masterSaboteur?: string | null; disasterSurvivor?: string | null };
   winnerId: string | null;
   log: GameMessage[];
   thefts: TheftEvent[];
@@ -263,5 +286,11 @@ export type GameAction =
   | { type: "buy-development" }
   | { type: "play-development"; cardId: string; resource?: Resource; resources?: Resources }
   | { type: "skip-roads" }
+  | { type: "gild-volcano"; tileId: string }
+  | { type: "cancel-volcano-gold" }
   | { type: "sabotage-route"; edgeId: string }
   | { type: "sabotage-building"; vertexId: string };
+
+export function hasDisasterHazards(state: Pick<GameState, "tornadoEnabled" | "lastEruption">): boolean {
+  return state.tornadoEnabled === true || state.lastEruption !== undefined;
+}

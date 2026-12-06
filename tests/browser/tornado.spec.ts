@@ -968,3 +968,224 @@ test("tornado switches to waterspout sea visuals and shudders a spared last sett
   await expect(token.locator(".board-tornado-token")).toHaveAttribute("data-tornado-surface", "sea");
   await expect(surface.locator(".board-tornado-hex-tint")).toHaveCount(1);
 });
+
+test("Reveal tornado location requires Fog and Tornado, renders over fog without uncovering terrain, and adapts to 320px and Japanese", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 680 });
+  await page.goto(deepLink({ ...DEFAULT_CUSTOM_MAP_CONFIG, fog: false, tornado: false }));
+  const dialog = await openCustomMapDialog(page);
+  const fogToggle = dialog.getByRole("checkbox", { name: "Fog", exact: true });
+  const tornadoToggle = dialog.getByRole("checkbox", { name: "Tornado", exact: true });
+  const revealToggle = dialog.getByRole("checkbox", { name: "Reveal tornado location", exact: true });
+
+  await expect(revealToggle).toBeDisabled();
+  await expect(revealToggle).not.toBeChecked();
+  await tornadoToggle.check();
+  await expect(revealToggle).toBeDisabled();
+  await fogToggle.check();
+  await expect(revealToggle).toBeEnabled();
+  await revealToggle.check();
+  await expect(revealToggle).toBeChecked();
+  // Disabling Fog clears and disables Reveal tornado location.
+  await fogToggle.uncheck();
+  await expect(revealToggle).toBeDisabled();
+  await expect(revealToggle).not.toBeChecked();
+  await fogToggle.check();
+  await revealToggle.check();
+  await dialog.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)).toBe(false);
+
+  // Start the Fog + Tornado + Reveal tornado location game and confirm the tornado appears over unexplored fog.
+  const setupTab = page.getByRole("button", { name: "Setup", exact: true });
+  if (await setupTab.isVisible()) await setupTab.click();
+  await page.getByRole("combobox", { name: "Human players", exact: true }).selectOption("3");
+  await seedBrowserRandom(page, 7);
+  await page.getByRole("button", { name: "Let's settle in", exact: true }).click();
+  await revealHand(page);
+  await showView(page, "board");
+  const surface = page.locator(".board-surface");
+  await expect(surface.locator("g[data-tornado-tile]")).toBeVisible();
+  await expect(surface.getByRole("img", { name: "Tornado in fog; location revealed", exact: true })).toBeVisible();
+  // Every tile stays hidden under fog; only the tornado's fog hex notes the tornado block.
+  await expect(surface.getByRole("img", { name: /Unexplored fog; terrain and number concealed/ })).toHaveCount(42);
+  await expect(surface.getByRole("img", { name: "Unexplored fog; terrain and number concealed, blocked by the tornado", exact: true })).toHaveCount(1);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)).toBe(false);
+
+  // Switch to Japanese and verify translated fog tornado label and Custom World deep-link round-trip.
+  await page.getByRole("button", { name: "Game", exact: true }).click();
+  await page.getByRole("combobox", { name: "Language", exact: true }).selectOption("ja");
+  await expect(surface.getByRole("img", { name: "霧の中に竜巻がいます（位置のみ公開）", exact: true })).toBeVisible();
+  await page.goto(`${deepLink(tornadoConfig(true))}&revealTornado=1`);
+  if (await page.getByRole("button", { name: "準備", exact: true }).isVisible()) {
+    await page.getByRole("button", { name: "準備", exact: true }).click();
+  }
+  await page.getByRole("button", { name: "マップをカスタマイズ", exact: true }).click();
+  const jaDialog = page.getByRole("dialog", { name: "マップをカスタマイズ", exact: true });
+  await expect(jaDialog.getByRole("checkbox", { name: "竜巻の位置を表示", exact: true })).toBeChecked();
+});
+
+test("buying and playing Blessing animates and differentiates buildings, Disaster Survivor (+3 VP) tracks losses, and Calm the storm removes the tornado permanently", { tag: "@desktop-only" }, async ({ page }) => {
+  test.slow();
+  const BLESSING_SEED = 117;
+  const config = tornadoConfig();
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.goto(deepLink(config));
+  await page.getByRole("combobox", { name: "Human players", exact: true }).selectOption("3");
+
+  const board = createBoard(seededRandom(TORNADO_MAP_CODE), "custom-world", config);
+  let state = createGame(PROFILES, lcgFromSeed(BLESSING_SEED), board, "custom-world", 12, config);
+
+  await seedBrowserRandom(page, BLESSING_SEED);
+  await page.getByRole("button", { name: "Let's settle in", exact: true }).click();
+
+  // Setup: tornado starts at tile-2 and moves to tile-22 on Jordan's Turn 2 roll of 7.
+  // Jordan (player-3) places on vertex-81 and vertex-30 + edge-56 (on tile-22);
+  // Sam (player-2) places on vertex-36 + edge-96 (on tile-22) and vertex-2, then adds edge-46 (3 losses on tile-22!).
+  const reservedVertices = new Set([
+    "vertex-81", "vertex-30", "vertex-36", "vertex-2",
+    ...board.edges.filter(edge => edge.vertexIds.some(id => ["vertex-81", "vertex-30", "vertex-36", "vertex-2"].includes(id))).flatMap(edge => edge.vertexIds),
+  ]);
+  let p3Round = 0;
+  let p2Round = 0;
+  while (state.phase.type.startsWith("setup")) {
+    await revealHand(page);
+    const actor = state.activePlayerId;
+    const legalVertices = legalSettlementVertices(state, actor);
+    let vertexId: string;
+    if (actor === "player-3") {
+      vertexId = p3Round === 0 ? "vertex-81" : "vertex-30";
+      p3Round++;
+    } else if (actor === "player-2") {
+      vertexId = p2Round === 0 ? "vertex-36" : "vertex-2";
+      p2Round++;
+    } else {
+      vertexId = legalVertices.find(id => !reservedVertices.has(id))!;
+    }
+    await page.getByRole("button", { name: `Place settlement at ${vertexId}`, exact: true }).click();
+    await page.getByRole("button", { name: "Confirm placement", exact: true }).click();
+    state = applyAction(state, actor, { type: "place-settlement", vertexId });
+
+    const legalRoads = legalRoadEdges(state, actor);
+    const edgeId = actor === "player-3" && p3Round === 2 ? "edge-56"
+      : actor === "player-2" && p2Round === 1 ? "edge-96"
+      : legalRoads[0]!;
+    await page.getByRole("button", { name: `Build road at ${edgeId}`, exact: true }).click();
+    const roadChoice = page.getByRole("button", { name: "Build road", exact: true });
+    if (await roadChoice.isVisible()) await roadChoice.click();
+    else await page.getByRole("button", { name: "Confirm placement", exact: true }).click();
+    state = applyAction(state, actor, { type: "place-road", edgeId });
+  }
+
+  // Turn 1 (Jordan = player-3): roll 2 for Gold on tile-8, pick 1 Grain, buy a development card (Blessing!).
+  await revealHand(page);
+  await chooseDice(page, [1, 1]);
+  await page.getByRole("button", { name: "Roll the dice", exact: true }).click();
+  await page.getByRole("button", { name: "Add Grain", exact: true }).click();
+  await page.getByRole("button", { name: "Collect 1 resource", exact: true }).click();
+  const buildSection = page.getByRole("region", { name: "Build a little bigger", exact: true });
+  const buildToggle = buildSection.getByRole("button", { name: "Build a little bigger", exact: true });
+  if (await buildToggle.count() > 0 && (await buildToggle.getAttribute("aria-expanded")) === "false") {
+    await buildToggle.click();
+  }
+  await buildSection.getByRole("button", { name: /^Buy a card\b/ }).click();
+  await page.getByRole("dialog", { name: "Buy a development card?", exact: true }).getByRole("button", { name: "Buy", exact: true }).click();
+
+  const handList = page.getByRole("region", { name: "Your development cards", exact: true });
+  await expect(handList).toContainText("Blessing");
+  await page.getByRole("button", { name: /^End turn/ }).click();
+
+  // Turn 1 (Sam = player-2): roll 4 (gives Jordan +1 Grain & +1 Wool from vertex-81) and build road edge-46 on tile-22.
+  await revealHand(page);
+  await chooseDice(page, [2, 2]);
+  await page.getByRole("button", { name: "Roll the dice", exact: true }).click();
+  const samBuildToggle = buildSection.getByRole("button", { name: "Build a little bigger", exact: true });
+  if (await samBuildToggle.count() > 0 && (await samBuildToggle.getAttribute("aria-expanded")) === "false") {
+    await samBuildToggle.click();
+  }
+  await buildSection.getByRole("button", { name: /^Build road / }).click();
+  await page.getByRole("button", { name: "Build road at edge-46", exact: true }).click();
+  const edge46Choice = page.getByRole("button", { name: "Build road", exact: true });
+  if (await edge46Choice.isVisible()) await edge46Choice.click();
+  else await page.getByRole("button", { name: "Confirm placement", exact: true }).click();
+  await page.getByRole("button", { name: /^End turn/ }).click();
+
+  // Turn 1 (Alex = player-1): roll harmless 5 and end turn.
+  await revealHand(page);
+  await chooseDice(page, [2, 3]);
+  await page.getByRole("button", { name: "Roll the dice", exact: true }).click();
+  await page.getByRole("button", { name: /^End turn/ }).click();
+
+  // Turn 2 (Jordan): play Blessing before rolling; verify activation animation and persistent building visuals + PlayerSeat badge.
+  await revealHand(page);
+  await handList.getByRole("button", { name: /Blessing/ }).click();
+  const developmentDialog = page.getByRole("dialog", { name: "A card up your sleeve", exact: true });
+  await expect(developmentDialog).toContainText("Grants permanent immunity against volcano eruptions and tornadoes for the rest of the game.");
+  await developmentDialog.getByRole("button", { name: "Confirm Blessing", exact: true }).click();
+
+  await expect(page.locator(".board-surface g[data-blessing-activation]")).toHaveCount(2);
+  await expect(page.locator('.board-surface g[data-blessed="true"]')).toHaveCount(2);
+  await expect(page.locator('.board-surface g[data-blessed="true"] .board-blessed-aura')).toHaveCount(2);
+  await expect(page.locator('.board-surface g[data-blessed="true"] .board-blessed-crest')).toHaveCount(2);
+  await expect(page.getByRole("img", { name: "Jordan's blessed settlement at vertex-81", exact: true })).toBeVisible();
+  await expect(page.getByRole("img", { name: "Jordan's blessed settlement at vertex-30", exact: true })).toBeVisible();
+  const jordanSeat = page.locator(".player-seat").filter({ hasText: "Jordan" });
+  const samSeat = page.locator(".player-seat").filter({ hasText: "Sam" });
+  await expect(jordanSeat.getByRole("img", { name: "Blessed against volcanoes and tornadoes", exact: true })).toBeVisible();
+
+  // Roll 7 (dice [5, 2]) sending the tornado to candidate index 4 = tile-22!
+  await chooseDice(page, [5, 2]);
+  await page.getByRole("button", { name: "Roll the dice", exact: true }).click();
+  await expect(page.locator(".board-surface g[data-tornado-tile]")).toHaveAttribute("data-tornado-tile", "tile-22");
+  // Jordan's blessed buildings stay intact with 0 disaster losses.
+  await expect(page.locator('.board-surface g[data-blessed="true"]')).toHaveCount(2);
+  await expect(jordanSeat.getByRole("img", { name: "0 pieces lost to disasters", exact: true })).toBeVisible();
+  // Sam lost 1 settlement + 2 roads = 3 pieces -> Disaster Survivor (+3 victory points) and score jumps from 2 to 4!
+  await expect(samSeat.getByRole("img", { name: "3 pieces lost to disasters", exact: true })).toBeVisible();
+  await expect(samSeat.getByRole("img", { name: "Disaster Survivor (+3 victory points)", exact: true })).toBeVisible();
+  await expect(samSeat.getByRole("group", { name: "Sam's victory points", exact: true })).toContainText("4");
+
+  // Complete robber move and advance to Turn 3 so Jordan can buy Calm the storm.
+  await page.getByRole("button", { name: "Move robber to grain 8", exact: true }).click();
+  await page.getByRole("button", { name: "Confirm placement", exact: true }).click();
+  await page.getByRole("button", { name: /^End turn/ }).click();
+
+  // Turn 2 Sam rolls 3 (Jordan gets +1 Ore + 1 Grain), Alex rolls 5.
+  await revealHand(page);
+  await chooseDice(page, [1, 2]);
+  await page.getByRole("button", { name: "Roll the dice", exact: true }).click();
+  await page.getByRole("button", { name: /^End turn/ }).click();
+  await revealHand(page);
+  await chooseDice(page, [2, 3]);
+  await page.getByRole("button", { name: "Roll the dice", exact: true }).click();
+  await page.getByRole("button", { name: /^End turn/ }).click();
+
+  // Turn 3 Jordan rolls 5, buys Calm the storm, then Sam & Alex roll 5.
+  await revealHand(page);
+  await chooseDice(page, [2, 3]);
+  await page.getByRole("button", { name: "Roll the dice", exact: true }).click();
+  await buildSection.getByRole("button", { name: /^Buy a card\b/ }).click();
+  await page.getByRole("dialog", { name: "Buy a development card?", exact: true }).getByRole("button", { name: "Buy", exact: true }).click();
+  await expect(handList).toContainText("Calm the storm");
+  await page.getByRole("button", { name: /^End turn/ }).click();
+
+  for (let step = 0; step < 2; step++) {
+    await revealHand(page);
+    await chooseDice(page, [2, 3]);
+    await page.getByRole("button", { name: "Roll the dice", exact: true }).click();
+    await page.getByRole("button", { name: /^End turn/ }).click();
+  }
+
+  // Turn 4 Jordan plays Calm the storm: tornado vanishes permanently, does not return on another 7, and Sam keeps Disaster Survivor (+3 VP).
+  await revealHand(page);
+  await handList.getByRole("button", { name: /Calm the storm/ }).click();
+  const calmDialog = page.getByRole("dialog", { name: "A card up your sleeve", exact: true });
+  await expect(calmDialog).toContainText("Permanently removes the tornado from the board for the rest of the game.");
+  await calmDialog.getByRole("button", { name: "Confirm Calm the storm", exact: true }).click();
+
+  await expect(page.locator(".board-surface g[data-tornado-tile]")).toHaveCount(0);
+  await expect(samSeat.getByRole("img", { name: "Disaster Survivor (+3 victory points)", exact: true })).toBeVisible();
+
+  await chooseDice(page, [5, 2]);
+  await page.getByRole("button", { name: "Roll the dice", exact: true }).click();
+  await expect(page.locator(".board-surface g[data-tornado-tile]")).toHaveCount(0);
+});
