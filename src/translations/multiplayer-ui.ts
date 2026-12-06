@@ -312,4 +312,5 @@ export const multiplayerUiTranslations = {
   "Cancel Golden alchemy": "火山黄金化をキャンセル",
   "Choose a volcano hex on the shared board": "共有ボードで火山タイルを選んでください",
   "Turn this volcano into gold?": "この火山を金鉱に変えますか？",
+  "Connecting to the shared board. If you are rejoining a disconnected seat, you will reconnect automatically.": "共有ボードに接続しています。切断された席に戻る場合は、自動的に再接続されます。",
 };

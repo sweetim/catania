@@ -4228,6 +4228,116 @@ test("a lost phone rejoins mid-game from the host's invitation without host admi
   await screenshot(host, testInfo, "midgame-invitation-rejoin");
 });
 
+test("a lost phone rejoins a 4-seat lobby or returned lobby without admission and replaces stale connections", { tag: "@desktop-only" }, async ({ multiplayer }, testInfo) => {
+  const host = await multiplayer.newPage("Host");
+  const invitation = await hostGame(host);
+  const phone = await multiplayer.newPage("Alex", true);
+  await requestSeat(phone, invitation, "Alex");
+  await host.getByRole("button", { name: "Admit Alex", exact: true }).click();
+  await expect(phone.getByRole("heading", { name: "Welcome, Alex.", exact: true })).toBeVisible();
+  await host.getByRole("button", { name: "Add computer", exact: true }).click();
+  await host.getByRole("button", { name: "Add computer", exact: true }).click();
+  await host.getByRole("button", { name: "Add computer", exact: true }).click();
+
+  const startGame = host.getByRole("button", { name: "Start game", exact: true });
+  await expect(startGame).toBeEnabled();
+  const originalSeat = (await latestSnapshot(phone)).playerId;
+
+  // Player leaves in a 4-seat lobby; the host shows disconnection and no Admit button.
+  await chooseGameOption(phone, "Leave room");
+  await phone.getByRole("dialog", { name: "Leave this room?", exact: true }).getByRole("button", { name: "Leave room", exact: true }).click();
+  await expect(phone.getByRole("link", { name: "Play across devices", exact: true })).toBeVisible();
+  await expect(host.getByRole("status").filter({ hasText: "seats filled" })).toContainText("Waiting for Alex to reconnect.");
+  await expect(startGame).toBeDisabled();
+  await expect(host.getByRole("button", { name: /^Admit / })).toHaveCount(0);
+
+  // Scanning the QR / opening the invitation in a fresh context (empty sessionStorage) reclaims the lobby seat automatically.
+  const rejoinLobby = await multiplayer.newPage("Rejoin lobby", true);
+  await requestSeat(rejoinLobby, invitation, "Alex");
+  await expect(rejoinLobby.getByRole("heading", { name: "Welcome, Alex.", exact: true })).toBeVisible();
+  await expect(rejoinLobby.getByText("Your seat is reserved. The host will start when everyone is connected.", { exact: true })).toBeVisible();
+  await expect(rejoinLobby.getByRole("heading", { name: "Waiting for admission", exact: true })).toHaveCount(0);
+  await expect(host.getByRole("button", { name: /^Admit / })).toHaveCount(0);
+  await expect(host.getByRole("status").filter({ hasText: "seats filled" })).not.toContainText("Waiting for Alex to reconnect.");
+  await expect(startGame).toBeEnabled();
+  await expect(host.getByRole("list", { name: "Players", exact: true }).getByRole("listitem")).toHaveCount(4);
+  expect((await latestSnapshot(rejoinLobby)).playerId).toBe(originalSeat);
+
+  // Starting and returning to the lobby also allows same-device stale-connection replacement and reconnect.
+  await startGame.click();
+  await expect(rejoinLobby.getByTestId("game-phase")).toBeVisible();
+  await chooseGameOption(host, "Return to lobby");
+  await host.getByRole("dialog", { name: "Return to the lobby?", exact: true }).getByRole("button", { name: "Return to lobby", exact: true }).click();
+  await expect(rejoinLobby.getByRole("heading", { name: "Welcome, Alex.", exact: true })).toBeVisible();
+
+  const zombieLobby = await multiplayer.newPage("Zombie lobby", true);
+  await requestSeat(zombieLobby, invitation, "Alex");
+  await expect(zombieLobby.getByRole("heading", { name: "Welcome, Alex.", exact: true })).toBeVisible();
+  await expect(rejoinLobby.getByRole("alert")).toContainText("This seat reconnected on another connection.");
+  await expect(startGame).toBeEnabled();
+  await expect(host.getByRole("button", { name: /^Admit / })).toHaveCount(0);
+
+  await startGame.click();
+  await expect(zombieLobby.getByLabel("Your hand and actions", { exact: true })).toBeVisible();
+  const zombieMidgame = await multiplayer.newPage("Zombie midgame", true);
+  await requestSeat(zombieMidgame, invitation, "Alex");
+  await expect(zombieMidgame.getByLabel("Your hand and actions", { exact: true })).toBeVisible();
+  await expect(zombieLobby.getByRole("alert")).toContainText("This seat reconnected on another connection.");
+  await expect(host.getByRole("status").filter({ hasText: "Alex disconnected" })).toHaveCount(0);
+  expect((await latestSnapshot(zombieMidgame)).playerId).toBe(originalSeat);
+  await screenshot(host, testInfo, "lobby-and-zombie-qr-rejoin");
+});
+
+for (const locale of ["en-US", "ja-JP"] as const) {
+  test(`phone connecting and closed lobby states avoid Waiting for admission at 320px in ${locale}`, async ({ multiplayer }, testInfo) => {
+    const host = await multiplayer.newPage(`Host-${locale}`);
+    const invitation = await hostGame(host);
+    const connectingPhone = await multiplayer.newPage(`Connecting-${locale}`, true, locale);
+    await connectingPhone.setViewportSize({ width: 320, height: 568 });
+    await connectingPhone.routeWebSocket(/\/peerjs\?/, route => {
+      route.onMessage(() => {});
+      route.send(JSON.stringify({ type: "OPEN" }));
+    });
+    const isJapanese = locale === "ja-JP";
+    const nameLabel = isJapanese ? "あなたの名前" : "Your name";
+    const connectLabel = isJapanese ? "ゲームに接続" : "Connect to game";
+    const expectedConnecting = isJapanese ? "ホストに接続中…" : "Connecting to the host...";
+    const expectedConnectingBody = isJapanese
+      ? "共有ボードに接続しています。切断された席に戻る場合は、自動的に再接続されます。"
+      : "Connecting to the shared board. If you are rejoining a disconnected seat, you will reconnect automatically.";
+    const waitingHeading = isJapanese ? "参加承認を待っています" : "Waiting for admission";
+    const closedHeading = isJapanese ? "ルームが閉じられました" : "Room closed";
+
+    await connectingPhone.goto(invitation);
+    await connectingPhone.getByLabel(nameLabel, { exact: true }).fill("Alex");
+    await connectingPhone.getByRole("button", { name: connectLabel, exact: true }).click();
+
+    await expect(connectingPhone.getByRole("heading", { name: expectedConnecting, exact: true })).toBeVisible();
+    await expect(connectingPhone.getByText(expectedConnectingBody, { exact: true })).toBeVisible();
+    await expect(connectingPhone.getByRole("heading", { name: waitingHeading, exact: true })).toHaveCount(0);
+    await noHorizontalOverflow(connectingPhone);
+    await screenshot(connectingPhone, testInfo, `phone-connecting-${locale}`);
+
+    const waitingPhone = await multiplayer.newPage(`Waiting-${locale}`, true, locale);
+    await waitingPhone.setViewportSize({ width: 320, height: 568 });
+    await waitingPhone.goto(invitation);
+    await waitingPhone.getByLabel(nameLabel, { exact: true }).fill("Sam");
+    await waitingPhone.getByRole("button", { name: connectLabel, exact: true }).click();
+    await expect(waitingPhone.getByRole("heading", { name: waitingHeading, exact: true })).toBeVisible();
+    await noHorizontalOverflow(waitingPhone);
+
+    await chooseGameOption(host, "Leave room");
+    await host.getByRole("dialog", { name: "Close this room?", exact: true }).getByRole("button", { name: "Leave room", exact: true }).click();
+    const closedDialog = waitingPhone.getByRole("dialog", { name: closedHeading, exact: true });
+    await expect(closedDialog).toBeVisible({ timeout: 10_000 });
+    await waitingPhone.keyboard.press("Escape");
+    await expect(closedDialog).toHaveCount(0);
+    await expect(waitingPhone.getByRole("heading", { name: closedHeading, exact: true })).toBeVisible();
+    await expect(waitingPhone.getByRole("heading", { name: waitingHeading, exact: true })).toHaveCount(0);
+    await expect(waitingPhone.getByRole("button", { name: isJapanese ? "名前を変更" : "Change name", exact: true })).toHaveCount(0);
+  });
+}
+
 test("phones start and reset without banners and still report returning to the lobby and room closure", { tag: "@desktop-only" }, async ({ multiplayer }, testInfo) => {
   const host = await multiplayer.newPage("Host");
   const invitation = await hostGame(host);

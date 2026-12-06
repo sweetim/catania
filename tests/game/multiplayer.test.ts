@@ -15,10 +15,11 @@ import type { MultiplayerSession, SessionView } from "../../src/multiplayer/type
 const secret = "invitation-secret";
 const names = ["Ada", "Grace", "Linus", "Margaret"];
 const resources = (values: Partial<Resources> = {}): Resources => ({ ...emptyResources(), ...values });
-function lobby(count = 3) {
+function lobby(count = 3, userIds: (string | undefined)[] = []) {
   const room = new HostRoom(secret);
   const credentials = names.slice(0, count).map((name, index) => {
-    room.join(`connection-${index + 1}`, { type: "join", name, secret });
+    const userId = userIds[index];
+    room.join(`connection-${index + 1}`, { type: "join", name, secret, ...(userId ? { userId } : {}) });
     return room.admit(`connection-${index + 1}`);
   });
   return { room, credentials };
@@ -399,6 +400,95 @@ describe("multiplayer admission and reconnect identity", () => {
     expect(() => room.join("twin", { type: "join", secret, name: "Ada" })).toThrow("rejoin their seat");
     room.join("fresh-linus", { type: "join", secret, name: "Linus" });
     expect(room.snapshot("fresh-linus").playerId).toBe("player-3");
+  });
+
+  test("a fresh device reclaims a disconnected lobby seat by profile id or exact name, including with 4 seats and after endGame", () => {
+    const { room, credentials } = lobby(2, ["profile-ada", "profile-grace"]);
+    room.addComputer();
+    room.addComputer();
+    expect(room.snapshot().players).toHaveLength(4);
+    room.disconnect("connection-1");
+
+    const reclaimedByProfile = room.join("fresh-ada", { type: "join", secret, name: "Ada's phone", userId: "profile-ada" });
+    expect(reclaimedByProfile.credential).toBeTruthy();
+    expect(reclaimedByProfile.credential).not.toBe(credentials[0]!);
+    expect(reclaimedByProfile.revokedConnectionId).toBeNull();
+    expect(room.snapshot("fresh-ada").playerId).toBe("player-1");
+    expect(room.snapshot("fresh-ada").players).toHaveLength(4);
+    expect(room.snapshot().pendingPlayers).toEqual([]);
+    expect(() => room.join("stale", { type: "join", secret, name: "Ada", credential: credentials[0]! })).toThrow("credential");
+
+    room.disconnect("fresh-ada");
+    const reclaimedByName = room.join("name-ada", { type: "join", secret, name: " ada " });
+    expect(reclaimedByName.credential).toBeTruthy();
+    expect(reclaimedByName.credential).not.toBe(reclaimedByProfile.credential);
+    expect(reclaimedByName.revokedConnectionId).toBeNull();
+    expect(room.snapshot("name-ada").playerId).toBe("player-1");
+    expect(room.snapshot().players.find(player => player.id === "player-1")).toMatchObject({ name: "Ada", connected: true });
+
+    room.start();
+    room.endGame();
+    room.disconnect("connection-2");
+    const reclaimedAfterReturn = room.join("fresh-grace", { type: "join", secret, name: "GRACE" });
+    expect(reclaimedAfterReturn.credential).toBeTruthy();
+    expect(reclaimedAfterReturn.credential).not.toBe(credentials[1]!);
+    expect(room.snapshot("fresh-grace").playerId).toBe("player-2");
+    expect(room.snapshot().pendingPlayers).toEqual([]);
+    expect(() => room.start()).not.toThrow();
+  });
+
+  test("a same-device rejoin replaces a connected zombie seat in lobby and mid-game while refusing name-only or mismatched-name takeovers", () => {
+    const { room, credentials } = lobby(2, ["profile-ada", "profile-grace"]);
+    room.addComputer();
+
+    expect(() => room.join("stranger-no-id", { type: "join", secret, name: "Ada" })).toThrow("different name");
+    expect(() => room.join("stranger-other-id", { type: "join", secret, name: "Ada", userId: "profile-eve" })).toThrow("different name");
+
+    room.join("wrong-name-same-device", { type: "join", secret, name: "Not Ada", userId: "profile-ada" });
+    expect(room.snapshot("wrong-name-same-device").playerId).toBeNull();
+    expect(room.snapshot("connection-1").playerId).toBe("player-1");
+    room.reject("wrong-name-same-device");
+
+    const lobbyZombieReclaim = room.join("zombie-lobby", { type: "join", secret, name: " ada ", userId: "profile-ada" });
+    expect(lobbyZombieReclaim.credential).toBeTruthy();
+    expect(lobbyZombieReclaim.credential).not.toBe(credentials[0]!);
+    expect(lobbyZombieReclaim.revokedConnectionId).toBe("connection-1");
+    expect(room.snapshot("zombie-lobby").playerId).toBe("player-1");
+    expect(room.snapshot("connection-1").playerId).toBeNull();
+    expect(room.snapshot().pendingPlayers).toEqual([]);
+    expect(() => room.join("old-cred", { type: "join", secret, name: "Ada", credential: credentials[0]! })).toThrow("credential");
+
+    room.start();
+    expect(() => room.join("stranger-game", { type: "join", secret, name: "Grace" })).toThrow("rejoin their seat");
+    expect(() => room.join("stranger-game-id", { type: "join", secret, name: "Grace", userId: "profile-eve" })).toThrow("rejoin their seat");
+    expect(() => room.join("wrong-name-game", { type: "join", secret, name: "Ada", userId: "profile-grace" })).toThrow("rejoin their seat");
+
+    const gameZombieReclaim = room.join("zombie-game", { type: "join", secret, name: " grace ", userId: "profile-grace" });
+    expect(gameZombieReclaim.credential).toBeTruthy();
+    expect(gameZombieReclaim.credential).not.toBe(credentials[1]!);
+    expect(gameZombieReclaim.revokedConnectionId).toBe("connection-2");
+    expect(room.snapshot("zombie-game").playerId).toBe("player-2");
+    expect(room.snapshot("connection-2").playerId).toBeNull();
+    expect(send(room, "connection-2", { type: "roll" }).error?.key).toContain("not bound");
+    expect(() => room.join("old-grace-cred", { type: "join", secret, name: "Grace", credential: credentials[1]! })).toThrow("credential");
+  });
+
+  test("a same-device rejoin replaces a stale pending lobby request while rejecting duplicate pending names from others", () => {
+    const room = new HostRoom(secret);
+    room.join("pending-1", { type: "join", secret, name: "Ada", userId: "profile-ada" });
+    expect(() => room.join("other-no-id", { type: "join", secret, name: "ADA" })).toThrow("different name");
+    expect(() => room.join("other-diff-id", { type: "join", secret, name: "Ada", userId: "profile-eve" })).toThrow("different name");
+
+    for (let index = 1; index < 16; index++) {
+      room.join(`filler-${index}`, { type: "join", secret, name: `Guest ${index}`, userId: `profile-guest-${index}` });
+    }
+    const replaced = room.join("pending-2", { type: "join", secret, name: "Ada", userId: "profile-ada" });
+    expect(replaced).toEqual({ credential: null, revokedConnectionId: "pending-1" });
+    expect(room.snapshot().pendingPlayers?.filter(player => player.name === "Ada")).toEqual([{ connectionId: "pending-2", name: "Ada" }]);
+    expect(() => room.admit("pending-1")).toThrow("no longer connected");
+    const credential = room.admit("pending-2");
+    expect(credential).toBeTruthy();
+    expect(room.snapshot("pending-2").playerId).toBe("player-1");
   });
 
   test("join messages accept an optional device profile id within token rules", () => {
@@ -2057,6 +2147,79 @@ test("host removal and renaming propagate while terminal clients clear revoked i
     else Reflect.deleteProperty(globalThis, "location");
     if (previousStorage) Object.defineProperty(globalThis, "sessionStorage", previousStorage);
     else Reflect.deleteProperty(globalThis, "sessionStorage");
+    mock.module("peerjs", () => ({ default: OriginalPeer }));
+  }
+});
+
+test("hostSession revokes stale zombie and pending connections on same-device credential-less rejoin", async () => {
+  const OriginalPeer = (await import("peerjs")).default;
+  class TestConnection extends EventEmitter {
+    open = true;
+    serialization = "binary";
+    messages: unknown[] = [];
+    send = mock((message: unknown) => { this.messages.push(message); });
+    close() { this.open = false; }
+  }
+  const peers: TestPeer[] = [];
+  class TestPeer extends EventEmitter {
+    open = true;
+    destroyed = false;
+    disconnected = false;
+    connections: TestConnection[] = [];
+    constructor() { super(); peers.push(this); }
+    connect() { const connection = new TestConnection(); this.connections.push(connection); return connection; }
+    destroy() { this.destroyed = true; }
+  }
+  const previousLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "https://catania.test", pathname: "/" } });
+  const hostViews: SessionView[] = [];
+  let host: MultiplayerSession | undefined;
+  mock.module("peerjs", () => ({ default: TestPeer }));
+  try {
+    const { hostSession } = await import("../../src/multiplayer/session");
+    host = hostSession(view => hostViews.push(view));
+    peers[0]!.emit("open");
+    const invitationParameters = new URLSearchParams(new URL(hostViews.at(-1)!.invitationUrl!).hash.slice(1));
+    const secret = invitationParameters.get("secret")!;
+
+    const firstPending = new TestConnection();
+    peers[0]!.emit("connection", firstPending);
+    firstPending.emit("data", { type: "join", secret, name: "Ada", userId: "profile-ada" });
+    expect(hostViews.at(-1)!.snapshot!.pendingPlayers).toHaveLength(1);
+
+    const replacementPending = new TestConnection();
+    peers[0]!.emit("connection", replacementPending);
+    replacementPending.emit("data", { type: "join", secret, name: "Ada", userId: "profile-ada" });
+    expect(firstPending.messages.at(-1)).toEqual({
+      type: "error",
+      terminal: true,
+      error: { key: "This seat reconnected on another connection. This old connection is no longer authorized." },
+    });
+    expect(hostViews.at(-1)!.snapshot!.pendingPlayers).toHaveLength(1);
+
+    const pendingConnectionId = hostViews.at(-1)!.snapshot!.pendingPlayers![0]!.connectionId;
+    host.admit(pendingConnectionId);
+    const admittedMessage = replacementPending.messages.find(message => parseServerMessage(message).type === "admitted");
+    expect(admittedMessage).toBeDefined();
+    const firstCredential = (admittedMessage as { credential: string }).credential;
+
+    const zombieReplacement = new TestConnection();
+    peers[0]!.emit("connection", zombieReplacement);
+    zombieReplacement.emit("data", { type: "join", secret, name: "Ada", userId: "profile-ada" });
+    expect(replacementPending.messages.at(-1)).toEqual({
+      type: "error",
+      terminal: true,
+      error: { key: "This seat reconnected on another connection. This old connection is no longer authorized." },
+    });
+    const newAdmitted = zombieReplacement.messages.find(message => parseServerMessage(message).type === "admitted") as { credential: string } | undefined;
+    expect(newAdmitted?.credential).toBeTruthy();
+    expect(newAdmitted?.credential).not.toBe(firstCredential);
+    const latestSnapshotMessage = zombieReplacement.messages.map(message => parseServerMessage(message)).reverse().find(message => message.type === "snapshot");
+    expect(latestSnapshotMessage?.type === "snapshot" && latestSnapshotMessage.snapshot.playerId).toBe("player-1");
+  } finally {
+    host?.close();
+    if (previousLocation) Object.defineProperty(globalThis, "location", previousLocation);
+    else Reflect.deleteProperty(globalThis, "location");
     mock.module("peerjs", () => ({ default: OriginalPeer }));
   }
 });
