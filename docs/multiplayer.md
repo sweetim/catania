@@ -310,14 +310,18 @@ phones can reclaim their existing seats while the original host remains open;
 there is no mid-game replacement player.
 
 A phone that lost its credential entirely (closed progressive-web-app session,
-cleared storage, a new tab, or a different device) can still rejoin a running
-game: the host opens **Game > Show invitation** on the shared board to display
-the room's QR code and invitation link again, and the phone joins with its name
-as usual. When the joining phone's device profile id or entered name matches a
-**disconnected** human seat, the host reclaims that seat for it automatically
-and issues a fresh seat credential; the previous credential stops working. An
+cleared storage, a new tab, or a different device) can still rejoin both the
+lobby (including when all four seats are filled or after returning to the lobby)
+and a running game: the host displays the room's QR code and invitation link
+in the lobby or via **Game > Show invitation** during play, and the phone joins
+with its name as usual. When the joining phone's device profile id or entered
+name matches a **disconnected** human seat, the host reclaims that seat for it
+automatically without needing host admission again and issues a fresh seat
+credential; the previous credential stops working. Scanning or reopening the
+invitation from the same device profile and name also replaces a stale or
+half-open connection automatically and revokes the previous connection. An
 unrelated phone whose profile and name match no disconnected seat is refused
-until the host returns the room to the lobby.
+after the game starts until the host returns the room to the lobby.
 
 Removing a human from the lobby revokes their seat credential. Their phone receives
 a removal notice and stops retrying automatically; **Reconnect** requests fresh

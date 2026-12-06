@@ -1593,7 +1593,18 @@ export function MultiplayerApp() {
               <div className="lobby-players-heading">
                 {host && <p className="eyebrow">{translateText("At the table")}</p>}
                 <div className="mt-1 flex flex-wrap items-center gap-2.5">
-                  <h2 className="break-words font-serif text-2xl">{snapshot?.playerId ? translateText("Welcome, {name}.", { name: snapshot.players.find(player => player.id === snapshot.playerId)!.name }) : translateText(host ? "Who is joining?" : view.status === "disconnected" ? "Not connected" : "Waiting for admission")}</h2>
+                  <h2 className="break-words font-serif text-2xl">
+                    {snapshot?.playerId
+                      ? translateText("Welcome, {name}.", { name: snapshot.players.find(player => player.id === snapshot.playerId)!.name })
+                      : host
+                        ? translateText("Who is joining?")
+                        : match(view.status)
+                          .with("connecting", () => translateText("Connecting to the host..."))
+                          .with("disconnected", () => translateText("Not connected"))
+                          .with("closed", () => translateText("Room closed"))
+                          .with("connected", () => translateText("Waiting for admission"))
+                          .exhaustive()}
+                  </h2>
                   {!host && !snapshot?.playerId && view.status === "connected" && (
                     <span className="waiting-dots" aria-hidden="true" title={translateText("Waiting for host")}>
                       <span /><span /><span />
@@ -1609,8 +1620,19 @@ export function MultiplayerApp() {
                   </button>
                 </div>
               )}
-              {!host && <p className="my-4 text-sm leading-6 text-muted">{translateText(snapshot?.playerId ? "Your seat is reserved. The host will start when everyone is connected." : view.status === "disconnected" ? "Reconnect to request admission, or change your name before trying again." : "Ask the host to admit your name on the shared screen. Your hand will appear here when the game starts.")}</p>}
-              {!host && !snapshot?.playerId && <button className="button-secondary" onClick={() => { session.current?.close(); session.current = null; setView(null); }}>{translateText("Change name")}</button>}
+              {!host && (
+                <p className="my-4 text-sm leading-6 text-muted">
+                  {snapshot?.playerId
+                    ? translateText("Your seat is reserved. The host will start when everyone is connected.")
+                    : match(view.status)
+                      .with("connecting", () => translateText("Connecting to the shared board. If you are rejoining a disconnected seat, you will reconnect automatically."))
+                      .with("disconnected", () => translateText("Reconnect to request admission, or change your name before trying again."))
+                      .with("closed", () => translateText("The host closed this room. Start a new room or return home to keep playing."))
+                      .with("connected", () => translateText("Ask the host to admit your name on the shared screen. Your hand will appear here when the game starts."))
+                      .exhaustive()}
+                </p>
+              )}
+              {!host && !snapshot?.playerId && view.status !== "closed" && <button className="button-secondary" onClick={() => { session.current?.close(); session.current = null; setView(null); }}>{translateText("Change name")}</button>}
               {snapshot && <>
                 <div
                   id="lobby-readiness"

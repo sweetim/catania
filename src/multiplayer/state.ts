@@ -234,24 +234,40 @@ export class HostRoom {
     }
     requireRoom(validName(message.name), "Choose a name with 1 to 20 characters and no control characters.");
     const name = message.name.trim().normalize("NFC");
-    if (this.game) {
-      // The phone lost its seat credential (fresh PWA session, new tab, cleared storage).
-      // A matching device profile id, or the exact name of a disconnected human seat, reclaims
-      // that seat with a fresh credential; the host model stays the trust anchor.
-      const disconnected = this.seats.filter(seat => seat.player.control === "human" && seat.connectionId === null);
-      const seat = disconnected.find(seat => message.userId && seat.userId === message.userId)
-        ?? disconnected.find(seat => seat.player.name.toLowerCase() === name.toLowerCase());
-      requireRoom(seat, "This game has started. Only a disconnected player's device can rejoin their seat.");
-      seat.credential = generateIdentifier();
-      seat.userId = message.userId ?? seat.userId;
-      seat.connectionId = connectionId;
+    const lowercaseName = name.toLowerCase();
+    // A phone that lost its seat credential (QR scan in a new tab, fresh PWA session, cleared
+    // storage) reclaims a disconnected human seat by device profile id or exact name in both the
+    // lobby and a running game. A still-open connection from the same device profile and seat
+    // name is replaced synchronously so a stale half-open WebRTC channel cannot block rejoining.
+    const disconnected = this.seats.filter(seat => seat.player.control === "human" && seat.connectionId === null);
+    const reclaimable = disconnected.find(seat => message.userId && seat.userId === message.userId)
+      ?? disconnected.find(seat => seat.player.name.toLowerCase() === lowercaseName)
+      ?? (message.userId
+        ? this.seats.find(seat => seat.player.control === "human" && seat.userId === message.userId && seat.player.name.toLowerCase() === lowercaseName)
+        : undefined);
+    if (reclaimable) {
+      const revokedConnectionId = reclaimable.connectionId;
+      reclaimable.credential = generateIdentifier();
+      reclaimable.userId = message.userId ?? reclaimable.userId;
+      reclaimable.connectionId = connectionId;
       this.version++;
-      return { credential: seat.credential, revokedConnectionId: null };
+      return { credential: reclaimable.credential, revokedConnectionId };
     }
+    requireRoom(!this.game, "This game has started. Only a disconnected player's device can rejoin their seat.");
     requireRoom(this.seats.length < 4, "The room already has four players.");
+    const stalePending = message.userId
+      ? [...this.waiting.entries()].find(([, entry]) => entry.userId === message.userId && entry.name.toLowerCase() === lowercaseName)
+      : undefined;
+    if (stalePending) {
+      const [revokedConnectionId] = stalePending;
+      this.waiting.delete(revokedConnectionId);
+      this.waiting.set(connectionId, { name, userId: message.userId ?? null });
+      this.version++;
+      return { credential: null, revokedConnectionId };
+    }
     requireRoom(this.waiting.size < 16, "The host has too many pending requests. Try again later.");
     const names = [...this.seats.map(seat => seat.player.name), ...[...this.waiting.values()].map(entry => entry.name)];
-    requireRoom(!names.some(other => other.toLowerCase() === name.toLowerCase()), "Choose a different name; that name is already in the room.");
+    requireRoom(!names.some(other => other.toLowerCase() === lowercaseName), "Choose a different name; that name is already in the room.");
     this.waiting.set(connectionId, { name, userId: message.userId ?? null });
     this.version++;
     return { credential: null, revokedConnectionId: null };
