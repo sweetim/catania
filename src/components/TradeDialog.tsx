@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { emptyResources, getTradeRatio, RESOURCES, resourceTotal } from "../game/engine";
 import type { Board, GameAction, Player, Resource, Resources, TradeOffer } from "../game/types";
 import { resourceName } from "../i18n";
@@ -40,16 +40,20 @@ export function TradeDialog({
   const translateText = useTranslation(gameplayTranslations);
   const [tradeMode, setTradeMode] = useState<"bank" | "players">(() => initialOffer ? "players" : initialMode);
   const [playerTradeMode, setPlayerTradeMode] = useState<"request" | "offer">(() => initialOffer?.give ? "offer" : "request");
+  const tradeRatios = useMemo(
+    () => Object.fromEntries(RESOURCES.map(resource => [resource, getTradeRatio(game, player.id, resource)])) as Record<Resource, number>,
+    [game, player.id],
+  );
   const [giveResource, setGiveResource] = useState<Resource>(() =>
-    RESOURCES.find(resource => player.resources[resource] >= getTradeRatio(game, player.id, resource)) ?? "wood",
+    RESOURCES.find(resource => player.resources[resource] >= tradeRatios[resource]) ?? "wood",
   );
   const [receiveResource, setReceiveResource] = useState<Resource>(() => {
-    const initialGive = RESOURCES.find(resource => player.resources[resource] >= getTradeRatio(game, player.id, resource)) ?? "wood";
+    const initialGive = RESOURCES.find(resource => player.resources[resource] >= tradeRatios[resource]) ?? "wood";
     return RESOURCES.find(resource => resource !== initialGive && game.bank[resource] > 0) ?? (initialGive === "brick" ? "wood" : "brick");
   });
   const [giveResources, setGiveResources] = useState(() => ({ ...(initialOffer?.give ?? emptyResources()) }));
   const [receiveResources, setReceiveResources] = useState(() => ({ ...(initialOffer?.receive ?? emptyResources()) }));
-  const ratio = getTradeRatio(game, player.id, giveResource);
+  const ratio = tradeRatios[giveResource];
   const canExchange = giveResource !== receiveResource &&
     player.resources[giveResource] >= ratio && game.bank[receiveResource] > 0;
 
@@ -97,9 +101,9 @@ export function TradeDialog({
                   action="Give"
                   count={player.resources[resource]}
                   countLabel="In hand"
-                  caption={`${getTradeRatio(game, player.id, resource)}:1`}
+                  caption={`${tradeRatios[resource]}:1`}
                   selected={giveResource === resource}
-                  disabled={player.resources[resource] < getTradeRatio(game, player.id, resource)}
+                  disabled={player.resources[resource] < tradeRatios[resource]}
                   onClick={() => setGiveResource(resource)}
                 />
               ))}

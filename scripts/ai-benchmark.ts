@@ -44,13 +44,18 @@ function playGame(
   const counts = new Map(state.players.map(player => [player.name, new Map<string, number>()]));
   while (!state.winnerId && steps < 5000) {
     const now = 1_000_000 + steps;
-    const decision = state.players
-      .map(player => ({ player, action: chooser(player.name)(state, player.id, now) }))
-      .find(decision => decision.action);
+    let decision: { player: (typeof state.players)[number]; action: NonNullable<ReturnType<Chooser>> } | null = null;
+    for (const player of state.players) {
+      const action = chooser(player.name)(state, player.id, now);
+      if (action) {
+        decision = { player, action };
+        break;
+      }
+    }
     if (!decision) throw new Error(`Seed ${seed} (${variant}) deadlocked at step ${steps}, phase ${state.phase.type}`);
-    state = applyAction(state, decision.player.id, decision.action!, random, now);
+    state = applyAction(state, decision.player.id, decision.action, random, now);
     const playerCounts = counts.get(decision.player.name)!;
-    playerCounts.set(decision.action!.type, (playerCounts.get(decision.action!.type) ?? 0) + 1);
+    playerCounts.set(decision.action.type, (playerCounts.get(decision.action.type) ?? 0) + 1);
     steps++;
   }
   if (!state.winnerId) return null;

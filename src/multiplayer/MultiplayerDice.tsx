@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { ResourceCard } from "../components/GameUi";
 import { Dice } from "../components/RollSummary";
 import { RESOURCES } from "../game/engine";
@@ -41,7 +41,7 @@ export function useDiceRollAnimation(rollIdentity: string | null): boolean {
   return rollIdentity !== null && rollingIdentity === rollIdentity;
 }
 
-export function SharedBoardDice({ game }: { game: PublicGame }) {
+export const SharedBoardDice = memo(function SharedBoardDice({ game }: { game: PublicGame }) {
   const translateText = useTranslation(multiplayerUiTranslations);
   const dice = game.dice;
   const rollIdentity = dice ? `${game.gameId}:${game.turnNumber}:${game.activePlayerId}:${dice[0]}:${dice[1]}` : null;
@@ -58,9 +58,9 @@ export function SharedBoardDice({ game }: { game: PublicGame }) {
       <Dice key={rollIdentity} dice={dice} rolling={rolling} />
     </div>
   );
-}
+});
 
-export function MultiplayerDice({ game, gains, rollSettled = false }: {
+export const MultiplayerDice = memo(function MultiplayerDice({ game, gains, rollSettled = false }: {
   game: PublicGame;
   gains?: Resources | null;
   rollSettled?: boolean;
@@ -121,4 +121,4 @@ export function MultiplayerDice({ game, gains, rollSettled = false }: {
       </section>
     </>
   );
-}
+});

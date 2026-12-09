@@ -31,19 +31,26 @@ function installHeadLinks() {
 
 function registerServiceWorker() {
   if (process.env.NODE_ENV !== "production" || !("serviceWorker" in navigator)) return;
-  window.addEventListener("load", () => {
+  const startRegistration = () => {
     navigator.serviceWorker
       .register("/sw.js")
       .then((registration) =>
         navigator.serviceWorker.ready.then(() => {
           // The first page load bypassed the worker; hand it the loaded asset URLs to cache.
-          const urls = [window.location.href, ...performance.getEntriesByType("resource").map((entry) => entry.name)]
-            .map((url) => new URL(url, window.location.href))
-            .filter((url) => url.origin === window.location.origin && !url.pathname.startsWith("/api/"))
-            .map((url) => url.href);
+          const documentUrl = `${window.location.origin}${window.location.pathname}`;
+          const urls = [
+            ...new Set(
+              [documentUrl, ...performance.getEntriesByType("resource").map((entry) => entry.name)]
+                .map((url) => new URL(url, window.location.href))
+                .filter((url) => url.origin === window.location.origin && !url.pathname.startsWith("/api/"))
+                .map((url) => url.href),
+            ),
+          ];
           registration.active?.postMessage({ type: "CACHE_URLS", urls });
         }),
       )
       .catch((error) => console.error("Service worker registration failed:", error));
-  });
+  };
+  if (document.readyState === "complete") startRegistration();
+  else window.addEventListener("load", startRegistration, { once: true });
 }

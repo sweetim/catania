@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ComponentRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ComponentRef } from "react";
 import { Modal, Pressable, StyleSheet, Text, View } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { StatusBar } from "expo-status-bar";
@@ -12,6 +12,10 @@ import { CATANIA_WEB_BUNDLE_HTML } from "./generated/webBundle";
 const WEB_ORIGIN = "https://catania.timx.co";
 const DEFAULT_URL = `${WEB_ORIGIN}/`;
 const PAPER_BACKGROUND = "#f6f3eb";
+const BARCODE_SCANNER_SETTINGS: ComponentProps<typeof CameraView>["barcodeScannerSettings"] = {
+  barcodeTypes: ["qr"],
+};
+const INVALID_NOTICE_THROTTLE_MILLISECONDS = 1000;
 
 type ScannerLanguage = "en" | "ja";
 type ScannerNoticeKind = "scanning" | "invalid";
@@ -82,28 +86,38 @@ function normalizeDeepLinkUrl(incomingUrl: string): string | null {
 function CataniaMobileShell() {
   const webViewReference = useRef<ComponentRef<typeof WebView>>(null);
   const [currentUrl, setCurrentUrl] = useState<string>(DEFAULT_URL);
+  const currentUrlReference = useRef<string>(DEFAULT_URL);
+  const [initialUrlReady, setInitialUrlReady] = useState<boolean>(false);
   const [reloadKey, setReloadKey] = useState<number>(0);
   const [scannerVisible, setScannerVisible] = useState<boolean>(false);
   const [scannerLanguage, setScannerLanguage] = useState<ScannerLanguage>("en");
   const [scannerNoticeKind, setScannerNoticeKind] = useState<ScannerNoticeKind>("scanning");
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   const hasScannedReference = useRef<boolean>(false);
+  const lastInvalidScanTimestampReference = useRef<number>(0);
   const scannerCopy = SCANNER_COPY[scannerLanguage];
 
   const navigateOffline = useCallback((targetUrl: string) => {
+    if (targetUrl === currentUrlReference.current) return;
+    currentUrlReference.current = targetUrl;
     setCurrentUrl(targetUrl);
     setReloadKey((previousKey) => previousKey + 1);
   }, []);
 
   useEffect(() => {
     let active = true;
-    void Linking.getInitialURL().then((initialUrl) => {
-      if (!active || !initialUrl) return;
-      const normalized = normalizeDeepLinkUrl(initialUrl);
-      if (normalized && normalized !== DEFAULT_URL) {
-        navigateOffline(normalized);
-      }
-    });
+    void Linking.getInitialURL()
+      .then((initialUrl) => {
+        if (!active || !initialUrl) return;
+        const normalized = normalizeDeepLinkUrl(initialUrl);
+        if (normalized && normalized !== currentUrlReference.current) {
+          navigateOffline(normalized);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setInitialUrlReady(true);
+      });
 
     const subscription = Linking.addEventListener("url", ({ url }) => {
       const normalized = normalizeDeepLinkUrl(url);
@@ -128,6 +142,7 @@ function CataniaMobileShell() {
 
   const openScanner = useCallback(async (language: ScannerLanguage = "en") => {
     hasScannedReference.current = false;
+    lastInvalidScanTimestampReference.current = 0;
     setScannerLanguage(language);
     setScannerNoticeKind("scanning");
     if (!cameraPermission?.granted) {
@@ -141,7 +156,11 @@ function CataniaMobileShell() {
       if (hasScannedReference.current) return;
       const invitationUrl = parseInvitationToAppUrl(result.data);
       if (!invitationUrl) {
-        setScannerNoticeKind("invalid");
+        const now = Date.now();
+        if (now - lastInvalidScanTimestampReference.current >= INVALID_NOTICE_THROTTLE_MILLISECONDS) {
+          lastInvalidScanTimestampReference.current = now;
+          setScannerNoticeKind((previous) => (previous === "invalid" ? previous : "invalid"));
+        }
         return;
       }
       hasScannedReference.current = true;
@@ -196,24 +215,33 @@ function CataniaMobileShell() {
     [currentUrl, navigateOffline],
   );
 
+  const webViewSource = useMemo(
+    () => ({ html: CATANIA_WEB_BUNDLE_HTML, baseUrl: currentUrl }),
+    [currentUrl],
+  );
+
   return (
     <SafeAreaView style={styles.container} edges={["top", "left", "right", "bottom"]}>
       <StatusBar style="dark" />
-      <WebView
-        ref={webViewReference}
-        key={reloadKey}
-        source={{ html: CATANIA_WEB_BUNDLE_HTML, baseUrl: currentUrl }}
-        style={styles.webView}
-        originWhitelist={["*"]}
-        javaScriptEnabled
-        domStorageEnabled
-        allowsInlineMediaPlayback
-        mediaPlaybackRequiresUserAction={false}
-        bounces={false}
-        overScrollMode="never"
-        onMessage={handleWebViewMessage}
-        onShouldStartLoadWithRequest={handleShouldStartLoadWithRequest}
-      />
+      {initialUrlReady ? (
+        <WebView
+          ref={webViewReference}
+          key={reloadKey}
+          source={webViewSource}
+          style={styles.webView}
+          originWhitelist={["*"]}
+          javaScriptEnabled
+          domStorageEnabled
+          allowsInlineMediaPlayback
+          mediaPlaybackRequiresUserAction={false}
+          bounces={false}
+          overScrollMode="never"
+          onMessage={handleWebViewMessage}
+          onShouldStartLoadWithRequest={handleShouldStartLoadWithRequest}
+        />
+      ) : (
+        <View style={styles.webView} />
+      )}
 
       <Modal visible={scannerVisible} animationType="slide" onRequestClose={closeScanner}>
         <SafeAreaView style={styles.scannerContainer} edges={["top", "left", "right", "bottom"]}>
@@ -226,12 +254,14 @@ function CataniaMobileShell() {
 
           {cameraPermission?.granted ? (
             <View style={styles.cameraFrame}>
-              <CameraView
-                style={StyleSheet.absoluteFill}
-                facing="back"
-                barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
-                onBarcodeScanned={handleBarcodeScanned}
-              />
+              {scannerVisible && (
+                <CameraView
+                  style={StyleSheet.absoluteFill}
+                  facing="back"
+                  barcodeScannerSettings={BARCODE_SCANNER_SETTINGS}
+                  onBarcodeScanned={handleBarcodeScanned}
+                />
+              )}
             </View>
           ) : (
             <View style={styles.permissionBox}>

@@ -1,5 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { match } from "ts-pattern";
+import { RESOURCES } from "../game/engine";
 import type { DevelopmentKind, Player, Resource, Resources } from "../game/types";
 import { resourceName } from "../i18n";
 import { useLanguage, useTranslation } from "../localization";
@@ -222,7 +223,7 @@ export function DevelopmentCardIcon({ kind }: { kind: DevelopmentKind }) {
   );
 }
 
-export function BankSupply({ resources, developmentCards }: { resources: Resources; developmentCards: number }) {
+export const BankSupply = memo(function BankSupply({ resources, developmentCards }: { resources: Resources; developmentCards: number }) {
   const theme = useBoardTheme();
   const { language } = useLanguage();
   const translateText = useTranslation(gameplayTranslations);
@@ -233,18 +234,16 @@ export function BankSupply({ resources, developmentCards }: { resources: Resourc
   useEffect(() => {
     const previous = previousReference.current;
     if (previous) {
-      const nextChanges: Partial<Record<Resource, number>> = {};
-      let anyResourceChanged = false;
-      for (const resource of Object.keys(RESOURCE_NAMES) as Resource[]) {
+      const changedKeys: Resource[] = [];
+      for (const resource of RESOURCES) {
         if (resources[resource] !== previous.resources[resource]) {
-          nextChanges[resource] = Date.now();
-          anyResourceChanged = true;
+          changedKeys.push(resource);
         }
       }
-      if (anyResourceChanged) {
+      if (changedKeys.length > 0) {
         setChangedResources(current => {
           const updated = { ...current };
-          for (const resource of Object.keys(nextChanges) as Resource[]) {
+          for (const resource of changedKeys) {
             updated[resource] = (current[resource] ?? 0) + 1;
           }
           return updated;
@@ -261,7 +260,7 @@ export function BankSupply({ resources, developmentCards }: { resources: Resourc
     <section className="bank-tray" aria-label={translateText("Resource bank")}>
       <h2 className="eyebrow">{translateText("Bank")}</h2>
       <ul className="bank-supply" aria-label={translateText("Bank resources")}>
-        {(Object.keys(RESOURCE_NAMES) as Resource[]).map(resource => {
+        {RESOURCES.map(resource => {
           const count = resources[resource];
           const generation = changedResources[resource] ?? 0;
           return (
@@ -286,7 +285,7 @@ export function BankSupply({ resources, developmentCards }: { resources: Resourc
       </span>
     </section>
   );
-}
+});
 
 export function Dialog({
   title,

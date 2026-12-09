@@ -1,4 +1,6 @@
 import {
+  memo,
+  useCallback,
   useEffect,
   useEffectEvent,
   useId,
@@ -265,6 +267,8 @@ const SETTLEMENT_SILHOUETTE_PATH =
 
 const CITY_SILHOUETTE_PATH =
   "M-16.5 10.5V-1.8H-18.2L-8-12.6-1.8-15.5.5-13.1V-19.7H3.1V-16.8H4.7V-19.7H7.3V-16.8H8.9V-19.7H11.5L13.6-20.7V-18L15.6-18.9V-21.6L17.7-22.6V7.6L11.5 10.5Z";
+
+const EMPTY_STRING_LIST: string[] = [];
 
 const BLESSING_SPARKLE_OFFSETS = [
   { horizontal: -21, vertical: -6, delay: 0, size: 0.85 },
@@ -541,7 +545,7 @@ function BlessedSanctuaryDome({
   );
 }
 
-function BoardBuildingPiece({
+const BoardBuildingPiece = memo(function BoardBuildingPiece({
   kind,
   playerColor,
   playerLabel,
@@ -844,9 +848,9 @@ function BoardBuildingPiece({
       </>
     ))
     .exhaustive();
-}
+});
 
-function NumberToken({ x, y, number, matchesRoll, blocked, blockedShake = false, popIn = false, illustrationId }: {
+const NumberToken = memo(function NumberToken({ x, y, number, matchesRoll, blocked, blockedShake = false, popIn = false, illustrationId }: {
   x: number;
   y: number;
   number: number;
@@ -919,7 +923,246 @@ function NumberToken({ x, y, number, matchesRoll, blocked, blockedShake = false,
       </g>
     </g>
   );
-}
+});
+
+const BoardTerrainHex = memo(function BoardTerrainHex({
+  tile,
+  points,
+  theme,
+  terrainLabel,
+  description,
+  number,
+  matchesRoll,
+  blocked,
+  raised,
+  tileElevation,
+  peekingThisTile,
+  fogRevealVeilKey,
+  gildKey,
+  hexShake,
+  hexTintAnimating,
+  tornadoLandingDelayStyle,
+  robberHere,
+  tornadoHere,
+  selectedHighlight,
+  blockedShake,
+  illustrationId,
+  tornadoShakeKey,
+  tornadoTintKey,
+  onMotionComplete,
+  onFogLiftComplete,
+}: {
+  tile: Tile;
+  points: string;
+  theme: ReturnType<typeof useBoardTheme>;
+  terrainLabel: string;
+  description: string;
+  number: number | null;
+  matchesRoll: boolean;
+  blocked: boolean;
+  raised: boolean;
+  tileElevation: number;
+  peekingThisTile: boolean;
+  fogRevealVeilKey: string | null;
+  gildKey: string | null;
+  hexShake: boolean;
+  hexTintAnimating: boolean;
+  tornadoLandingDelayStyle?: CSSProperties;
+  robberHere: boolean;
+  tornadoHere: boolean;
+  selectedHighlight: boolean;
+  blockedShake: boolean;
+  illustrationId: string;
+  tornadoShakeKey: string | null;
+  tornadoTintKey: string | null;
+  onMotionComplete: (key: string) => void;
+  onFogLiftComplete: (veilKey: string) => void;
+}) {
+  const terrain = theme.terrain[tile.terrain];
+  const isSeaTile = tile.terrain === "sea";
+  return (
+    <g
+      className={`terrain-hex${raised ? " terrain-hex-raised" : ""}${hexShake ? " board-tornado-hex-shake" : ""}`}
+      transform={raised ? `translate(0 ${-tileElevation})` : undefined}
+      style={hexShake ? tornadoLandingDelayStyle : undefined}
+      pointerEvents="none"
+      role="img"
+      aria-label={description}
+      onAnimationEnd={hexShake ? event => {
+        if (tornadoShakeKey && event.animationName === "board-tornado-hex-shake") onMotionComplete(tornadoShakeKey);
+      } : undefined}
+    >
+      {!isSeaTile && tile.terrain !== "fog" && <polygon
+        points={points}
+        transform={`translate(0 ${3 + (raised ? tileElevation : 0)})`}
+        fill="#5c4d33"
+        stroke="#5c4d33"
+        strokeWidth="2.8"
+        strokeLinejoin="round"
+        opacity={raised ? "0.72" : "0.34"}
+        pointerEvents="none"
+      />}
+      <polygon
+        points={points}
+        fill={terrain.fill}
+        stroke={theme.border}
+        strokeWidth={isSeaTile ? "1.6" : "2.7"}
+        strokeLinejoin="round"
+      />
+      <polygon
+        points={points}
+        fill={`url(#${illustrationId}-texture)`}
+        pointerEvents="none"
+      />
+      <polygon
+        points={points}
+        fill={`url(#${illustrationId}-${isSeaTile ? "sea-light" : "hex-light"})`}
+        pointerEvents="none"
+      />
+      <g transform={`translate(${tile.x} ${tile.y})`}>
+        <TerrainArtwork
+          terrain={tile.terrain}
+          theme={theme}
+          clipPathId={`${illustrationId}-hex-clip`}
+        />
+      </g>
+      {!isSeaTile && tile.terrain !== "fog" && (
+        <polygon
+          points={points}
+          transform={`translate(${tile.x} ${tile.y}) scale(0.935) translate(${-tile.x} ${-tile.y})`}
+          fill="none"
+          stroke="#fffdf6"
+          strokeOpacity="0.38"
+          strokeWidth="1.2"
+          strokeLinejoin="round"
+          pointerEvents="none"
+        />
+      )}
+      {robberHere && (
+        <polygon
+          points={points}
+          fill="#1c2a24"
+          fillOpacity="0.22"
+          pointerEvents="none"
+        />
+      )}
+      {tornadoHere && (
+        <polygon
+          className={hexTintAnimating ? "board-tornado-hex-tint" : undefined}
+          style={hexTintAnimating ? tornadoLandingDelayStyle : undefined}
+          points={points}
+          fill={isSeaTile ? "#133345" : "#233540"}
+          fillOpacity={isSeaTile ? "0.18" : "0.2"}
+          pointerEvents="none"
+          onAnimationEnd={hexTintAnimating ? event => {
+            if (tornadoTintKey && event.animationName === "board-tornado-hex-tint") onMotionComplete(tornadoTintKey);
+          } : undefined}
+        />
+      )}
+      {!isSeaTile && (
+        <text
+          x={tile.x}
+          y={tile.y + 42.5}
+          textAnchor="middle"
+          fill={terrain.ink}
+          fillOpacity="0.9"
+          fontSize="6.8"
+          fontWeight="700"
+          letterSpacing="1.6"
+        >
+          {terrainLabel}
+        </text>
+      )}
+      {number !== null && !peekingThisTile && (
+        <NumberToken
+          x={tile.x}
+          y={tile.y}
+          number={number}
+          matchesRoll={matchesRoll}
+          blocked={blocked}
+          blockedShake={blockedShake}
+          illustrationId={illustrationId}
+        />
+      )}
+      {fogRevealVeilKey !== null && (
+        <g
+          key={`fog-reveal-${fogRevealVeilKey}`}
+          className="fog-reveal-veil"
+          aria-hidden="true"
+          onAnimationEnd={event => {
+            // Remove the veil once it has lifted so later DOM reordering (for example
+            // dice-roll highlights) cannot restart the finished animation.
+            if (event.animationName === "fog-lift") {
+              onFogLiftComplete(fogRevealVeilKey);
+            }
+          }}
+        >
+          <polygon
+            points={points}
+            fill={theme.terrain.fog.fill}
+            stroke={theme.border}
+            strokeWidth="3"
+            strokeLinejoin="round"
+          />
+          <polygon points={points} fill={`url(#${illustrationId}-texture)`} />
+          <g transform={`translate(${tile.x} ${tile.y})`}>
+            <TerrainArtwork terrain="fog" theme={theme} clipPathId={`${illustrationId}-hex-clip`} />
+          </g>
+        </g>
+      )}
+      {gildKey !== null && (
+        <g
+          key={gildKey}
+          data-volcano-gilded={tile.id}
+          aria-hidden="true"
+          pointerEvents="none"
+        >
+          <polygon
+            points={points}
+            fill="#ffe26e"
+            className="board-volcano-gild-flash"
+          />
+          <circle
+            cx={tile.x}
+            cy={tile.y}
+            r="28"
+            fill="none"
+            stroke="#f7d05c"
+            strokeWidth="3.6"
+            className="board-volcano-gild-ring"
+            onAnimationEnd={event => {
+              if (event.animationName === "board-volcano-gild-ring") onMotionComplete(gildKey);
+            }}
+          />
+          {VOLCANO_GILD_SPARKLES.map((sparkle, index) => (
+            <g
+              key={index}
+              transform={`translate(${tile.x + sparkle.horizontal} ${tile.y + sparkle.vertical})`}
+            >
+              <path
+                className="board-volcano-gild-sparkle"
+                style={{ animationDelay: `${sparkle.delay}ms` }}
+                d="M0-6 1.7-1.7 6 0 1.7 1.7 0 6-1.7 1.7-6 0-1.7-1.7Z"
+                fill="#fff8cc"
+                stroke="#c78d1c"
+                strokeWidth="0.9"
+              />
+            </g>
+          ))}
+        </g>
+      )}
+      {selectedHighlight && (
+        <polygon
+          points={points}
+          fill="none"
+          stroke="#815b2b"
+          strokeWidth="4"
+          strokeLinejoin="round"
+        />
+      )}
+    </g>
+  );
+});
 
 export function useFogRevealHistory() {
   return useRef({
@@ -1092,7 +1335,7 @@ export function VictoryTargetBadge({ victoryTarget, disabled = false, onChange }
   );
 }
 
-export function Board({
+export const Board = memo(function Board({
   board,
   fogRevealHistory,
   boardMotionHistory,
@@ -1106,13 +1349,13 @@ export function Board({
   sabotageMode = false,
   lastEruption = null,
   pirateIndicator,
-  legalVertexIds = [],
-  legalEdgeIds = [],
-  legalTileIds = [],
+  legalVertexIds = EMPTY_STRING_LIST,
+  legalEdgeIds = EMPTY_STRING_LIST,
+  legalTileIds = EMPTY_STRING_LIST,
   tileSelectionMode = "robber",
   showBlockedSettlementLocations = false,
   fillBoardWithWater = false,
-  producingTileIds = [],
+  producingTileIds = EMPTY_STRING_LIST,
   rolledNumber,
   selectedId,
   confirmation,
@@ -1197,10 +1440,84 @@ export function Board({
   const [viewportSize, setViewportSize] = useState({ width: 710, height: 674 });
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const [peekedTileId, setPeekedTileId] = useState<string | null>(null);
-  const verticesById = new Map(
-    board.vertices.map((vertex) => [vertex.id, vertex]),
+  const boardTopology = useMemo(() => {
+    const nextVerticesById = new Map(board.vertices.map((vertex) => [vertex.id, vertex]));
+    const nextTilesById = new Map(board.tiles.map((tile) => [tile.id, tile]));
+    let maxHorizontal = 355;
+    let maxVertical = 337;
+    for (const vertex of board.vertices) {
+      const horizontalExtent = Math.abs(vertex.x) + 85;
+      const verticalExtent = Math.abs(vertex.y) + 85;
+      if (horizontalExtent > maxHorizontal) maxHorizontal = horizontalExtent;
+      if (verticalExtent > maxVertical) maxVertical = verticalExtent;
+    }
+    const nextViewWidth = maxHorizontal * 2;
+    const nextViewHeight = maxVertical * 2;
+    const nextTilePointsById = new Map<string, string>();
+    for (const tile of board.tiles) {
+      nextTilePointsById.set(
+        tile.id,
+        tile.vertexIds
+          .map((id) => {
+            const vertex = nextVerticesById.get(id)!;
+            return `${vertex.x},${vertex.y}`;
+          })
+          .join(" "),
+      );
+    }
+    const nextEdgeGeometry = board.edges.map((edge) => {
+      const start = nextVerticesById.get(edge.vertexIds[0])!;
+      const end = nextVerticesById.get(edge.vertexIds[1])!;
+      return {
+        edge,
+        start,
+        end,
+        x: (start.x + end.x) / 2,
+        y: (start.y + end.y) / 2,
+        rotation: edgeRotation(start, end),
+        coastal: edgeTiles(board, edge).filter(tile => tile.terrain !== "sea" && tile.terrain !== "fog").length === 1,
+      };
+    });
+    const nextCoastalEdges = nextEdgeGeometry.filter(({ coastal }) => coastal);
+    const nextEdgeGeometryById = new Map(nextEdgeGeometry.map((entry) => [entry.edge.id, entry]));
+    const nextVisiblePorts = board.ports.filter(port => isPortRevealed(board, port));
+    const nextVisiblePortAnchors = nextVisiblePorts.map((port) => ({ port, anchor: portAnchor(board, port) }));
+    const nextHiddenNumberIds = new Set(hiddenNumberTileIds(board));
+    return {
+      verticesById: nextVerticesById,
+      tilesById: nextTilesById,
+      halfWidth: maxHorizontal,
+      halfHeight: maxVertical,
+      viewWidth: nextViewWidth,
+      viewHeight: nextViewHeight,
+      tilePointsById: nextTilePointsById,
+      edgeGeometry: nextEdgeGeometry,
+      coastalEdges: nextCoastalEdges,
+      edgeGeometryById: nextEdgeGeometryById,
+      visiblePorts: nextVisiblePorts,
+      visiblePortAnchors: nextVisiblePortAnchors,
+      hiddenNumberIds: nextHiddenNumberIds,
+    };
+  }, [board]);
+  const {
+    verticesById,
+    tilesById,
+    halfWidth,
+    halfHeight,
+    viewWidth,
+    viewHeight,
+    tilePointsById,
+    edgeGeometry,
+    coastalEdges,
+    edgeGeometryById,
+    visiblePorts,
+    visiblePortAnchors,
+    hiddenNumberIds,
+  } = boardTopology;
+  const playersById = useMemo(
+    () => new Map(players.map((player) => [player.id, player])),
+    [players],
   );
-  const playersById = new Map(players.map((player) => [player.id, player]));
   const localFogRevealHistory = useFogRevealHistory();
   const fogRevealState = fogRevealHistory ?? localFogRevealHistory;
   const [, setFogRevealRevision] = useState(0);
@@ -1218,6 +1535,7 @@ export function Board({
     }) || board.tiles.length !== terrains.size;
     if (replacedMap) {
       fogRevealState.current.generations = new Map();
+      fogRevealState.current.completedVeils.clear();
       fogRevealState.current.version++;
     } else {
       for (const tile of board.tiles) {
@@ -1229,62 +1547,98 @@ export function Board({
     fogRevealState.current.terrains = new Map(board.tiles.map((tile) => [tile.id, tile.terrain]));
     return { generations: fogRevealState.current.generations, version: fogRevealState.current.version };
   }, [board, fogRevealState]);
-  const halfWidth = Math.max(
-    355,
-    ...board.vertices.map((vertex) => Math.abs(vertex.x) + 85),
-  );
-  const halfHeight = Math.max(
-    337,
-    ...board.vertices.map((vertex) => Math.abs(vertex.y) + 85),
-  );
-  const viewWidth = halfWidth * 2;
-  const viewHeight = halfHeight * 2;
   const canSelect = interactive && Boolean(onSelect);
-  const legalVertices = new Set(canSelect ? legalVertexIds : []);
-  const legalEdges = new Set(canSelect ? legalEdgeIds : []);
-  const legalTiles = new Set(canSelect ? legalTileIds : []);
-  const raisedTileIds = new Set(board.tiles.filter((tile) =>
+  const legalVertices = useMemo(() => new Set(canSelect ? legalVertexIds : EMPTY_STRING_LIST), [canSelect, legalVertexIds]);
+  const legalEdges = useMemo(() => new Set(canSelect ? legalEdgeIds : EMPTY_STRING_LIST), [canSelect, legalEdgeIds]);
+  const legalTiles = useMemo(() => new Set(canSelect ? legalTileIds : EMPTY_STRING_LIST), [canSelect, legalTileIds]);
+  const raisedTileIds = useMemo(() => new Set(board.tiles.filter((tile) =>
     (tile.terrain !== "fog" && tile.number !== null && tile.number === rolledNumber) ||
     (legalTiles.has(tile.id) && (selectedId === tile.id || focusedId === tile.id)),
-  ).map((tile) => tile.id));
-  const blockedVertices = showBlockedSettlementLocations ? blockedSettlementVertices(board) : [];
-  const visiblePorts = board.ports.filter(port => isPortRevealed(board, port));
-  const hiddenNumberIds = new Set(hiddenNumberTileIds(board));
-  const peekedTile = peekedTileId === null ? undefined : board.tiles.find(tile => tile.id === peekedTileId);
+  ).map((tile) => tile.id)), [board.tiles, rolledNumber, legalTiles, selectedId, focusedId]);
+  const blockedVertices = useMemo(
+    () => showBlockedSettlementLocations ? blockedSettlementVertices(board) : EMPTY_STRING_LIST,
+    [board, showBlockedSettlementLocations],
+  );
+  const peekedTile = peekedTileId === null ? undefined : tilesById.get(peekedTileId);
   const peekedTileRaised = peekedTile !== undefined && raisedTileIds.has(peekedTile.id);
   const mapWidth = fit
     ? Math.min(viewportSize.width, (viewportSize.height * viewWidth) / viewHeight)
     : viewportSize.width;
   const hitRadius = Math.max(20, (22 * viewWidth) / (mapWidth * zoom));
-  const edgeGeometry = board.edges.map((edge) => {
-    const start = verticesById.get(edge.vertexIds[0])!;
-    const end = verticesById.get(edge.vertexIds[1])!;
+  const { legalEdgeList, legalEdgeRadii, legalVertexList, legalVertexRadii } = useMemo(() => {
+    const nextLegalEdgeList = legalEdges.size > 0
+      ? edgeGeometry.filter(({ edge }) => legalEdges.has(edge.id))
+      : [];
+    const nextLegalVertexList = legalVertices.size > 0
+      ? board.vertices.filter((vertex) => legalVertices.has(vertex.id))
+      : [];
+    const edgeRadii = new Map<string, number>();
+    if (nextLegalEdgeList.length > 0) {
+      for (const entry of nextLegalEdgeList) {
+        let radius = hitRadius;
+        for (const other of nextLegalEdgeList) {
+          if (other.edge.id === entry.edge.id) continue;
+          const distance = Math.hypot(other.x - entry.x, other.y - entry.y) - 1;
+          if (distance < radius) radius = distance;
+        }
+        for (const vertex of nextLegalVertexList) {
+          const distance = Math.hypot(vertex.x - entry.x, vertex.y - entry.y) * 0.5;
+          if (distance < radius) radius = distance;
+        }
+        edgeRadii.set(entry.edge.id, radius);
+      }
+    }
+    const vertexRadii = new Map<string, number>();
+    if (nextLegalVertexList.length > 0) {
+      for (const vertex of nextLegalVertexList) {
+        let radius = hitRadius;
+        for (const other of nextLegalVertexList) {
+          if (other.id === vertex.id) continue;
+          const distance = Math.hypot(other.x - vertex.x, other.y - vertex.y) - 1;
+          if (distance < radius) radius = distance;
+        }
+        for (const edge of nextLegalEdgeList) {
+          const distance = Math.hypot(edge.x - vertex.x, edge.y - vertex.y) * 0.5;
+          if (distance < radius) radius = distance;
+        }
+        vertexRadii.set(vertex.id, radius);
+      }
+    }
     return {
-      edge,
-      start,
-      end,
-      x: (start.x + end.x) / 2,
-      y: (start.y + end.y) / 2,
-      rotation: edgeRotation(start, end),
-      coastal: edgeTiles(board, edge).filter(tile => tile.terrain !== "sea" && tile.terrain !== "fog").length === 1,
+      legalEdgeList: nextLegalEdgeList,
+      legalEdgeRadii: edgeRadii,
+      legalVertexList: nextLegalVertexList,
+      legalVertexRadii: vertexRadii,
     };
-  });
+  }, [board.vertices, edgeGeometry, legalEdges, legalVertices, hitRadius]);
   const localMotionReference = useBoardMotionHistory();
   const motionReference = boardMotionHistory ?? localMotionReference;
   if (motionReference.current === null) motionReference.current = createBoardMotionTracker();
   const [, setMotionRevision] = useState(0);
   const producingKey = producingTileIds.join(",");
   const blessedKey = players.filter(player => player.blessed).map(player => player.id).sort().join(",");
-  const visibleTornadoTile = tornadoTileId ? board.tiles.find(tile => tile.id === tornadoTileId && (revealTornadoInFog || tile.terrain !== "fog")) : undefined;
-  const hiddenTornadoTileId = !visibleTornadoTile && tornadoTileId
-    ? board.tiles.find(tile => tile.id === tornadoTileId && tile.terrain === "fog")?.id
+  const visibleTornadoTile = tornadoTileId
+    ? (() => {
+      const tile = tilesById.get(tornadoTileId);
+      return tile && (revealTornadoInFog || tile.terrain !== "fog") ? tile : undefined;
+    })()
     : undefined;
-  const completeMotionKey = (key: string) => {
+  const hiddenTornadoTileId = !visibleTornadoTile && tornadoTileId
+    ? (() => {
+      const tile = tilesById.get(tornadoTileId);
+      return tile && tile.terrain === "fog" ? tile.id : undefined;
+    })()
+    : undefined;
+  const completeMotionKey = useCallback((key: string) => {
     const tracker = motionReference.current!;
     if (tracker.completedKeys.has(key)) return;
     tracker.completedKeys.add(key);
     setMotionRevision(current => current + 1);
-  };
+  }, [motionReference]);
+  const handleFogLiftComplete = useCallback((veilKey: string) => {
+    fogRevealState.current.completedVeils.add(veilKey);
+    setFogRevealRevision(current => current + 1);
+  }, [fogRevealState]);
   const boardMotion = useMemo(() => {
     const tracker = motionReference.current!;
     const sameInput = tracker.initialized &&
@@ -1933,6 +2287,16 @@ export function Board({
   const tornadoTrailActive = tornadoTravel !== null && isMotionActive(tornadoTrailKey);
   const activeTornadoSpared = boardMotion.tornadoSparedVertices.filter(entry => isMotionActive(entry.key));
   const sparedByVertexId = new Map(activeTornadoSpared.map(entry => [entry.vertexId, entry]));
+  const [retiredEruptionKey, setRetiredEruptionKey] = useState<string | null>(null);
+  const eruptionInstanceKey = lastEruption ? `${boardMotion.version}:${lastEruption.id}` : null;
+  useEffect(() => {
+    if (!eruptionInstanceKey) return;
+    const timer = window.setTimeout(() => {
+      setRetiredEruptionKey(eruptionInstanceKey);
+    }, 3800);
+    return () => window.clearTimeout(timer);
+  }, [eruptionInstanceKey]);
+  const showLastEruption = Boolean(lastEruption && eruptionInstanceKey !== retiredEruptionKey);
   const tornadoLanding = boardMotion.tornadoLanding;
   const tornadoLandingGeneration = tornadoLanding === null ? null : tornadoLanding.generation;
   const tornadoImpactKey = tornadoLandingGeneration === null
@@ -2019,8 +2383,8 @@ export function Board({
   });
   const selectedPoint = selectedId
     ? verticesById.get(selectedId) ??
-    edgeGeometry.find(({ edge }) => edge.id === selectedId) ??
-    board.tiles.find((tile) => tile.id === selectedId)
+    edgeGeometryById.get(selectedId) ??
+    tilesById.get(selectedId)
     : undefined;
   const hasConfirmation = Boolean(confirmation && selectedPoint && canSelect);
 
@@ -2033,10 +2397,13 @@ export function Board({
         return;
       }
       const bounds = viewport.getBoundingClientRect();
-      setViewportSize({
-        width: Math.floor(bounds.width),
-        height: Math.floor(bounds.height),
-      });
+      const nextWidth = Math.floor(bounds.width);
+      const nextHeight = Math.floor(bounds.height);
+      setViewportSize(current =>
+        current.width === nextWidth && current.height === nextHeight
+          ? current
+          : { width: nextWidth, height: nextHeight },
+      );
     }
     const observer = new ResizeObserver(measureViewport);
     observer.observe(viewport);
@@ -2079,24 +2446,34 @@ export function Board({
     if (!hasConfirmation || !selectedPoint || !surface || !viewport || !map || !popup)
       return;
 
+    const pressedTarget = map.querySelector<SVGGElement>('[role="button"][aria-pressed="true"]');
+    let appliedMaxHeight: string | null = null;
+    let pendingFrame: number | null = null;
+
     const positionConfirmation = () => {
       const transformation = map.getScreenCTM();
-      if (!transformation || !viewport.clientWidth || !viewport.clientHeight) {
+      const viewportClientWidth = viewport.clientWidth;
+      const viewportClientHeight = viewport.clientHeight;
+      if (!transformation || !viewportClientWidth || !viewportClientHeight) {
         popup.style.visibility = "hidden";
         return;
+      }
+      const nextMaxHeight = `${Math.max(0, viewportClientHeight - 16)}px`;
+      if (appliedMaxHeight !== nextMaxHeight) {
+        popup.style.maxHeight = nextMaxHeight;
+        appliedMaxHeight = nextMaxHeight;
       }
       const anchor = new DOMPoint(selectedPoint.x, selectedPoint.y).matrixTransform(transformation);
       const viewportBounds = viewport.getBoundingClientRect();
       const surfaceBounds = surface.getBoundingClientRect();
-      popup.style.maxHeight = `${Math.max(0, viewport.clientHeight - 16)}px`;
       const popupBounds = popup.getBoundingClientRect();
-      const targetBounds = map.querySelector<SVGGElement>('[role="button"][aria-pressed="true"]')?.getBoundingClientRect() ?? {
+      const targetBounds = pressedTarget?.getBoundingClientRect() ?? {
         left: anchor.x, right: anchor.x, top: anchor.y, bottom: anchor.y,
       };
       const minimumLeft = viewportBounds.left + viewport.clientLeft + 8;
       const minimumTop = viewportBounds.top + viewport.clientTop + 8;
-      const maximumLeft = Math.max(minimumLeft, minimumLeft + viewport.clientWidth - 16 - popupBounds.width);
-      const maximumTop = Math.max(minimumTop, minimumTop + viewport.clientHeight - 16 - popupBounds.height);
+      const maximumLeft = Math.max(minimumLeft, minimumLeft + viewportClientWidth - 16 - popupBounds.width);
+      const maximumTop = Math.max(minimumTop, minimumTop + viewportClientHeight - 16 - popupBounds.height);
       const below = targetBounds.bottom + 12;
       const above = targetBounds.top - 12 - popupBounds.height;
       let left = anchor.x - popupBounds.width / 2;
@@ -2116,15 +2493,24 @@ export function Board({
       popup.style.visibility = "visible";
     };
 
-    const observer = new ResizeObserver(positionConfirmation);
+    const schedulePositionConfirmation = () => {
+      if (pendingFrame !== null) return;
+      pendingFrame = window.requestAnimationFrame(() => {
+        pendingFrame = null;
+        positionConfirmation();
+      });
+    };
+
+    const observer = new ResizeObserver(schedulePositionConfirmation);
     observer.observe(viewport);
     observer.observe(map);
     observer.observe(popup);
-    viewport.addEventListener("scroll", positionConfirmation, { passive: true });
+    viewport.addEventListener("scroll", schedulePositionConfirmation, { passive: true });
     positionConfirmation();
     return () => {
+      if (pendingFrame !== null) window.cancelAnimationFrame(pendingFrame);
       observer.disconnect();
-      viewport.removeEventListener("scroll", positionConfirmation);
+      viewport.removeEventListener("scroll", schedulePositionConfirmation);
     };
   }, [hasConfirmation, selectedId, selectedPoint?.x, selectedPoint?.y, zoom, viewportSize.width, viewportSize.height]);
 
@@ -2391,21 +2777,6 @@ export function Board({
                 />
               </pattern>
               <filter
-                id={`${illustrationId}-shadow`}
-                x="-20%"
-                y="-20%"
-                width="140%"
-                height="145%"
-              >
-                <feDropShadow
-                  dx="0"
-                  dy="4"
-                  stdDeviation="4"
-                  floodColor="#294f46"
-                  floodOpacity="0.2"
-                />
-              </filter>
-              <filter
                 id={`${illustrationId}-lava-glow`}
                 x="-45%"
                 y="-45%"
@@ -2537,252 +2908,101 @@ export function Board({
                 strokeWidth="23"
                 strokeLinecap="round"
               >
-                {edgeGeometry
-                  .filter(({ coastal }) => coastal)
-                  .map(({ edge, start, end }) => (
-                    <line
-                      key={`foam-${edge.id}`}
-                      x1={start.x}
-                      y1={start.y}
-                      x2={end.x}
-                      y2={end.y}
-                    />
-                  ))}
+                {coastalEdges.map(({ edge, start, end }) => (
+                  <line
+                    key={`foam-${edge.id}`}
+                    x1={start.x}
+                    y1={start.y}
+                    x2={end.x}
+                    y2={end.y}
+                  />
+                ))}
               </g>
               <g
-                filter={`url(#${illustrationId}-shadow)`}
+                transform="translate(0 4)"
+                stroke="#294f46"
+                strokeOpacity="0.18"
+                strokeWidth="15.5"
+                strokeLinecap="round"
+              >
+                {coastalEdges.map(({ edge, start, end }) => (
+                  <line
+                    key={`coast-shadow-${edge.id}`}
+                    x1={start.x}
+                    y1={start.y}
+                    x2={end.x}
+                    y2={end.y}
+                  />
+                ))}
+              </g>
+              <g
                 stroke={theme.coast}
                 strokeWidth="13.5"
                 strokeLinecap="round"
               >
-                {edgeGeometry
-                  .filter(({ coastal }) => coastal)
-                  .map(({ edge, start, end }) => (
-                    <line
-                      key={edge.id}
-                      x1={start.x}
-                      y1={start.y}
-                      x2={end.x}
-                      y2={end.y}
-                    />
-                  ))}
+                {coastalEdges.map(({ edge, start, end }) => (
+                  <line
+                    key={edge.id}
+                    x1={start.x}
+                    y1={start.y}
+                    x2={end.x}
+                    y2={end.y}
+                  />
+                ))}
               </g>
             </g>
 
             {/* Paint raised terrain last, beneath pieces and fixed interaction targets. */}
             {board.tiles.toSorted((left, right) => Number(raisedTileIds.has(left.id)) - Number(raisedTileIds.has(right.id))).map((tile) => {
-              const terrain = theme.terrain[tile.terrain];
-              const points = tile.vertexIds
-                .map((id) => {
-                  const vertex = verticesById.get(id)!;
-                  return `${vertex.x},${vertex.y}`;
-                })
-                .join(" ");
+              const points = tilePointsById.get(tile.id)!;
               const number = tile.terrain === "fog" ? null : tile.number;
               const matchesRoll = number !== null && number === rolledNumber;
               const blocked = matchesRoll && (robberTileId === tile.id || tornadoTileId === tile.id);
               const raised = raisedTileIds.has(tile.id);
               const peekingThisTile = peekedTileId === tile.id && hiddenNumberIds.has(tile.id);
               const fogRevealGeneration = fogReveals.generations.get(tile.id);
-              const fogRevealVeilKey = fogRevealGeneration === undefined
+              const rawVeilKey = fogRevealGeneration === undefined
                 ? null
                 : `${fogReveals.version}:${tile.id}:${fogRevealGeneration}`;
-              const description = tileDescription(tile);
+              const activeVeilKey = rawVeilKey !== null && !fogRevealState.current.completedVeils.has(rawVeilKey)
+                ? rawVeilKey
+                : null;
               const hexShake = !raised && tornadoShakeActive && tornadoLanding?.tileId === tile.id;
+              const hexTintAnimating = tornadoTintActive && tornadoLanding?.tileId === tile.id;
+              const rawGildGeneration = boardMotion.gildedTiles.get(tile.id);
+              const rawGildKey = rawGildGeneration === undefined
+                ? null
+                : `${boardMotion.version}:volcano-gild:${tile.id}:${rawGildGeneration}`;
+              const gildKey = isMotionActive(rawGildKey) ? rawGildKey : null;
               return (
-                <g
+                <BoardTerrainHex
                   key={tile.id}
-                  className={`terrain-hex${raised ? " terrain-hex-raised" : ""}${hexShake ? " board-tornado-hex-shake" : ""}`}
-                  transform={raised ? `translate(0 ${-tileElevation})` : undefined}
-                  style={hexShake ? tornadoLandingDelayStyle : undefined}
-                  pointerEvents="none"
-                  role="img"
-                  aria-label={description}
-                  onAnimationEnd={hexShake ? event => {
-                    if (tornadoShakeKey && event.animationName === "board-tornado-hex-shake") completeMotionKey(tornadoShakeKey);
-                  } : undefined}
-                >
-                  {tile.terrain !== "fog" && tile.terrain !== "sea" && <polygon
-                    points={points}
-                    transform={`translate(0 ${3 + (raised ? tileElevation : 0)})`}
-                    fill="#5c4d33"
-                    stroke="#5c4d33"
-                    strokeWidth="2.8"
-                    strokeLinejoin="round"
-                    opacity={raised ? "0.72" : "0.34"}
-                    pointerEvents="none"
-                  />}
-                  <polygon
-                    points={points}
-                    fill={terrain.fill}
-                    stroke={theme.border}
-                    strokeWidth={tile.terrain === "sea" ? "1.6" : "2.7"}
-                    strokeLinejoin="round"
-                  />
-                  <polygon
-                    points={points}
-                    fill={`url(#${illustrationId}-texture)`}
-                    pointerEvents="none"
-                  />
-                  <polygon
-                    points={points}
-                    fill={`url(#${illustrationId}-${tile.terrain === "sea" ? "sea-light" : "hex-light"})`}
-                    pointerEvents="none"
-                  />
-                  <g transform={`translate(${tile.x} ${tile.y})`}>
-                    <TerrainArtwork
-                      terrain={tile.terrain}
-                      theme={theme}
-                      clipPathId={`${illustrationId}-hex-clip`}
-                    />
-                  </g>
-                  {tile.terrain !== "sea" && tile.terrain !== "fog" && (
-                    <polygon
-                      points={points}
-                      transform={`translate(${tile.x} ${tile.y}) scale(0.935) translate(${-tile.x} ${-tile.y})`}
-                      fill="none"
-                      stroke="#fffdf6"
-                      strokeOpacity="0.38"
-                      strokeWidth="1.2"
-                      strokeLinejoin="round"
-                      pointerEvents="none"
-                    />
-                  )}
-                  {tile.terrain !== "fog" && robberTileId === tile.id && (
-                    <polygon
-                      points={points}
-                      fill="#1c2a24"
-                      fillOpacity="0.22"
-                      pointerEvents="none"
-                    />
-                  )}
-                  {(revealTornadoInFog || tile.terrain !== "fog") && tornadoTileId === tile.id && (() => {
-                    const hexTintAnimating = tornadoTintActive && tornadoLanding?.tileId === tile.id;
-                    const isSeaTile = tile.terrain === "sea";
-                    return (
-                      <polygon
-                        className={hexTintAnimating ? "board-tornado-hex-tint" : undefined}
-                        style={hexTintAnimating ? tornadoLandingDelayStyle : undefined}
-                        points={points}
-                        fill={isSeaTile ? "#133345" : "#233540"}
-                        fillOpacity={isSeaTile ? "0.18" : "0.2"}
-                        pointerEvents="none"
-                        onAnimationEnd={hexTintAnimating ? event => {
-                          if (tornadoTintKey && event.animationName === "board-tornado-hex-tint") completeMotionKey(tornadoTintKey);
-                        } : undefined}
-                      />
-                    );
-                  })()}
-                  {tile.terrain !== "sea" && (
-                    <text
-                      x={tile.x}
-                      y={tile.y + 42.5}
-                      textAnchor="middle"
-                      fill={terrain.ink}
-                      fillOpacity="0.9"
-                      fontSize="6.8"
-                      fontWeight="700"
-                      letterSpacing="1.6"
-                    >
-                      {getTerrainName(theme, tile.terrain, language).toUpperCase()}
-                    </text>
-                  )}
-                  {number !== null && !peekingThisTile && (
-                    <NumberToken
-                      x={tile.x}
-                      y={tile.y}
-                      number={number}
-                      matchesRoll={matchesRoll}
-                      blocked={blocked}
-                      blockedShake={blocked && blockedRollActive}
-                      illustrationId={illustrationId}
-                    />
-                  )}
-                  {fogRevealVeilKey !== null && !fogRevealState.current.completedVeils.has(fogRevealVeilKey) && (
-                    <g
-                      key={`fog-reveal-${fogRevealVeilKey}`}
-                      className="fog-reveal-veil"
-                      aria-hidden="true"
-                      onAnimationEnd={event => {
-                        // Remove the veil once it has lifted so later DOM reordering (for example
-                        // dice-roll highlights) cannot restart the finished animation.
-                        if (event.animationName === "fog-lift") {
-                          fogRevealState.current.completedVeils.add(fogRevealVeilKey);
-                          setFogRevealRevision(current => current + 1);
-                        }
-                      }}
-                    >
-                      <polygon
-                        points={points}
-                        fill={theme.terrain.fog.fill}
-                        stroke={theme.border}
-                        strokeWidth="3"
-                        strokeLinejoin="round"
-                      />
-                      <polygon points={points} fill={`url(#${illustrationId}-texture)`} />
-                      <g transform={`translate(${tile.x} ${tile.y})`}>
-                        <TerrainArtwork terrain="fog" theme={theme} clipPathId={`${illustrationId}-hex-clip`} />
-                      </g>
-                    </g>
-                  )}
-                  {(() => {
-                    const gildGeneration = boardMotion.gildedTiles.get(tile.id);
-                    const gildKey = gildGeneration === undefined
-                      ? null
-                      : `${boardMotion.version}:volcano-gild:${tile.id}:${gildGeneration}`;
-                    if (!isMotionActive(gildKey)) return null;
-                    return (
-                      <g
-                        key={gildKey}
-                        data-volcano-gilded={tile.id}
-                        aria-hidden="true"
-                        pointerEvents="none"
-                      >
-                        <polygon
-                          points={points}
-                          fill="#ffe26e"
-                          className="board-volcano-gild-flash"
-                        />
-                        <circle
-                          cx={tile.x}
-                          cy={tile.y}
-                          r="28"
-                          fill="none"
-                          stroke="#f7d05c"
-                          strokeWidth="3.6"
-                          className="board-volcano-gild-ring"
-                          onAnimationEnd={event => {
-                            if (event.animationName === "board-volcano-gild-ring") completeMotionKey(gildKey);
-                          }}
-                        />
-                        {VOLCANO_GILD_SPARKLES.map((sparkle, index) => (
-                          <g
-                            key={index}
-                            transform={`translate(${tile.x + sparkle.horizontal} ${tile.y + sparkle.vertical})`}
-                          >
-                            <path
-                              className="board-volcano-gild-sparkle"
-                              style={{ animationDelay: `${sparkle.delay}ms` }}
-                              d="M0-6 1.7-1.7 6 0 1.7 1.7 0 6-1.7 1.7-6 0-1.7-1.7Z"
-                              fill="#fff8cc"
-                              stroke="#c78d1c"
-                              strokeWidth="0.9"
-                            />
-                          </g>
-                        ))}
-                      </g>
-                    );
-                  })()}
-                  {selectedId === tile.id && !legalTiles.has(tile.id) && (
-                    <polygon
-                      points={points}
-                      fill="none"
-                      stroke="#815b2b"
-                      strokeWidth="4"
-                      strokeLinejoin="round"
-                    />
-                  )}
-                </g>
+                  tile={tile}
+                  points={points}
+                  theme={theme}
+                  terrainLabel={tile.terrain === "sea" ? "" : getTerrainName(theme, tile.terrain, language).toUpperCase()}
+                  description={tileDescription(tile)}
+                  number={number}
+                  matchesRoll={matchesRoll}
+                  blocked={blocked}
+                  raised={raised}
+                  tileElevation={tileElevation}
+                  peekingThisTile={peekingThisTile}
+                  fogRevealVeilKey={activeVeilKey}
+                  gildKey={gildKey}
+                  hexShake={hexShake}
+                  hexTintAnimating={hexTintAnimating}
+                  tornadoLandingDelayStyle={hexShake || hexTintAnimating ? tornadoLandingDelayStyle : undefined}
+                  robberHere={tile.terrain !== "fog" && robberTileId === tile.id}
+                  tornadoHere={(revealTornadoInFog || tile.terrain !== "fog") && tornadoTileId === tile.id}
+                  selectedHighlight={selectedId === tile.id && !legalTiles.has(tile.id)}
+                  blockedShake={blocked && blockedRollActive}
+                  illustrationId={illustrationId}
+                  tornadoShakeKey={tornadoShakeKey}
+                  tornadoTintKey={tornadoTintKey}
+                  onMotionComplete={completeMotionKey}
+                  onFogLiftComplete={handleFogLiftComplete}
+                />
               );
             })}
 
@@ -2793,21 +3013,19 @@ export function Board({
               strokeLinecap="round"
               opacity="0.75"
             >
-              {edgeGeometry
-                .filter(({ coastal }) => coastal)
-                .map(({ edge, start, end }) => (
-                  <line
-                    key={edge.id}
-                    x1={start.x}
-                    y1={start.y}
-                    x2={end.x}
-                    y2={end.y}
-                  />
-                ))}
+              {coastalEdges.map(({ edge, start, end }) => (
+                <line
+                  key={edge.id}
+                  x1={start.x}
+                  y1={start.y}
+                  x2={end.x}
+                  y2={end.y}
+                />
+              ))}
             </g>
 
-            {visiblePorts.map((port) => {
-              const { x, y, portX, portY } = portAnchor(board, port);
+            {visiblePortAnchors.map(({ port, anchor }) => {
+              const { x, y, portX, portY } = anchor;
               const ratio = port.resource === "any" ? "3:1" : "2:1";
               const portGeneration = boardMotion.newPorts.get(port.edgeId);
               const portRevealKey = portGeneration === undefined
@@ -3197,34 +3415,20 @@ export function Board({
                 );
               })}
 
-            {edgeGeometry
-              .filter(({ edge }) => legalEdges.has(edge.id))
-              .map(({ edge, start, end, x, y }) => {
-                const highlighted =
-                  selectedId === edge.id || focusedId === edge.id;
-                // A generous touch target must never cover another road's or legal vertex's visible center.
-                const radius = Math.min(
-                  hitRadius,
-                  ...edgeGeometry
-                    .filter(
-                      (other) =>
-                        other.edge.id !== edge.id &&
-                        legalEdges.has(other.edge.id),
-                    )
-                    .map((other) => Math.hypot(other.x - x, other.y - y) - 1),
-                  ...board.vertices
-                    .filter((vertex) => legalVertices.has(vertex.id))
-                    .map((vertex) => Math.hypot(vertex.x - x, vertex.y - y) * 0.5),
-                );
-                const owner = edge.playerId ? playersById.get(edge.playerId) : undefined;
-                const edgeLabel = sabotageMode
-                  ? translateText(edge.kind === "ship" ? "Destroy {player}'s ship at {location}" : "Destroy {player}'s road at {location}", { player: owner?.name ?? "", location: edge.id })
-                  : translateText(routeMode === "move-ship" ? "Move ship at {location}" :
-                    routeMode === "ship" || edgeTiles(board, edge).every(tile => tile.terrain === "sea" || tile.terrain === "fog")
-                      ? "Build ship at {location}" : "Build road at {location}", { location: edge.id });
-                return (
-                  <g
-                    key={edge.id}
+            {legalEdgeList.map(({ edge, start, end, x, y }) => {
+              const highlighted =
+                selectedId === edge.id || focusedId === edge.id;
+              // A generous touch target must never cover another road's or legal vertex's visible center.
+              const radius = legalEdgeRadii.get(edge.id) ?? hitRadius;
+              const owner = edge.playerId ? playersById.get(edge.playerId) : undefined;
+              const edgeLabel = sabotageMode
+                ? translateText(edge.kind === "ship" ? "Destroy {player}'s ship at {location}" : "Destroy {player}'s road at {location}", { player: owner?.name ?? "", location: edge.id })
+                : translateText(routeMode === "move-ship" ? "Move ship at {location}" :
+                  routeMode === "ship" || edgeTiles(board, edge).every(tile => tile.terrain === "sea" || tile.terrain === "fog")
+                    ? "Build ship at {location}" : "Build road at {location}", { location: edge.id });
+              return (
+                <g
+                  key={edge.id}
                     {...targetProperties(
                       "edge",
                       edge.id,
@@ -3547,8 +3751,8 @@ export function Board({
                 </g>
               );
             })}
-            {lastEruption && (() => {
-              const eruptingTile = board.tiles.find(tile => tile.id === lastEruption.tileId);
+            {showLastEruption && lastEruption && (() => {
+              const eruptingTile = tilesById.get(lastEruption.tileId);
               if (!eruptingTile) return null;
               const resolvedStrikes = lastEruption.strikes.flatMap(strike => {
                 const struckVertex = verticesById.get(strike.vertexId);
@@ -3557,7 +3761,6 @@ export function Board({
               if (resolvedStrikes.length === 0) return null;
               const craterHorizontal = eruptingTile.x;
               const craterVertical = eruptingTile.y - 24;
-              const edgeGeometryById = new Map(edgeGeometry.map(entry => [entry.edge.id, entry]));
 
               const craterEmbers = [
                 { horizontal: -18, vertical: -30, size: 2.3, delay: 40 },
@@ -4235,14 +4438,14 @@ export function Board({
                 visibleTornadoTile.number !== null,
               );
               const tokenOrigin = tornadoTokenOrigin({ x: visibleTornadoTile.x, y: visibleTornadoTile.y }, touchdown);
-              const travelWeave = tornadoTravel === null
-                ? null
-                : planTornadoTravelWeave(
+              const travelWeave = (tornadoTravelActive || tornadoTrailActive) && tornadoTravel !== null
+                ? planTornadoTravelWeave(
                   tornadoTravel.horizontal,
                   tornadoTravel.vertical,
                   tornadoTravel.seed,
                   touchdown.mirrored,
-                );
+                )
+                : null;
               const hasEnterTravel = tornadoEnterActive &&
                 tornadoEnter !== null &&
                 (tornadoEnter.travelHorizontal !== 0 || tornadoEnter.travelVertical !== 0);
@@ -4408,33 +4611,14 @@ export function Board({
               );
             })()}
 
-            {board.vertices
-              .filter((vertex) => legalVertices.has(vertex.id))
-              .map((vertex) => {
-                const highlighted =
-                  selectedId === vertex.id || focusedId === vertex.id;
-                const occupied = Boolean(vertex.building);
-                const radius = Math.min(
-                  hitRadius,
-                  ...board.vertices
-                    .filter(
-                      (other) =>
-                        other.id !== vertex.id && legalVertices.has(other.id),
-                    )
-                    .map(
-                      (other) =>
-                        Math.hypot(other.x - vertex.x, other.y - vertex.y) - 1,
-                    ),
-                  ...edgeGeometry
-                    .filter(({ edge }) => legalEdges.has(edge.id))
-                    .map(
-                      (edge) =>
-                        Math.hypot(edge.x - vertex.x, edge.y - vertex.y) * 0.5,
-                    ),
-                );
-                const building = vertex.building;
-                const owner = building ? playersById.get(building.playerId) : undefined;
-                const vertexLabel = sabotageMode && building
+            {legalVertexList.map((vertex) => {
+              const highlighted =
+                selectedId === vertex.id || focusedId === vertex.id;
+              const occupied = Boolean(vertex.building);
+              const radius = legalVertexRadii.get(vertex.id) ?? hitRadius;
+              const building = vertex.building;
+              const owner = building ? playersById.get(building.playerId) : undefined;
+              const vertexLabel = sabotageMode && building
                   ? translateText(building.kind === "city" ? "Reduce {player}'s city to a settlement at {location}" : "Destroy {player}'s settlement at {location}", { player: owner?.name ?? "", location: vertex.id })
                   : translateText(occupied ? "Upgrade to city at {location}" : "Place settlement at {location}", { location: vertex.id });
                 return (
@@ -4769,4 +4953,4 @@ export function Board({
       </div>
     </div>
   );
-}
+});

@@ -93,6 +93,11 @@ export function customMapConfigLandCount(config: CustomMapConfig): number {
   return CUSTOM_MAP_COUNT_FIELDS.reduce((total, field) => total + normalized[field], 0) - normalized.sea;
 }
 
+/** Checks whether two Custom World configurations produce the same tile layout and fog setting. */
+export function sameCustomMapBoardShape(first: CustomMapConfig, second: CustomMapConfig): boolean {
+  return first.fog === second.fog && CUSTOM_MAP_COUNT_FIELDS.every(field => first[field] === second[field]);
+}
+
 /** A playable Custom World setup fills exactly 42 hexes with enough land for the starting settlements. */
 export function isCustomMapConfig(value: unknown): value is CustomMapConfig {
   const counts = customMapCounts(value);

@@ -2,7 +2,7 @@ import Peer from "peerjs";
 import type { DataConnection } from "peerjs";
 import type { GameAction } from "../game/types";
 import { isCustomMapConfig } from "../game/types";
-import { getComputerActionDelay } from "../game/computer";
+import { planComputerTurn } from "../game/computer";
 import { GameError, gameErrorMessage } from "../game/messages";
 import type { GameMessage } from "../game/messages";
 import { profileStats, recordGameResultForActive } from "../profile";import { parseClientMessage, parseServerMessage } from "./protocol";
@@ -13,7 +13,36 @@ import { generateIdentifier } from "../identity";
 
 type Timer = ReturnType<typeof setTimeout>;
 const RETRY_DELAY = 2000;
+const MAXIMUM_RETRY_BACKOFF_EXPONENT = 4;
 const CONNECTION_TIMEOUT = 15000;
+const ICE_DISCONNECT_GRACE = 4000;
+
+function nextRetryDelay(attempt: number): number {
+  return RETRY_DELAY * 2 ** Math.min(attempt, MAXIMUM_RETRY_BACKOFF_EXPONENT);
+}
+
+function isPageOfflineOrHidden(): boolean {
+  const offline = typeof navigator !== "undefined" && navigator.onLine === false;
+  const hidden = typeof document !== "undefined" && document.visibilityState === "hidden";
+  return offline || hidden;
+}
+
+function subscribeActiveVisibility(onActive: () => void, onPause: () => void): () => void {
+  const handleChange = () => {
+    if (isPageOfflineOrHidden()) onPause();
+    else onActive();
+  };
+  const targetWindow = typeof window !== "undefined" && typeof window.addEventListener === "function" ? window : null;
+  const targetDocument = typeof document !== "undefined" && typeof document.addEventListener === "function" ? document : null;
+  targetWindow?.addEventListener("online", handleChange);
+  targetWindow?.addEventListener("offline", handleChange);
+  targetDocument?.addEventListener("visibilitychange", handleChange);
+  return () => {
+    targetWindow?.removeEventListener("online", handleChange);
+    targetWindow?.removeEventListener("offline", handleChange);
+    targetDocument?.removeEventListener("visibilitychange", handleChange);
+  };
+}
 
 function send(connection: DataConnection, message: unknown, failed: () => void): void {
   try {
@@ -31,14 +60,25 @@ function signaling(id: string, callbacks: {
   let closed = false;
   let retry: Timer | undefined;
   let timeout: Timer | undefined;
+  let retryAttempt = 0;
+  let pendingRetry = false;
+  let timeoutHandledDisconnect = false;
   function schedule() {
     if (closed || retry) return;
-    retry = setTimeout(() => { retry = undefined; reconnect(); }, RETRY_DELAY);
+    if (isPageOfflineOrHidden()) {
+      pendingRetry = true;
+      return;
+    }
+    pendingRetry = false;
+    const delay = nextRetryDelay(retryAttempt++);
+    retry = setTimeout(() => { retry = undefined; attemptReconnect(); }, delay);
   }
   function watch() {
     clearTimeout(timeout);
+    timeoutHandledDisconnect = false;
     timeout = setTimeout(() => {
       if (closed || peer.open) return;
+      timeoutHandledDisconnect = true;
       callbacks.failed({ key: "PeerJS signaling timed out. Check internet access; reconnecting automatically." });
       peer.disconnect();
       schedule();
@@ -46,16 +86,25 @@ function signaling(id: string, callbacks: {
   }
   function create() {
     peer?.removeAllListeners();
+    timeoutHandledDisconnect = false;
     peer = new Peer(id, { config: { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] } });
     peer.on("open", () => {
       clearTimeout(retry); retry = undefined;
-      clearTimeout(timeout);
+      clearTimeout(timeout); timeout = undefined;
+      retryAttempt = 0;
+      pendingRetry = false;
+      timeoutHandledDisconnect = false;
       callbacks.ready();
     });
     peer.on("connection", callbacks.connection);
     peer.on("call", connection => connection.close());
     peer.on("disconnected", () => {
       if (closed) return;
+      if (timeoutHandledDisconnect) {
+        timeoutHandledDisconnect = false;
+        schedule();
+        return;
+      }
       callbacks.failed({ key: "PeerJS signaling disconnected. Existing local connections may continue; reconnecting automatically." });
       schedule();
     });
@@ -73,24 +122,48 @@ function signaling(id: string, callbacks: {
     });
     watch();
   }
-  function reconnect() {
+  function attemptReconnect() {
     if (closed) return;
     clearTimeout(retry); retry = undefined;
+    pendingRetry = false;
     try {
       if (peer.destroyed) create();
       else if (peer.disconnected) { peer.reconnect(); watch(); }
       else if (peer.open) callbacks.ready();
+      else {
+        peer.removeAllListeners();
+        peer.destroy();
+        create();
+      }
     } catch {
       callbacks.failed({ key: "Unable to reconnect to PeerJS signaling. Check internet access." });
       schedule();
     }
   }
+  const unsubscribeVisibility = subscribeActiveVisibility(
+    () => {
+      if (closed || !pendingRetry) return;
+      attemptReconnect();
+    },
+    () => {
+      if (closed || !retry) return;
+      clearTimeout(retry);
+      retry = undefined;
+      pendingRetry = true;
+    },
+  );
   create();
   return {
-    get peer() { return peer; }, reconnect,
+    get peer() { return peer; },
+    reconnect: (resetBackoff = true) => {
+      if (resetBackoff) retryAttempt = 0;
+      attemptReconnect();
+    },
     close() {
       closed = true;
-      clearTimeout(retry); clearTimeout(timeout);
+      unsubscribeVisibility();
+      clearTimeout(retry); retry = undefined;
+      clearTimeout(timeout); timeout = undefined;
       peer.removeAllListeners();
       peer.destroy();
     },
@@ -105,50 +178,95 @@ export function hostSession(onChange: (view: SessionView) => void): MultiplayerS
   let signalingError: GameMessage | null = null;
   let computerTimer: Timer | undefined;
   let view: SessionView = { role: "host", status: "connecting", invitationUrl: null, snapshot: room.snapshot(), error: null, pending: false };
-  const connections = new Map<string, { connection: DataConnection; joined: boolean; timeout: Timer }>();
+  const connections = new Map<string, { connection: DataConnection; joined: boolean; timeout: Timer; iceGraceTimeout?: Timer }>();
+  let publishing = false;
+  let publishQueued = false;
+  let requestedProfileGameId: string | null = null;
+  const requestedProfileConnections = new Set<string>();
+  const emitHostView = () => {
+    if (closed) return;
+    onChange({ ...view, error: view.error || signalingError });
+  };
   const publish = () => {
     if (closed) return;
-    clearTimeout(computerTimer);
-    computerTimer = undefined;
-    const expectedVersion = room.version;
-    const delay = room.game ? getComputerActionDelay(room.game) : null;
-    if (delay !== null) {
-      const timer = setTimeout(() => {
-        if (closed || computerTimer !== timer || room.version !== expectedVersion) return;
+    if (publishing) {
+      publishQueued = true;
+      return;
+    }
+    publishing = true;
+    try {
+      do {
+        publishQueued = false;
+        clearTimeout(computerTimer);
         computerTimer = undefined;
-        try {
-          if (!room.performComputer(expectedVersion)) return;
-          view = { ...view, error: null };
-          publish();
-        } catch (error) {
-          view = { ...view, error: gameErrorMessage(error, "The computer could not finish its move.") };
-          onChange({ ...view, error: view.error || signalingError });
+        const expectedVersion = room.version;
+        const plan = room.game ? planComputerTurn(room.game) : null;
+        if (plan !== null) {
+          const timer = setTimeout(() => {
+            if (closed || computerTimer !== timer || room.version !== expectedVersion) return;
+            computerTimer = undefined;
+            try {
+              if (!room.performComputer(expectedVersion, plan)) return;
+              view = { ...view, error: null };
+              publish();
+            } catch (error) {
+              view = { ...view, error: gameErrorMessage(error, "The computer could not finish its move.") };
+              emitHostView();
+            }
+          }, plan.delay);
+          computerTimer = timer;
         }
-      }, delay);
-      computerTimer = timer;
-    }
-    view = { ...view, snapshot: room.snapshot() };
-    onChange({ ...view, error: view.error || signalingError });
-    for (const [connectionId, entry] of connections) {
-      if (entry.joined) send(entry.connection, { type: "snapshot", snapshot: room.snapshot(connectionId) }, () => remove(connectionId));
-    }
-    // Ask phones without reported stats to share their local player profile once the game ends.
-    if (room.game?.phase.type === "finished") {
-      for (const connectionId of room.profileRequestConnectionIds()) {
-        const entry = connections.get(connectionId);
-        if (entry?.joined) send(entry.connection, { type: "request-profile" }, () => remove(connectionId));
-      }
+        const joinedIds: string[] = [];
+        for (const [connectionId, entry] of connections) {
+          if (entry.joined) joinedIds.push(connectionId);
+        }
+        const { host, peers } = room.createBroadcastSnapshots(joinedIds);
+        view = { ...view, snapshot: host };
+        emitHostView();
+        for (const connectionId of joinedIds) {
+          const entry = connections.get(connectionId);
+          const peerSnapshot = peers.get(connectionId);
+          if (!entry?.joined || !peerSnapshot) continue;
+          send(entry.connection, { type: "snapshot", snapshot: peerSnapshot }, () => remove(connectionId));
+        }
+        // Ask phones without reported stats once per (gameId, connectionId) after the game finishes.
+        const finishedGameId = host.game?.phase.type === "finished" ? host.game.gameId : null;
+        if (finishedGameId) {
+          if (requestedProfileGameId !== finishedGameId) {
+            requestedProfileGameId = finishedGameId;
+            requestedProfileConnections.clear();
+          }
+          for (const connectionId of room.profileRequestConnectionIds()) {
+            if (requestedProfileConnections.has(connectionId)) continue;
+            const entry = connections.get(connectionId);
+            if (!entry?.joined) continue;
+            requestedProfileConnections.add(connectionId);
+            send(entry.connection, { type: "request-profile" }, () => remove(connectionId));
+          }
+        } else if (requestedProfileGameId !== null) {
+          requestedProfileGameId = null;
+          requestedProfileConnections.clear();
+        }
+      } while (!closed && publishQueued);
+    } finally {
+      publishing = false;
     }
   };
   function remove(connectionId: string) {
     const entry = connections.get(connectionId);
     if (!entry) return;
+    const hadJoined = entry.joined;
     connections.delete(connectionId);
+    requestedProfileConnections.delete(connectionId);
     clearTimeout(entry.timeout);
+    clearTimeout(entry.iceGraceTimeout);
     entry.connection.removeAllListeners();
     entry.connection.close();
+    const previousVersion = room.version;
     room.disconnect(connectionId);
-    publish();
+    if (!closed && (hadJoined || room.version !== previousVersion)) {
+      publish();
+    }
   }
   function deny(connectionId: string, error: GameMessage) {
     const entry = connections.get(connectionId);
@@ -157,6 +275,8 @@ export function hostSession(onChange: (view: SessionView) => void): MultiplayerS
     room.disconnect(connectionId);
     send(entry.connection, { type: "error", error, terminal: true }, () => remove(connectionId));
     clearTimeout(entry.timeout);
+    clearTimeout(entry.iceGraceTimeout);
+    entry.iceGraceTimeout = undefined;
     // Give the reliable channel time to deliver the explanation before closing it.
     entry.timeout = setTimeout(() => remove(connectionId), 250);
   }
@@ -164,22 +284,42 @@ export function hostSession(onChange: (view: SessionView) => void): MultiplayerS
     ready: () => {
       signalingError = null;
       view = { ...view, status: "connected", error: null, invitationUrl: `${location.origin}${location.pathname}?multiplayer=1#host=${hostId}&secret=${secret}` };
-      publish();
+      emitHostView();
     },
     failed: error => {
       signalingError = error;
       view = { ...view, status: view.invitationUrl ? "connected" : "disconnected" };
-      publish();
+      emitHostView();
     },
     connection: connection => {
       if (closed || connections.size >= 24 || connection.serialization !== "binary") { connection.close(); return; }
       const connectionId = generateIdentifier();
-      const entry = { connection, joined: false, timeout: setTimeout(() => remove(connectionId), CONNECTION_TIMEOUT) };
+      const entry: { connection: DataConnection; joined: boolean; timeout: Timer; iceGraceTimeout?: Timer } = {
+        connection,
+        joined: false,
+        timeout: setTimeout(() => remove(connectionId), CONNECTION_TIMEOUT),
+      };
       connections.set(connectionId, entry);
       connection.on("close", () => remove(connectionId));
       connection.on("error", () => remove(connectionId));
       connection.on("iceStateChanged", state => {
-        if (state === "failed" || state === "disconnected" || state === "closed") remove(connectionId);
+        if (state === "failed" || state === "closed") {
+          clearTimeout(entry.iceGraceTimeout);
+          entry.iceGraceTimeout = undefined;
+          remove(connectionId);
+        } else if (state === "disconnected") {
+          if (entry.iceGraceTimeout === undefined) {
+            entry.iceGraceTimeout = setTimeout(() => {
+              entry.iceGraceTimeout = undefined;
+              if (!closed && connections.get(connectionId) === entry) {
+                remove(connectionId);
+              }
+            }, ICE_DISCONNECT_GRACE);
+          }
+        } else if (state === "connected" || state === "completed" || state === "checking") {
+          clearTimeout(entry.iceGraceTimeout);
+          entry.iceGraceTimeout = undefined;
+        }
       });
       connection.on("data", value => {
         if (closed || connections.get(connectionId) !== entry) return;
@@ -213,9 +353,15 @@ export function hostSession(onChange: (view: SessionView) => void): MultiplayerS
   });
   function perform(operation: () => void) {
     if (closed) return;
+    const previousVersion = room.version;
     try { operation(); view = { ...view, error: null }; }
-    catch (error) { view = { ...view, error: gameErrorMessage(error) }; }
-    publish();
+    catch (error) {
+      view = { ...view, error: gameErrorMessage(error) };
+      emitHostView();
+      return;
+    }
+    if (room.version !== previousVersion) publish();
+    else emitHostView();
   }
   onChange(view);
   return {
@@ -280,9 +426,28 @@ export function joinSession(invitation: Invitation, name: string, onChange: (vie
   let connection: DataConnection | null = null;
   let retry: Timer | undefined;
   let timeout: Timer | undefined;
+  let iceGraceTimeout: Timer | undefined;
+  let retryAttempt = 0;
+  let pendingRetry = false;
   let requestId: string | null = null;
   let view: SessionView = { role: "player", status: "connecting", invitationUrl: null, snapshot: null, error: null, pending: false };
   function publish() { onChange({ ...view, error: view.error || signalingError || storageError }); }
+  function clearIceGrace() {
+    if (iceGraceTimeout !== undefined) {
+      clearTimeout(iceGraceTimeout);
+      iceGraceTimeout = undefined;
+    }
+  }
+  function scheduleRetry() {
+    if (closed || stopped || retry) return;
+    if (isPageOfflineOrHidden()) {
+      pendingRetry = true;
+      return;
+    }
+    pendingRetry = false;
+    const delay = nextRetryDelay(retryAttempt++);
+    retry = setTimeout(() => { retry = undefined; link.reconnect(false); }, delay);
+  }
   function clearPending() {
     requestId = null;
     clearTimeout(timeout); timeout = undefined;
@@ -290,6 +455,7 @@ export function joinSession(invitation: Invitation, name: string, onChange: (vie
   }
   function disconnect(error: GameMessage, retryConnection = true) {
     if (closed) return;
+    clearIceGrace();
     const previous = connection;
     connection = null;
     previous?.removeAllListeners();
@@ -297,11 +463,13 @@ export function joinSession(invitation: Invitation, name: string, onChange: (vie
     clearPending();
     view = { ...view, status: "disconnected", error };
     publish();
-    if (retryConnection && !stopped && !retry) retry = setTimeout(() => { retry = undefined; link.reconnect(); }, RETRY_DELAY);
+    if (retryConnection) scheduleRetry();
   }
   function connect() {
     if (closed || stopped || connection) return;
     clearTimeout(retry); retry = undefined;
+    pendingRetry = false;
+    clearIceGrace();
     view = { ...view, status: "connecting", error: null };
     publish();
     const current = link.peer.connect(invitation.hostId, { reliable: true, serialization: "binary" });
@@ -314,6 +482,7 @@ export function joinSession(invitation: Invitation, name: string, onChange: (vie
       | "The direct WebRTC connection failed or was interrupted. Check device firewalls, VPNs, and router device isolation. No relay fallback is configured."
       = "Connection to the host was lost. Keep both pages open.") => {
       if (connection !== current) return;
+      clearIceGrace();
       const peerConnection = current.peerConnection;
       disconnect(peerConnection ? {
         key: `${reason} Connection details: ICE {iceState}; gathering {gatheringState}. Reconnecting automatically.`,
@@ -329,7 +498,21 @@ export function joinSession(invitation: Invitation, name: string, onChange: (vie
     current.on("close", () => failed());
     current.on("error", () => failed());
     current.on("iceStateChanged", state => {
-      if (state === "failed" || state === "disconnected" || state === "closed") failed("The direct WebRTC connection failed or was interrupted. Check device firewalls, VPNs, and router device isolation. No relay fallback is configured.");
+      if (connection !== current) return;
+      if (state === "failed" || state === "closed") {
+        failed("The direct WebRTC connection failed or was interrupted. Check device firewalls, VPNs, and router device isolation. No relay fallback is configured.");
+      } else if (state === "disconnected") {
+        if (iceGraceTimeout === undefined) {
+          iceGraceTimeout = setTimeout(() => {
+            iceGraceTimeout = undefined;
+            if (!closed && connection === current) {
+              failed("The direct WebRTC connection failed or was interrupted. Check device firewalls, VPNs, and router device isolation. No relay fallback is configured.");
+            }
+          }, ICE_DISCONNECT_GRACE);
+        }
+      } else if (state === "connected" || state === "completed" || state === "checking") {
+        clearIceGrace();
+      }
     });
     current.on("open", () => {
       // Secrets and credentials travel only over the encrypted data channel, never signaling metadata.
@@ -378,6 +561,8 @@ export function joinSession(invitation: Invitation, name: string, onChange: (vie
         }
         case "snapshot":
           if (view.snapshot && message.snapshot.version < view.snapshot.version) return;
+          retryAttempt = 0;
+          pendingRetry = false;
           if (message.snapshot.game?.gameId !== view.snapshot?.game?.gameId) clearPending();
           if (!requestId) { clearTimeout(timeout); timeout = undefined; }
           view = { ...view, status: "connected", snapshot: message.snapshot, error: null };
@@ -397,6 +582,7 @@ export function joinSession(invitation: Invitation, name: string, onChange: (vie
             try { sessionStorage.removeItem(storageKey); }
             catch { storageError = { key: "Session storage is blocked. The old seat credential could not be cleared." }; }
             stopped = true;
+            clearIceGrace();
             clearTimeout(retry); retry = undefined;
             if (message.error.key === "The host closed this room.") {
               const previous = connection;
@@ -440,6 +626,19 @@ export function joinSession(invitation: Invitation, name: string, onChange: (vie
     timeout = setTimeout(() => disconnect({ key: "The host did not confirm the command. Reconnecting to obtain the authoritative state; the command will not be replayed." }), CONNECTION_TIMEOUT);
     send(connection, message, () => disconnect({ key: "The command could not reach the host. Reconnecting automatically." }));
   }
+  const unsubscribeGuestVisibility = subscribeActiveVisibility(
+    () => {
+      if (closed || stopped || !pendingRetry) return;
+      pendingRetry = false;
+      link.reconnect(false);
+    },
+    () => {
+      if (closed || !retry) return;
+      clearTimeout(retry);
+      retry = undefined;
+      pendingRetry = true;
+    },
+  );
   const hostOnly = () => { if (!closed) { view = { ...view, error: { key: "Only the shared host can manage the lobby or start the game." } }; publish(); } };
   publish();
   return {
@@ -449,6 +648,9 @@ export function joinSession(invitation: Invitation, name: string, onChange: (vie
     reconnect: () => {
       if (closed) return;
       stopped = false;
+      retryAttempt = 0;
+      pendingRetry = false;
+      clearIceGrace();
       clearTimeout(retry); retry = undefined;
       if (!connection?.open) disconnect({ key: "Reconnecting to the host." }, false);
       link.reconnect();
@@ -456,7 +658,10 @@ export function joinSession(invitation: Invitation, name: string, onChange: (vie
     close: () => {
       if (closed) return;
       closed = true;
-      clearTimeout(retry); clearPending();
+      unsubscribeGuestVisibility();
+      clearIceGrace();
+      clearTimeout(retry); retry = undefined;
+      clearPending();
       connection?.removeAllListeners(); connection?.close(); connection = null;
       link.close();
       signalingError = null;

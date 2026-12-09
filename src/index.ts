@@ -22,7 +22,7 @@ const server = serve({
 
     "/manifest.webmanifest": () =>
       new Response(publicFile("manifest.webmanifest"), {
-        headers: { "Content-Type": "application/manifest+json" },
+        headers: { "Content-Type": "application/manifest+json", "Cache-Control": "public, max-age=3600" },
       }),
 
     "/sw.js": () =>
@@ -30,9 +30,15 @@ const server = serve({
         headers: { "Content-Type": "application/javascript", "Cache-Control": "no-cache" },
       }),
 
-    "/favicon.svg": () => new Response(publicFile("favicon.svg")),
+    "/favicon.svg": () =>
+      new Response(publicFile("favicon.svg"), {
+        headers: { "Cache-Control": "public, max-age=3600" },
+      }),
 
-    "/apple-touch-icon.png": () => new Response(publicFile("apple-touch-icon.png")),
+    "/apple-touch-icon.png": () =>
+      new Response(publicFile("apple-touch-icon.png"), {
+        headers: { "Cache-Control": "public, max-age=3600" },
+      }),
 
     "/privacy.html": () =>
       new Response(publicFile("privacy.html"), {
@@ -47,7 +53,9 @@ const server = serve({
     "/icons/*": (request) => {
       const name = decodeURIComponent(new URL(request.url).pathname.replace(/^\/icons\//, ""));
       if (!name || name.includes("/") || name.includes("..")) return new Response(null, { status: 404 });
-      return new Response(publicFile(path.join("icons", name)));
+      return new Response(publicFile(path.join("icons", name)), {
+        headers: { "Cache-Control": "public, max-age=3600" },
+      });
     },
 
     "/api/hello": {

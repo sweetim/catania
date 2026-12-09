@@ -15,7 +15,22 @@ await rm(temporaryOutdir, { recursive: true, force: true });
 const buildResult = await Bun.build({
   entrypoints: [path.join(rootDirectory, "src", "index.html")],
   outdir: temporaryOutdir,
-  plugins: [tailwind],
+  plugins: [
+    tailwind,
+    {
+      name: "exclude-web-qr-scanner",
+      setup(build) {
+        build.onResolve({ filter: /^jsqr$/ }, () => ({
+          path: "jsqr",
+          namespace: "empty-qr-decoder",
+        }));
+        build.onLoad({ filter: /.*/, namespace: "empty-qr-decoder" }, () => ({
+          contents: "export default function () { return null; }",
+          loader: "js",
+        }));
+      },
+    },
+  ],
   minify: true,
   target: "browser",
   define: {

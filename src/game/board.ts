@@ -2,6 +2,202 @@ import { GameError } from "./messages";
 import { CUSTOM_MAP_COUNT_FIELDS, isCustomMapConfig, isFogBoard, isFogWorld, isSeafarers, normalizeCustomMapConfig } from "./types";
 import type { Board, CustomMapConfig, Edge, FogDiscovery, GameVariant, Port, Resource, Terrain, Tile, Vertex } from "./types";
 
+export type BoardTopologyIndex = {
+  tilesById: Map<string, Tile>;
+  tileOrderById: Map<string, number>;
+  verticesById: Map<string, Vertex>;
+  edgesById: Map<string, Edge>;
+  edgeTilesByEdgeId: Map<string, Tile[]>;
+  adjacentTilesByTileId: Map<string, Tile[]>;
+  adjacentVerticesByVertexId: Map<string, string[]>;
+  incidentEdgesByVertexId: Map<string, Edge[]>;
+};
+
+type TileVertexIndex = {
+  verticesReference: Vertex[];
+  tileCount: number;
+  vertexCount: number;
+  tilesById: Map<string, Tile>;
+  tileOrderById: Map<string, number>;
+  verticesById: Map<string, Vertex>;
+  adjacentTilesByTileId: Map<string, Tile[]>;
+};
+
+type EdgeIndex = {
+  tilesReference: Tile[];
+  verticesReference: Vertex[];
+  edgeCount: number;
+  edgesById: Map<string, Edge>;
+  edgeTilesByEdgeId: Map<string, Tile[]>;
+  adjacentVerticesByVertexId: Map<string, string[]>;
+  incidentEdgesByVertexId: Map<string, Edge[]>;
+};
+
+const tileVertexIndexCache = new WeakMap<Tile[], TileVertexIndex>();
+const edgeIndexCache = new WeakMap<Edge[], EdgeIndex>();
+
+function getTileVertexIndex(board: Board): TileVertexIndex {
+  const cached = tileVertexIndexCache.get(board.tiles);
+  if (
+    cached &&
+    cached.verticesReference === board.vertices &&
+    cached.tileCount === board.tiles.length &&
+    cached.vertexCount === board.vertices.length
+  ) {
+    return cached;
+  }
+
+  const tilesById = new Map<string, Tile>();
+  const tileOrderById = new Map<string, number>();
+  for (let index = 0; index < board.tiles.length; index++) {
+    const tile = board.tiles[index]!;
+    tilesById.set(tile.id, tile);
+    tileOrderById.set(tile.id, index);
+  }
+
+  const verticesById = new Map<string, Vertex>();
+  for (const vertex of board.vertices) {
+    verticesById.set(vertex.id, vertex);
+  }
+
+  const adjacentTilesByTileId = new Map<string, Tile[]>();
+  const sharedVertexCounts = new Map<string, number>();
+  for (const tile of board.tiles) {
+    sharedVertexCounts.clear();
+    for (const vertexId of tile.vertexIds) {
+      const vertex = verticesById.get(vertexId);
+      if (!vertex) continue;
+      for (const otherTileId of vertex.tileIds) {
+        if (otherTileId === tile.id) continue;
+        sharedVertexCounts.set(otherTileId, (sharedVertexCounts.get(otherTileId) ?? 0) + 1);
+      }
+    }
+    const neighbors: Tile[] = [];
+    for (const [otherTileId, count] of sharedVertexCounts) {
+      if (count >= 2) {
+        const neighbor = tilesById.get(otherTileId);
+        if (neighbor) neighbors.push(neighbor);
+      }
+    }
+    if (neighbors.length > 1) {
+      neighbors.sort((first, second) => tileOrderById.get(first.id)! - tileOrderById.get(second.id)!);
+    }
+    adjacentTilesByTileId.set(tile.id, neighbors);
+  }
+
+  const index: TileVertexIndex = {
+    verticesReference: board.vertices,
+    tileCount: board.tiles.length,
+    vertexCount: board.vertices.length,
+    tilesById,
+    tileOrderById,
+    verticesById,
+    adjacentTilesByTileId,
+  };
+  tileVertexIndexCache.set(board.tiles, index);
+  return index;
+}
+
+export function getBoardIndex(board: Board): BoardTopologyIndex {
+  const tileVertexIndex = getTileVertexIndex(board);
+  const cachedEdges = edgeIndexCache.get(board.edges);
+  if (
+    cachedEdges &&
+    cachedEdges.tilesReference === board.tiles &&
+    cachedEdges.verticesReference === board.vertices &&
+    cachedEdges.edgeCount === board.edges.length
+  ) {
+    return {
+      tilesById: tileVertexIndex.tilesById,
+      tileOrderById: tileVertexIndex.tileOrderById,
+      verticesById: tileVertexIndex.verticesById,
+      adjacentTilesByTileId: tileVertexIndex.adjacentTilesByTileId,
+      edgesById: cachedEdges.edgesById,
+      edgeTilesByEdgeId: cachedEdges.edgeTilesByEdgeId,
+      adjacentVerticesByVertexId: cachedEdges.adjacentVerticesByVertexId,
+      incidentEdgesByVertexId: cachedEdges.incidentEdgesByVertexId,
+    };
+  }
+
+  const edgesById = new Map<string, Edge>();
+  const edgeTilesByEdgeId = new Map<string, Tile[]>();
+  const adjacentVerticesByVertexId = new Map<string, string[]>();
+  const incidentEdgesByVertexId = new Map<string, Edge[]>();
+
+  for (const edge of board.edges) {
+    edgesById.set(edge.id, edge);
+    const [firstVertexId, secondVertexId] = edge.vertexIds;
+    const firstVertex = tileVertexIndex.verticesById.get(firstVertexId);
+    const secondVertex = tileVertexIndex.verticesById.get(secondVertexId);
+
+    let firstNeighbors = adjacentVerticesByVertexId.get(firstVertexId);
+    if (!firstNeighbors) {
+      firstNeighbors = [];
+      adjacentVerticesByVertexId.set(firstVertexId, firstNeighbors);
+    }
+    firstNeighbors.push(secondVertexId);
+
+    let secondNeighbors = adjacentVerticesByVertexId.get(secondVertexId);
+    if (!secondNeighbors) {
+      secondNeighbors = [];
+      adjacentVerticesByVertexId.set(secondVertexId, secondNeighbors);
+    }
+    secondNeighbors.push(firstVertexId);
+
+    let firstIncident = incidentEdgesByVertexId.get(firstVertexId);
+    if (!firstIncident) {
+      firstIncident = [];
+      incidentEdgesByVertexId.set(firstVertexId, firstIncident);
+    }
+    firstIncident.push(edge);
+
+    let secondIncident = incidentEdgesByVertexId.get(secondVertexId);
+    if (!secondIncident) {
+      secondIncident = [];
+      incidentEdgesByVertexId.set(secondVertexId, secondIncident);
+    }
+    secondIncident.push(edge);
+
+    const sharedTiles: Tile[] = [];
+    if (firstVertex && secondVertex) {
+      for (const tileId of firstVertex.tileIds) {
+        if (secondVertex.tileIds.includes(tileId)) {
+          const tile = tileVertexIndex.tilesById.get(tileId);
+          if (tile) sharedTiles.push(tile);
+        }
+      }
+      if (sharedTiles.length > 1) {
+        sharedTiles.sort((first, second) =>
+          tileVertexIndex.tileOrderById.get(first.id)! - tileVertexIndex.tileOrderById.get(second.id)!,
+        );
+      }
+    }
+    edgeTilesByEdgeId.set(edge.id, sharedTiles);
+  }
+
+  const edgeIndex: EdgeIndex = {
+    tilesReference: board.tiles,
+    verticesReference: board.vertices,
+    edgeCount: board.edges.length,
+    edgesById,
+    edgeTilesByEdgeId,
+    adjacentVerticesByVertexId,
+    incidentEdgesByVertexId,
+  };
+  edgeIndexCache.set(board.edges, edgeIndex);
+
+  return {
+    tilesById: tileVertexIndex.tilesById,
+    tileOrderById: tileVertexIndex.tileOrderById,
+    verticesById: tileVertexIndex.verticesById,
+    adjacentTilesByTileId: tileVertexIndex.adjacentTilesByTileId,
+    edgesById,
+    edgeTilesByEdgeId,
+    adjacentVerticesByVertexId,
+    incidentEdgesByVertexId,
+  };
+}
+
 export function isResource(terrain: Terrain): terrain is Resource {
   return terrain !== "desert" && terrain !== "sea" && terrain !== "gold" && terrain !== "fog" && terrain !== "volcano";
 }
@@ -11,22 +207,40 @@ export function isLand(terrain: Terrain): boolean {
 }
 
 export function edgeTiles(board: Board, edge: Edge): Tile[] {
+  const index = getBoardIndex(board);
+  const cached = index.edgeTilesByEdgeId.get(edge.id);
+  if (cached) return cached;
+  const firstVertex = index.verticesById.get(edge.vertexIds[0]);
+  const secondVertex = index.verticesById.get(edge.vertexIds[1]);
+  if (firstVertex && secondVertex) {
+    const shared: Tile[] = [];
+    for (const tileId of firstVertex.tileIds) {
+      if (secondVertex.tileIds.includes(tileId)) {
+        const tile = index.tilesById.get(tileId);
+        if (tile) shared.push(tile);
+      }
+    }
+    if (shared.length > 1) {
+      shared.sort((first, second) => index.tileOrderById.get(first.id)! - index.tileOrderById.get(second.id)!);
+    }
+    return shared;
+  }
   return board.tiles.filter(tile => edge.vertexIds.every(id => tile.vertexIds.includes(id)));
 }
 
 /** Locates a harbor's walkway start (coast-edge midpoint) and its label anchor at sea. */
 export function portAnchor(board: Board, port: Port): { x: number; y: number; portX: number; portY: number } {
-  const edge = board.edges.find(edge => edge.id === port.edgeId)!;
-  const first = board.vertices.find(vertex => vertex.id === edge.vertexIds[0])!;
-  const second = board.vertices.find(vertex => vertex.id === edge.vertexIds[1])!;
+  const index = getBoardIndex(board);
+  const edge = index.edgesById.get(port.edgeId)!;
+  const first = index.verticesById.get(edge.vertexIds[0])!;
+  const second = index.verticesById.get(edge.vertexIds[1])!;
   const x = (first.x + second.x) / 2;
   const y = (first.y + second.y) / 2;
   const distance = Math.hypot(x, y);
   const tiles = edgeTiles(board, edge);
   const sea = tiles.find(tile => tile.terrain === "sea");
   const land = tiles.find(tile => tile.terrain !== "sea" && tile.terrain !== "fog");
-  const neighbors = sea === undefined ? [] : board.tiles.filter(tile => tile !== sea &&
-    tile.vertexIds.filter(id => sea.vertexIds.includes(id)).length >= 2);
+  const neighbors = sea === undefined ? [] : adjacentTiles(board, sea);
   const lake = neighbors.length === 6 && neighbors.every(tile => tile.terrain !== "sea");
   // A Foggy World harbor may sit beside unrevealed fog; point its label away from the board center instead.
   const coastDistance = land === undefined ? distance : Math.hypot(x - land.x, y - land.y);
@@ -38,7 +252,8 @@ export function portAnchor(board: Board, port: Port): { x: number; y: number; po
 
 /** The land-side hex a harbor sits on, or its initial fog anchor before placement. */
 export function portHexId(board: Board, port: Port): string {
-  const edge = board.edges.find(edge => edge.id === port.edgeId)!;
+  const index = getBoardIndex(board);
+  const edge = index.edgesById.get(port.edgeId)!;
   const tiles = edgeTiles(board, edge);
   return (tiles.find(tile => tile.terrain !== "sea" && tile.terrain !== "fog") ?? tiles.find(tile => tile.islandId === "main"))!.id;
 }
@@ -51,53 +266,68 @@ function isRevealedCoast(board: Board, edge: Edge): boolean {
 
 /** Fog World harbors need a placed, revealed land-sea coast, including the outer map edge. */
 export function isPortRevealed(board: Board, port: Port): boolean {
-  return !isFogBoard(board) ||
-    (!port.awaitingCoast && isRevealedCoast(board, board.edges.find(edge => edge.id === port.edgeId)!));
+  if (!isFogBoard(board)) return true;
+  if (port.awaitingCoast) return false;
+  const edge = getBoardIndex(board).edgesById.get(port.edgeId);
+  return edge !== undefined && isRevealedCoast(board, edge);
 }
 
 export function relocateFoggyWorldPorts(board: Board): void {
   if (!isFogBoard(board)) return;
+  const index = getBoardIndex(board);
   const coastEdges = board.edges.filter(edge => isRevealedCoast(board, edge));
   const establishedPorts = new Set(board.ports.filter(port => isPortRevealed(board, port)));
   const labelAnchors = board.ports.filter(port => establishedPorts.has(port)).map(port => portAnchor(board, port));
-  const occupiedSeaTiles = new Set(board.ports.filter(port => establishedPorts.has(port))
-    .flatMap(port => edgeTiles(board, board.edges.find(edge => edge.id === port.edgeId)!))
-    .filter(tile => tile.terrain === "sea").map(tile => tile.id));
-  const occupiedVertices = new Set(board.ports.filter(port => establishedPorts.has(port))
-    .flatMap(port => board.edges.find(edge => edge.id === port.edgeId)!.vertexIds));
-  const verticesById = new Map(board.vertices.map(vertex => [vertex.id, vertex]));
+  const occupiedSeaTiles = new Set<string>();
+  const occupiedVertices = new Set<string>();
+  for (const port of establishedPorts) {
+    const edge = index.edgesById.get(port.edgeId)!;
+    for (const vertexId of edge.vertexIds) occupiedVertices.add(vertexId);
+    for (const tile of edgeTiles(board, edge)) {
+      if (tile.terrain === "sea") occupiedSeaTiles.add(tile.id);
+    }
+  }
   const midpoint = (edge: Edge) => {
-    const first = verticesById.get(edge.vertexIds[0])!;
-    const second = verticesById.get(edge.vertexIds[1])!;
+    const first = index.verticesById.get(edge.vertexIds[0])!;
+    const second = index.verticesById.get(edge.vertexIds[1])!;
     return { x: (first.x + second.x) / 2, y: (first.y + second.y) / 2 };
   };
-  const overlapsLabel = (port: Port, edge: Edge) => {
-    const candidate = portAnchor(board, { ...port, edgeId: edge.id });
-    return labelAnchors.some(anchor =>
+  const coastMetadata = coastEdges.map(edge => ({
+    edge,
+    midpoint: midpoint(edge),
+    anchor: portAnchor(board, { edgeId: edge.id, resource: "any" }),
+    tiles: edgeTiles(board, edge),
+  }));
+  const overlapsLabel = (candidate: { portX: number; portY: number }) =>
+    labelAnchors.some(anchor =>
       Math.abs(anchor.portX - candidate.portX) < 54 && Math.abs(anchor.portY - candidate.portY) < 33);
-  };
+
   for (const port of board.ports) {
     if (establishedPorts.has(port)) continue;
-    const origin = midpoint(board.edges.find(edge => edge.id === port.edgeId)!);
-    const distance = (edge: Edge) => {
-      const position = midpoint(edge);
-      return Math.hypot(position.x - origin.x, position.y - origin.y);
-    };
-    const destination = coastEdges.filter(edge => edge.vertexIds.every(id => !occupiedVertices.has(id)) &&
-      !edgeTiles(board, edge).some(tile => tile.terrain === "sea" && occupiedSeaTiles.has(tile.id)) &&
-      !overlapsLabel(port, edge))
-      .sort((first, second) => distance(first) - distance(second))[0];
+    const origin = midpoint(index.edgesById.get(port.edgeId)!);
+    let destination: typeof coastMetadata[number] | undefined;
+    let bestDistance = Infinity;
+    for (const entry of coastMetadata) {
+      if (entry.edge.vertexIds.some(id => occupiedVertices.has(id))) continue;
+      if (entry.tiles.some(tile => tile.terrain === "sea" && occupiedSeaTiles.has(tile.id))) continue;
+      if (overlapsLabel(entry.anchor)) continue;
+      const distance = Math.hypot(entry.midpoint.x - origin.x, entry.midpoint.y - origin.y);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        destination = entry;
+      }
+    }
     if (destination === undefined) {
       // Retain the old edge only as a deterministic relocation origin, never as an active harbor.
       port.awaitingCoast = true;
       continue;
     }
-    port.edgeId = destination.id;
+    port.edgeId = destination.edge.id;
     delete port.awaitingCoast;
-    destination.vertexIds.forEach(id => occupiedVertices.add(id));
-    edgeTiles(board, destination).forEach(tile => {
+    for (const vertexId of destination.edge.vertexIds) occupiedVertices.add(vertexId);
+    for (const tile of destination.tiles) {
       if (tile.terrain === "sea") occupiedSeaTiles.add(tile.id);
-    });
+    }
     labelAnchors.push(portAnchor(board, port));
   }
 }
@@ -370,6 +600,7 @@ export function createBoard(random: () => number = secureRandom, variant: GameVa
   const vertices: Vertex[] = [];
   const edges: Edge[] = [];
   const vertexByPosition = new Map<string, Vertex>();
+  const verticesById = new Map<string, Vertex>();
   const edgeByVertices = new Map<string, Edge>();
   const edgeTileCounts = new Map<string, number>();
 
@@ -528,6 +759,7 @@ export function createBoard(random: () => number = secureRandom, variant: GameVa
         if (!vertex) {
           vertex = { id: `vertex-${vertices.length}`, x, y, tileIds: [], edgeIds: [], building: null };
           vertexByPosition.set(position, vertex);
+          verticesById.set(vertex.id, vertex);
           vertices.push(vertex);
         }
         vertex.tileIds.push(tile.id);
@@ -541,7 +773,8 @@ export function createBoard(random: () => number = secureRandom, variant: GameVa
           edge = { id: `edge-${edges.length}`, vertexIds, playerId: null };
           edgeByVertices.set(key, edge);
           edges.push(edge);
-          for (const vertexId of vertexIds) vertices.find(vertex => vertex.id === vertexId)!.edgeIds.push(edge.id);
+          verticesById.get(vertexIds[0])!.edgeIds.push(edge.id);
+          verticesById.get(vertexIds[1])!.edgeIds.push(edge.id);
         }
         edgeTileCounts.set(edge.id, (edgeTileCounts.get(edge.id) ?? 0) + 1);
       }
@@ -631,8 +864,8 @@ export function createBoard(random: () => number = secureRandom, variant: GameVa
       edge.vertexIds.every(id => tile.vertexIds.includes(id))).length === 1
     : edgeTileCounts.get(edge.id) === 1);
   const angleOf = (edge: Edge) => {
-    const first = vertices.find(vertex => vertex.id === edge.vertexIds[0])!;
-    const second = vertices.find(vertex => vertex.id === edge.vertexIds[1])!;
+    const first = verticesById.get(edge.vertexIds[0])!;
+    const second = verticesById.get(edge.vertexIds[1])!;
     return Math.atan2(first.y + second.y, first.x + second.x);
   };
   boundary.sort((first, second) => angleOf(first) - angleOf(second));
@@ -667,6 +900,8 @@ export function underlyingTerrain(board: Board, tile: Tile): Terrain | undefined
 }
 
 export function adjacentTiles(board: Board, tile: Tile): Tile[] {
+  const cached = getBoardIndex(board).adjacentTilesByTileId.get(tile.id);
+  if (cached) return cached;
   return board.tiles.filter(other => other.id !== tile.id && tile.vertexIds.filter(id => other.vertexIds.includes(id)).length === 2);
 }
 

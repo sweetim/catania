@@ -57,6 +57,46 @@ test("registers the service worker and launches offline", async ({ page, context
   await expect(page.getByRole("heading", { name: "Your player profile" }), "cached shell renders offline").toBeVisible();
 });
 
+test("sets immutable cache headers on hashed chunks and skips redundant asset fetches on repeat loads", async ({ page, request }) => {
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Your player profile" })).toBeVisible();
+  await page.waitForFunction(() => navigator.serviceWorker.controller?.scriptURL.endsWith("/sw.js") === true);
+  await page.waitForFunction(async () => {
+    const cache = await caches.open("catania-v3");
+    const requests = await cache.keys();
+    return requests.some((request) => request.url.endsWith(".js")) && requests.some((request) => request.url.endsWith(".css"));
+  });
+
+  const cachedChunkPaths = await page.evaluate(async () => {
+    const cache = await caches.open("catania-v3");
+    const requests = await cache.keys();
+    return requests
+      .map((entry) => new URL(entry.url).pathname)
+      .filter((pathname) => /^\/chunk-.*\.(js|css)$/.test(pathname));
+  });
+  expect(cachedChunkPaths.length).toBeGreaterThanOrEqual(2);
+  for (const chunkPath of cachedChunkPaths) {
+    const chunkResponse = await request.get(chunkPath);
+    expect(chunkResponse.status()).toBe(200);
+    expect(chunkResponse.headers()["cache-control"]).toContain("immutable");
+    expect(chunkResponse.headers()["cache-control"]).toContain("max-age=31536000");
+  }
+
+  const assetRequestsOnReload: string[] = [];
+  await page.route("**/*", (route) => {
+    const pathname = new URL(route.request().url()).pathname;
+    if (pathname.endsWith(".js") || pathname.endsWith(".css")) {
+      assetRequestsOnReload.push(pathname);
+    }
+    return route.continue();
+  });
+
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Your player profile" })).toBeVisible();
+  await page.waitForTimeout(300);
+  expect(assetRequestsOnReload.filter((pathname) => pathname !== "/sw.js")).toEqual([]);
+});
+
 test("serves static privacy policy and support pages in English and Japanese", async ({ page }) => {
   const privacyResponse = await page.goto("/privacy.html");
   expect(privacyResponse?.status()).toBe(200);

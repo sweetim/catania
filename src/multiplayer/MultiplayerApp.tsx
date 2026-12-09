@@ -1,5 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
-import QRCode from "qrcode";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { match } from "ts-pattern";
 import { DiceIcon, EndTurnIcon } from "../components/ActionIcons";
 import {
@@ -53,7 +52,7 @@ import { CollapsibleSection } from "../components/CollapsibleSection";
 import { CustomMapConfigDialog } from "../components/CustomMapConfigPanel";
 import { COSTS, emptyResources, hasLegalSabotageTarget, legalCityVertices, legalRoadEdges, legalSettlementVertices, legalShipEdges, legalShipDestinations, movableShipEdges, RESOURCES, resourceTotal } from "../game/engine";
 import { pirateStartTileId, seededRandom } from "../game/board";
-import { DEFAULT_CUSTOM_MAP_CONFIG, hasDisasterHazards, isCustomMapConfig, isCustomRevealTornadoEnabled, isCustomSabotageEnabled, isCustomTornadoEnabled, isSeafarers, type DevelopmentKind, type GameAction, type GameVariant, type Resources } from "../game/types";
+import { DEFAULT_CUSTOM_MAP_CONFIG, hasDisasterHazards, isCustomMapConfig, isCustomRevealTornadoEnabled, isCustomSabotageEnabled, isCustomTornadoEnabled, isSeafarers, type DevelopmentKind, type GameAction, type GameVariant, type Player, type Resources } from "../game/types";
 import { formatGameMessage } from "../game/messages";
 import { pieceName, resourceName, type TranslationParameters } from "../i18n";
 import { useLanguage, useTranslation } from "../localization";
@@ -70,7 +69,10 @@ import { computeSharedRollProduction, detectCompletedTrade, detectPlayerSabotage
 import type { BuildMode, Invitation, MultiplayerSession, PublicGame, RoomSnapshot, SessionView } from "./types";
 import "../index.css";
 
-function PlayerList({ snapshot, removePlayer, renameComputer, disabled }: {
+const EMPTY_PLAYERS: Pick<Player, "id" | "name" | "color" | "control">[] = [];
+const EMPTY_STRING_LIST: string[] = [];
+
+const PlayerList = memo(function PlayerList({ snapshot, removePlayer, renameComputer, disabled }: {
   snapshot: RoomSnapshot;
   removePlayer?: (playerId: string) => void;
   renameComputer?: (playerId: string, name: string) => void;
@@ -160,7 +162,7 @@ function PlayerList({ snapshot, removePlayer, renameComputer, disabled }: {
       </form>
     </Dialog>}
   </>;
-}
+});
 
 function victoryBreakdownRows(
   breakdown: PublicGame["players"][number]["scoreBreakdown"],
@@ -180,7 +182,7 @@ function victoryBreakdownRows(
   ];
 }
 
-function SharedBoardPhaseBanner({ game, buildMode }: { game: PublicGame; buildMode: BuildMode }) {
+const SharedBoardPhaseBanner = memo(function SharedBoardPhaseBanner({ game, buildMode }: { game: PublicGame; buildMode: BuildMode }) {
   const { language } = useLanguage();
   const translateText = useTranslation(multiplayerUiTranslations);
   if (game.winnerId || game.trade) return null;
@@ -245,9 +247,9 @@ function SharedBoardPhaseBanner({ game, buildMode }: { game: PublicGame; buildMo
       <span className="truncate">{label}</span>
     </div>
   );
-}
+});
 
-function SharedBoardEventToast({ event, variant }: { event: SharedPublicEvent | null; variant: GameVariant }) {
+const SharedBoardEventToast = memo(function SharedBoardEventToast({ event, variant }: { event: SharedPublicEvent | null; variant: GameVariant }) {
   const { language } = useLanguage();
   const translateText = useTranslation(multiplayerUiTranslations);
   const developmentNames = getDevelopmentNames(language);
@@ -345,7 +347,7 @@ function SharedBoardEventToast({ event, variant }: { event: SharedPublicEvent | 
       <span className="truncate">{content.text}</span>
     </div>
   );
-}
+});
 
 function SharedTableStatus({ game, highlightedRolledNumber, onShowInvitation }: {
   game: PublicGame;
@@ -701,7 +703,7 @@ function PlayerControls({ snapshot, disabled, syncing, error, perform, selectBui
     setConfirmation(null);
   }
 
-  const phaseInstructions = getPhaseInstructions({
+  const phaseInstructions = useMemo(() => getPhaseInstructions({
     language,
     phase: game.phase,
     variant: game.variant,
@@ -711,7 +713,7 @@ function PlayerControls({ snapshot, disabled, syncing, error, perform, selectBui
     pendingKnight: game.canCancelKnight,
     pendingVolcanoGold: game.canCancelVolcanoGold,
     sharedBoard: true,
-  });
+  }), [language, game.phase, game.variant, game.board, game.victoryPointsToWin, game.canCancelKnight]);
   const myTradeResponse = trade && trade.offeredBy !== player.id ? trade.responses[player.id] : undefined;
   const incomingTradeNeedsResponse = Boolean(trade && trade.offeredBy !== player.id && myTradeResponse === undefined);
   const tradeOpponents = trade && trade.offeredBy === player.id
@@ -1115,12 +1117,14 @@ export function MultiplayerApp() {
   const { language } = useLanguage();
   const translateText = useTranslation(multiplayerUiTranslations);
   const [invitation] = useState<Invitation | null>(() => parseInvitationUrl(window.location.href));
+  const [profileState, setProfileState] = useState<ProfileState>(() => readProfileState());
+  const [storedRoomName] = useState<string | null>(() => {
+    try { return invitation ? sessionStorage.getItem(`catania.multiplayer.name.${invitation.hostId}`) : null; }
+    catch { return null; }
+  });
   const [name, setName] = useState(() => {
-    try {
-      const stored = invitation ? sessionStorage.getItem(`catania.multiplayer.name.${invitation.hostId}`) : null;
-      if (stored) return stored;
-    } catch { /* fall back to the selected profile's name */ }
-    const profile = activeProfile(readProfileState());
+    if (storedRoomName) return storedRoomName;
+    const profile = activeProfile(profileState);
     return invitation && profile ? profile.name : "";
   });
   const [view, setView] = useState<SessionView | null>(null);
@@ -1152,12 +1156,7 @@ export function MultiplayerApp() {
   const previousWinnerGameReference = useRef<{ gameId: string | null; winnerId: string | null }>({ gameId: null, winnerId: null });
   const [mapCode, setMapCode] = useState("");
   const [syncedMapSeed, setSyncedMapSeed] = useState<string | undefined>(undefined);
-  const [profileState, setProfileState] = useState<ProfileState>(() => readProfileState());
   const [profileGateOpen, setProfileGateOpen] = useState(false);
-  const [storedRoomName] = useState<string | null>(() => {
-    try { return invitation ? sessionStorage.getItem(`catania.multiplayer.name.${invitation.hostId}`) : null; }
-    catch { return null; }
-  });
   const copyFeedbackTimer = useRef<number | undefined>(undefined);
   const snapshot = view?.snapshot;
   const game = snapshot?.game;
@@ -1189,9 +1188,12 @@ export function MultiplayerApp() {
   const settledSharedRolledNumber = host && game?.dice && !sharedDiceRolling
     ? game.dice[0] + game.dice[1]
     : undefined;
-  const settledSharedProducingTileIds = host && sharedRollIdentity && !sharedDiceRolling && sharedRollProduction?.identity === sharedRollIdentity
-    ? sharedRollProduction.producingTileIds
-    : [];
+  const settledSharedProducingTileIds = useMemo(
+    () => host && sharedRollIdentity && !sharedDiceRolling && sharedRollProduction?.identity === sharedRollIdentity
+      ? sharedRollProduction.producingTileIds
+      : EMPTY_STRING_LIST,
+    [host, sharedRollIdentity, sharedDiceRolling, sharedRollProduction],
+  );
   const activeSharedEvent = sharedEvents[0] ?? null;
 
   useEffect(() => {
@@ -1357,7 +1359,10 @@ export function MultiplayerApp() {
     setCopied(false);
     window.clearTimeout(copyFeedbackTimer.current);
     if (view?.invitationUrl) {
-      QRCode.toDataURL(view.invitationUrl, { width: 320, margin: 3, errorCorrectionLevel: "M" })
+      void import("qrcode")
+        .then(({ default: qrCodeLibrary }) =>
+          qrCodeLibrary.toDataURL(view.invitationUrl!, { width: 320, margin: 3, errorCorrectionLevel: "M" }),
+        )
         .then(source => { if (!cancelled) setQrCode(source); })
         .catch(() => { if (!cancelled) setLocalError("Could not render the QR code. Share the invitation link instead."); });
     }
@@ -1403,6 +1408,97 @@ export function MultiplayerApp() {
       </button>
     </div>
   </div>;
+  const currentSelection = selected?.version === snapshot?.version ? selected : null;
+  const movingShipId = movingShip?.version === snapshot?.version && snapshot?.buildMode === "move-ship" ? movingShip?.edgeId : null;
+  const selectedAction: GameAction | null = useMemo(() => !currentSelection || !game ? null : match(currentSelection.kind)
+    .with("tile", (): GameAction => ({ type: game.phase.type === "setup-reveal" ? "reveal-tile" : game.phase.type === "volcano-gold" ? "gild-volcano" : game.board.tiles.find(tile => tile.id === currentSelection.id)?.terrain === "sea" ? "move-pirate" : "move-robber", tileId: currentSelection.id }))
+    .with("edge", (): GameAction => snapshot?.buildMode === "sabotage"
+      ? { type: "sabotage-route", edgeId: currentSelection.id }
+      : movingShipId
+        ? { type: "move-ship", edgeId: movingShipId, destinationEdgeId: currentSelection.id }
+        : { type: snapshot?.buildMode === "ship" || !legalRoadEdges(game, game.activePlayerId).includes(currentSelection.id) ? "place-ship" : "place-road", edgeId: currentSelection.id })
+    .with("vertex", (): GameAction => snapshot?.buildMode === "sabotage"
+      ? { type: "sabotage-building", vertexId: currentSelection.id }
+      : { type: snapshot?.buildMode === "city" ? "place-city" as const : "place-settlement" as const, vertexId: currentSelection.id })
+    .exhaustive(), [currentSelection, game, snapshot?.buildMode, movingShipId]);
+  const routeChoicePending = useMemo(() => Boolean(
+    currentSelection?.kind === "edge" && selectedAction?.type === "place-road" &&
+    game && isSeafarers(game.variant) && (game.phase.type === "setup-road" || game.phase.type === "road-building") &&
+    legalShipEdges(game, game.activePlayerId).includes(currentSelection.id),
+  ), [currentSelection, selectedAction?.type, game]);
+
+  const openThemeDialog = useCallback(() => setDialog("theme"), []);
+  const openCustomMapDialog = useCallback(() => setDialog("custom-map"), []);
+  const lobbyPreviewTokens = useMemo(() => snapshot?.previewBoard ? ({
+    robberTileId: snapshot.previewBoard.tiles.find(tile => tile.terrain === "desert")?.id,
+    pirateTileId: snapshot.previewBoard.tiles.find(tile => tile.terrain === "sea")?.id,
+  }) : undefined, [snapshot?.previewBoard]);
+  const lobbyHeaderControls = useMemo(() => snapshot ? (
+    <MapSeedControls
+      value={mapCode}
+      onChange={setMapCode}
+      disabled={disabled}
+      showCopy
+      onLoad={code => session.current?.useMapSeed(code)}
+      onShuffle={() => session.current?.shuffleBoard()}
+    />
+  ) : null, [mapCode, disabled, Boolean(snapshot)]);
+  const sharedLegalEdgeIds = useMemo(() => {
+    if (!game || !snapshot) return EMPTY_STRING_LIST;
+    return movingShipId ? legalShipDestinations(game, game.activePlayerId, movingShipId) : snapshot.boardTargets.edges;
+  }, [game, snapshot, movingShipId]);
+  const sharedPirateIndicator = useMemo(() => (
+    game && isSeafarers(game.variant) ? {
+      onBoard: game.pirateTileId !== null,
+      enabled: !disabled && activePlayer?.control === "human" && game.phase.type === "robber" && game.pirateTileId !== null,
+      onSelect: () => session.current?.perform({ type: "move-pirate", tileId: null }, snapshot!.version),
+    } : undefined
+  ), [game, disabled, activePlayer?.control, snapshot?.version]);
+  const handleSharedBoardSelect = useCallback((kind: "vertex" | "edge" | "tile", id: string) => {
+    const version = snapshot?.version;
+    if (version === undefined) return;
+    if (kind === "edge" && snapshot?.buildMode === "move-ship" && !movingShipId) {
+      setMovingShip({ edgeId: id, version });
+      setSelected(null);
+    } else {
+      setSelected({ kind, id, version });
+    }
+  }, [snapshot?.version, snapshot?.buildMode, movingShipId]);
+  const sharedBoardConfirmation = useMemo(() => {
+    if (!selectedAction || !game || !currentSelection) return undefined;
+    const title = selectedAction.type === "sabotage-route"
+      ? (() => {
+        const edge = game.board.edges.find(candidate => candidate.id === selectedAction.edgeId);
+        const owner = game.players.find(candidate => candidate.id === edge?.playerId);
+        return translateText(edge?.kind === "ship" ? "Destroy {name}'s ship?" : "Destroy {name}'s road?", { name: owner?.name ?? "" });
+      })()
+      : selectedAction.type === "sabotage-building"
+        ? (() => {
+          const building = game.board.vertices.find(candidate => candidate.id === selectedAction.vertexId)?.building;
+          const owner = game.players.find(candidate => candidate.id === building?.playerId);
+          return translateText(building?.kind === "city" ? "Reduce {name}'s city to a settlement?" : "Destroy {name}'s settlement?", { name: owner?.name ?? "" });
+        })()
+        : selectedAction.type === "reveal-tile" ? translateText("Choose this starting cell?")
+          : selectedAction.type === "gild-volcano" ? translateText("Turn this volcano into gold?")
+            : selectedAction.type === "move-robber" ? translateText("Move the robber here?")
+            : selectedAction.type === "move-pirate" ? translateText("Move the pirate here?")
+              : selectedAction.type === "move-ship" ? translateText("Move the ship here?")
+                : routeChoicePending ? translateText("Road or ship here?")
+                  : translateText("Confirm {piece}?", { piece: pieceName(language, selectedAction.type === "place-ship" ? "ship" : selectedAction.type === "place-road" ? "road" : selectedAction.type === "place-city" ? "city" : "settlement") });
+    return {
+      title,
+      player: activePlayer ? { name: activePlayer.name, color: activePlayer.color } : undefined,
+      ...(routeChoicePending && selectedAction.type === "place-road" ? {
+        choices: [
+          { label: translateText("Build road"), icon: <PieceIcon piece="road" />, onConfirm: () => { session.current?.perform(selectedAction, currentSelection.version); setSelected(null); setMovingShip(null); } },
+          { label: translateText("Build ship"), icon: <PieceIcon piece="ship" />, onConfirm: () => { session.current?.perform({ type: "place-ship", edgeId: selectedAction.edgeId }, currentSelection.version); setSelected(null); setMovingShip(null); } },
+        ],
+      } : {}),
+      onConfirm: () => { session.current?.perform(selectedAction, currentSelection.version); setSelected(null); setMovingShip(null); },
+      onCancel: () => setSelected(null),
+    };
+  }, [selectedAction, game, currentSelection, routeChoicePending, translateText, language, activePlayer]);
+
   // Phones pick a player profile before joining; the shared board hosts no seat and never gates.
   if (invitation && !view && (!playerProfile || profileGateOpen)) {
     const selectProfile = (profile: PlayerProfile) => {
@@ -1448,30 +1544,6 @@ export function MultiplayerApp() {
       </div>
     </BoardThemeContext>;
   }
-
-  const currentSelection = selected?.version === snapshot?.version ? selected : null;
-  const movingShipId = movingShip?.version === snapshot?.version && snapshot?.buildMode === "move-ship" ? movingShip?.edgeId : null;
-  const selectedAction: GameAction | null = !currentSelection || !game ? null : match(currentSelection.kind)
-    .with("tile", (): GameAction => ({
-      type: game.phase.type === "setup-reveal"
-        ? "reveal-tile"
-        : game.phase.type === "volcano-gold"
-          ? "gild-volcano"
-          : game.board.tiles.find(tile => tile.id === currentSelection.id)?.terrain === "sea" ? "move-pirate" : "move-robber",
-      tileId: currentSelection.id,
-    }))
-    .with("edge", (): GameAction => snapshot?.buildMode === "sabotage"
-      ? { type: "sabotage-route", edgeId: currentSelection.id }
-      : movingShipId
-        ? { type: "move-ship", edgeId: movingShipId, destinationEdgeId: currentSelection.id }
-        : { type: snapshot?.buildMode === "ship" || !legalRoadEdges(game, game.activePlayerId).includes(currentSelection.id) ? "place-ship" : "place-road", edgeId: currentSelection.id })
-    .with("vertex", (): GameAction => snapshot?.buildMode === "sabotage"
-      ? { type: "sabotage-building", vertexId: currentSelection.id }
-      : { type: snapshot?.buildMode === "city" ? "place-city" as const : "place-settlement" as const, vertexId: currentSelection.id })
-    .exhaustive();
-  const routeChoicePending = currentSelection?.kind === "edge" && selectedAction?.type === "place-road" &&
-    game && isSeafarers(game.variant) && (game.phase.type === "setup-road" || game.phase.type === "road-building") &&
-    legalShipEdges(game, game.activePlayerId).includes(currentSelection.id);
 
   const effectiveBoardThemeId: BoardThemeId = host ? boardThemeId : (snapshot?.boardThemeId ?? boardThemeId);
 
@@ -1557,25 +1629,18 @@ export function MultiplayerApp() {
             <div className="multiplayer-lobby-map h-[320px] min-w-0 sm:h-[420px]">
               <Board
                 board={snapshot.previewBoard}
-                players={[]}
-                robberTileId={snapshot.previewBoard.tiles.find(tile => tile.terrain === "desert")?.id}
-                pirateTileId={snapshot.previewBoard.tiles.find(tile => tile.terrain === "sea")?.id}
+                players={EMPTY_PLAYERS}
+                robberTileId={lobbyPreviewTokens?.robberTileId}
+                pirateTileId={lobbyPreviewTokens?.pirateTileId}
                 fillBoardWithWater={boardSettings.fillBoardWithWater}
                 interactive={false}
                 compact
                 fit
-                onChangeTheme={() => setDialog("theme")}
-                onCustomizeMap={snapshot.variant === "custom-world" ? () => setDialog("custom-map") : undefined}
+                onChangeTheme={openThemeDialog}
+                onCustomizeMap={snapshot.variant === "custom-world" ? openCustomMapDialog : undefined}
                 customizeMapNeedsAttention={snapshot.variant === "custom-world" && !isCustomMapConfig(snapshot.customMapConfig ?? DEFAULT_CUSTOM_MAP_CONFIG)}
                 customizeMapDisabled={disabled}
-                headerControls={<MapSeedControls
-                  value={mapCode}
-                  onChange={setMapCode}
-                  disabled={disabled}
-                  showCopy
-                  onLoad={code => session.current?.useMapSeed(code)}
-                  onShuffle={() => session.current?.shuffleBoard()}
-                />}
+                headerControls={lobbyHeaderControls}
               />
             </div>
           </section>}
@@ -1729,53 +1794,16 @@ export function MultiplayerApp() {
                 routeMode={snapshot.buildMode === "ship" || snapshot.buildMode === "move-ship" || snapshot.buildMode === "road" ? snapshot.buildMode : null}
                 sabotageMode={snapshot.buildMode === "sabotage"}
                 lastEruption={game.lastEruption ?? null}
-                pirateIndicator={isSeafarers(game.variant) ? {
-                  onBoard: game.pirateTileId !== null,
-                  enabled: !disabled && activePlayer?.control === "human" && game.phase.type === "robber" && game.pirateTileId !== null,
-                  onSelect: () => session.current?.perform({ type: "move-pirate", tileId: null }, snapshot.version),
-                } : undefined}
-                legalVertexIds={snapshot.boardTargets.vertices} legalEdgeIds={movingShipId ? legalShipDestinations(game, game.activePlayerId, movingShipId) : snapshot.boardTargets.edges} legalTileIds={snapshot.boardTargets.tiles}
+                pirateIndicator={sharedPirateIndicator}
+                legalVertexIds={snapshot.boardTargets.vertices} legalEdgeIds={sharedLegalEdgeIds} legalTileIds={snapshot.boardTargets.tiles}
                 tileSelectionMode={game.phase.type === "setup-reveal" ? "setup" : game.phase.type === "volcano-gold" ? "volcano-gold" : "robber"}
                 interactive={!disabled && activePlayer?.control !== "computer" && !game.winnerId} selectedId={currentSelection?.id ?? movingShipId}
                 showBlockedSettlementLocations={boardSettings.showBlockedSettlementLocations} fillBoardWithWater={boardSettings.fillBoardWithWater}
                 producingTileIds={settledSharedProducingTileIds}
                 rolledNumber={settledSharedRolledNumber}
-                onChangeTheme={() => setDialog("theme")}
-                onSelect={(kind, id) => {
-                  if (kind === "edge" && snapshot.buildMode === "move-ship" && !movingShipId) {
-                    setMovingShip({ edgeId: id, version: snapshot.version });
-                    setSelected(null);
-                  } else setSelected({ kind, id, version: snapshot.version });
-                }}
-                confirmation={selectedAction ? {
-                  title: selectedAction.type === "sabotage-route"
-                    ? (() => {
-                      const edge = game.board.edges.find(candidate => candidate.id === selectedAction.edgeId);
-                      const owner = game.players.find(candidate => candidate.id === edge?.playerId);
-                      return translateText(edge?.kind === "ship" ? "Destroy {name}'s ship?" : "Destroy {name}'s road?", { name: owner?.name ?? "" });
-                    })()
-                    : selectedAction.type === "sabotage-building"
-                      ? (() => {
-                        const building = game.board.vertices.find(candidate => candidate.id === selectedAction.vertexId)?.building;
-                        const owner = game.players.find(candidate => candidate.id === building?.playerId);
-                        return translateText(building?.kind === "city" ? "Reduce {name}'s city to a settlement?" : "Destroy {name}'s settlement?", { name: owner?.name ?? "" });
-                      })()
-                      : selectedAction.type === "reveal-tile" ? translateText("Choose this starting cell?")
-                        : selectedAction.type === "gild-volcano" ? translateText("Turn this volcano into gold?")
-                          : selectedAction.type === "move-robber" ? translateText("Move the robber here?")
-                          : selectedAction.type === "move-pirate" ? translateText("Move the pirate here?")
-                            : selectedAction.type === "move-ship" ? translateText("Move the ship here?")
-                              : routeChoicePending ? translateText("Road or ship here?")
-                                : translateText("Confirm {piece}?", { piece: pieceName(language, selectedAction.type === "place-ship" ? "ship" : selectedAction.type === "place-road" ? "road" : selectedAction.type === "place-city" ? "city" : "settlement") }),
-                  player: activePlayer ? { name: activePlayer.name, color: activePlayer.color } : undefined,
-                  ...(routeChoicePending ? {
-                    choices: [
-                      { label: translateText("Build road"), icon: <PieceIcon piece="road" />, onConfirm: () => { session.current?.perform(selectedAction, currentSelection!.version); setSelected(null); setMovingShip(null); } },
-                      { label: translateText("Build ship"), icon: <PieceIcon piece="ship" />, onConfirm: () => { session.current?.perform({ ...selectedAction, type: "place-ship" }, currentSelection!.version); setSelected(null); setMovingShip(null); } },
-                    ],
-                  } : {}),
-                  onConfirm: () => { session.current?.perform(selectedAction, currentSelection!.version); setSelected(null); setMovingShip(null); }, onCancel: () => setSelected(null)
-                } : undefined}
+                onChangeTheme={openThemeDialog}
+                onSelect={handleSharedBoardSelect}
+                confirmation={sharedBoardConfirmation}
               />
             </div>
           </section>

@@ -5,9 +5,33 @@ import {
   legalSettlementVertices, legalShipDestinations, legalShipEdges, legalSetupRevealTiles, legalVolcanoGoldTiles, movableShipEdges,
   RESOURCES, resourceTotal,
 } from "./engine";
-import { edgeTiles, isLand, isPortRevealed, isResource } from "./board";
+import { getBoardIndex, isLand, isPortRevealed, isResource } from "./board";
 import { hasDisasterHazards, isFogBoard, isSeafarers } from "./types";
-import type { GameAction, GameState, Resource, Resources, Tile } from "./types";
+import type { DevelopmentKind, GameAction, GameState, Resource, Resources, Tile } from "./types";
+
+function pickHighestScored<Item>(items: readonly Item[], scoreItem: (item: Item) => number): Item | undefined {
+  let bestItem: Item | undefined;
+  let bestScore = -Infinity;
+  for (let index = 0; index < items.length; index++) {
+    const item = items[index]!;
+    const itemScore = scoreItem(item);
+    if (bestItem === undefined || itemScore > bestScore) {
+      bestItem = item;
+      bestScore = itemScore;
+    }
+  }
+  return bestItem;
+}
+
+function withPreferredFirst(items: readonly string[], preferred: string): string[] {
+  const index = items.indexOf(preferred);
+  if (index <= 0) return items as string[];
+  const reordered = [preferred];
+  for (let itemIndex = 0; itemIndex < items.length; itemIndex++) {
+    if (itemIndex !== index) reordered.push(items[itemIndex]!);
+  }
+  return reordered;
+}
 
 const PIP_MULTIPLIER_BY_TERRAIN: Record<Resource | "gold" | "volcano", number> = {
   gold: 2.5,
@@ -43,12 +67,25 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
   if (state.phase.type === "gold" && !choosingGold) return null;
   if (!responding && !discarding && !choosingGold && state.activePlayerId !== playerId) return null;
 
-  const vertices = new Map(state.board.vertices.map(vertex => [vertex.id, vertex]));
-  const edges = new Map(state.board.edges.map(edge => [edge.id, edge]));
-  const tiles = new Map(state.board.tiles.map(tile => [tile.id, tile]));
+  if (
+    state.phase.type === "roll" &&
+    (state.developmentPlayed ||
+      !activePlayer.developmentCards.some(card =>
+        (card.kind === "knight" || card.kind === "blessing" || card.kind === "calm-storm" || card.kind === "gild-volcano") &&
+        card.purchasedTurn < state.turnNumber))
+  ) {
+    return { type: "roll" };
+  }
+
+  const boardIndex = getBoardIndex(state.board);
+  const vertices = boardIndex.verticesById;
+  const edges = boardIndex.edgesById;
+  const tiles = boardIndex.tilesById;
+  const adjacentVertexIds = boardIndex.adjacentVerticesByVertexId;
   const tradeRatios = Object.fromEntries(
     RESOURCES.map(resource => [resource, getTradeRatio(state, playerId, resource)]),
   ) as Resources;
+  const ratiosByCost = RESOURCES.toSorted((first, second) => tradeRatios[first] - tradeRatios[second]);
 
   const opponents = state.players.filter(other => other.id !== playerId);
   const playerNameToId = new Map(state.players.map(candidate => [candidate.name, candidate.id]));
@@ -168,12 +205,45 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
     return value + pipCount(tile.number) * engineWeight;
   }, 0);
 
+  const settledIslandsByBoard = new WeakMap<GameState["board"], Set<string>>();
+  function getSettledIslandsOnBoard(board: GameState["board"]): Set<string> {
+    const cached = settledIslandsByBoard.get(board);
+    if (cached) return cached;
+    const settled = new Set<string>();
+    for (const vertex of board.vertices) {
+      if (vertex.building?.playerId !== playerId) continue;
+      for (const tileId of vertex.tileIds) {
+        const island = tiles.get(tileId)!.islandId;
+        if (island) settled.add(island);
+      }
+    }
+    settledIslandsByBoard.set(board, settled);
+    return settled;
+  }
+
   function islandBonusOnBoard(board: GameState["board"], vertexId: string): number {
     if ((state.variant !== "seafarers" && state.variant !== "four-islands") || inSetupPlacement) return 0;
-    return new Set(vertices.get(vertexId)!.tileIds.map(id => tiles.get(id)!.islandId).filter(island =>
-      island && (state.variant === "four-islands" ? !state.startingIslandIds?.[playerId]?.includes(island) : island !== "main") &&
-      !board.vertices.some(vertex => vertex.building?.playerId === playerId &&
-        vertex.tileIds.some(id => tiles.get(id)!.islandId === island)))).size * 2;
+    const settled = getSettledIslandsOnBoard(board);
+    const starting = state.startingIslandIds?.[playerId];
+    const candidateTileIds = vertices.get(vertexId)!.tileIds;
+    let firstMatched: string | undefined;
+    let secondMatched: string | undefined;
+    let extraMatched: Set<string> | undefined;
+    let count = 0;
+    for (let index = 0; index < candidateTileIds.length; index++) {
+      const island = tiles.get(candidateTileIds[index]!)!.islandId;
+      if (!island || settled.has(island)) continue;
+      if (state.variant === "four-islands" ? starting?.includes(island) : island === "main") continue;
+      if (island === firstMatched || island === secondMatched || extraMatched?.has(island)) continue;
+      if (firstMatched === undefined) firstMatched = island;
+      else if (secondMatched === undefined) secondMatched = island;
+      else {
+        extraMatched ??= new Set();
+        extraMatched.add(island);
+      }
+      count++;
+    }
+    return count * 2;
   }
 
   const islandBonus = (vertexId: string): number => islandBonusOnBoard(state.board, vertexId);
@@ -182,23 +252,19 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
     ? vertices.get(vertexId)!.tileIds.filter(id => tiles.get(id)!.terrain === "fog").length * 8 : 0;
 
   const bestVertex = (locations: string[], balance = true): string | undefined =>
-    locations.toSorted((first, second) =>
-      ((balance ? vertexValue(second, true) : cityValue(second)) + islandBonus(second) * 10) -
-      ((balance ? vertexValue(first, true) : cityValue(first)) + islandBonus(first) * 10))[0];
+    pickHighestScored(
+      locations,
+      location => (balance ? vertexValue(location, true) : cityValue(location)) + islandBonus(location) * 10,
+    );
 
   const isSecondSetup = state.setupIndex >= state.players.length;
-  const blockedVerticesSet = new Set(blockedSettlementVertices(state.board));
-  const adjacentVertexIds = new Map<string, string[]>(
-    state.board.vertices.map(vertex => [
-      vertex.id,
-      vertex.edgeIds.map(edgeId => {
-        const edge = edges.get(edgeId)!;
-        return edge.vertexIds[0] === vertex.id ? edge.vertexIds[1] : edge.vertexIds[0];
-      }),
-    ]),
-  );
+  let cachedBlockedVerticesSet: Set<string> | null = null;
+  const getBlockedVerticesSet = (): Set<string> => {
+    cachedBlockedVerticesSet ??= new Set(blockedSettlementVertices(state.board));
+    return cachedBlockedVerticesSet;
+  };
 
-  const setupExpansionPotential = (vertexId: string, excludedVertices: Set<string> = blockedVerticesSet): number => {
+  const setupExpansionPotential = (vertexId: string, excludedVertices: Set<string> = getBlockedVerticesSet()): number => {
     if (state.board.edges.length === 0) return 0;
     const immediateNeighbors = new Set(adjacentVertexIds.get(vertexId) ?? []);
     let bestNearby = 0;
@@ -291,7 +357,7 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
 
     const startingRoadBonus = secondResources.has("wood") && secondResources.has("brick") ? 0.9 : 0;
     const startingVarietyBonus = secondResources.size * 0.22;
-    const pairBlocked = new Set(blockedVerticesSet);
+    const pairBlocked = new Set(getBlockedVerticesSet());
     for (const currentVertexId of pairVertices) {
       pairBlocked.add(currentVertexId);
       for (const neighborId of adjacentVertexIds.get(currentVertexId) ?? []) pairBlocked.add(neighborId);
@@ -345,13 +411,14 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
     // Second setup settlement: directly maximize the combined two-settlement portfolio.
     if (ownExistingSettlementIds.length === 1 && !isFogBoard(state.board)) {
       const firstSettlementId = ownExistingSettlementIds[0]!;
-      return locations.toSorted((first, second) =>
-        evaluateSetupPair(firstSettlementId, second) - evaluateSetupPair(firstSettlementId, first))[0];
+      return pickHighestScored(locations, location => evaluateSetupPair(firstSettlementId, location));
     }
 
     // First setup settlement on visible boards: anticipate snake-draft return pick.
     if (!isSecondSetup && state.phase.type === "setup-settlement" && !isFogBoard(state.board) && state.board.edges.length > 0) {
-      const sortedCandidates = locations.toSorted((first, second) => singleSetupScore(second) - singleSetupScore(first));
+      const scoredCandidates = locations.map(vertexId => ({ vertexId, score: singleSetupScore(vertexId) }))
+        .toSorted((first, second) => second.score - first.score);
+      const sortedCandidates = scoredCandidates.map(entry => entry.vertexId);
       const topFirstCandidates = sortedCandidates.slice(0, state.setupIndex === state.players.length - 1 ? 12 : 8);
 
       // Last picker in round 1 places two settlements back-to-back with no intervening opponents.
@@ -374,7 +441,7 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
 
       // Earlier seats simulate greedy opponent picks until their own second placement.
       const interveningOpponentPicks = (state.players.length - 1 - state.setupIndex) * 2;
-      const opponentBaseScore = new Map(sortedCandidates.map(vertexId => [vertexId, singleSetupScore(vertexId)]));
+      const opponentBaseScore = new Map(scoredCandidates.map(entry => [entry.vertexId, entry.score]));
       let bestFirst = topFirstCandidates[0]!;
       let bestLookaheadScore = -Infinity;
       for (const firstCandidate of topFirstCandidates) {
@@ -407,7 +474,7 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
       return bestFirst;
     }
 
-    return locations.toSorted((first, second) => singleSetupScore(second) - singleSetupScore(first))[0];
+    return pickHighestScored(locations, singleSetupScore);
   };
 
   const planningState: GameState = { ...state, activePlayerId: playerId, phase: { type: "actions" } };
@@ -443,7 +510,6 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
     const missing = deficit(inventory, cost);
     if (missing === 0) return 0;
     if (!RESOURCES.every(resource => cost[resource] - inventory[resource] <= state.bank[resource])) return null;
-    const ratiosByCost = RESOURCES.toSorted((first, second) => tradeRatios[first] - tradeRatios[second]);
     let remainingNeeded = missing;
     let cardsSpent = 0;
     for (const resource of ratiosByCost) {
@@ -483,12 +549,14 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
     const legal = [...roads, ...ships];
     if (legal.length === 0) return null;
     const roadBoard = roadState.board;
-    const roadEdgesById = new Map(roadBoard.edges.map(edge => [edge.id, edge]));
+    const roadBoardIndex = getBoardIndex(roadBoard);
+    const roadEdgesById = roadBoardIndex.edgesById;
+    const roadEdgeTilesByEdgeId = roadBoardIndex.edgeTilesByEdgeId;
     const blocked = new Set(blockedSettlementVertices(roadBoard));
-    const tornadoTile = roadState.tornadoTileId
-      ? roadBoard.tiles.find(tile => tile.id === roadState.tornadoTileId && (roadState.revealTornadoLocation || tile.terrain !== "fog"))
-      : undefined;
-    const blockedTornadoTileId = tornadoTile?.id ?? null;
+    const tornadoTile = roadState.tornadoTileId ? roadBoardIndex.tilesById.get(roadState.tornadoTileId) : undefined;
+    const blockedTornadoTileId = tornadoTile && (roadState.revealTornadoLocation || tornadoTile.terrain !== "fog")
+      ? tornadoTile.id
+      : null;
     const canPlaceMoreSettlements = settlementCount < 5;
     const destinationSet = new Set(roadBoard.vertices.filter(vertex => !vertex.building && !blocked.has(vertex.id) &&
       (blockedTornadoTileId === null || !vertex.tileIds.includes(blockedTornadoTileId)) &&
@@ -499,28 +567,40 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
 
     type Path = { vertexId: string; kind: "road" | "ship"; distance: number; firstEdge: string; firstKind: "road" | "ship" };
     const distances = new Map<string, Path>();
-    const pending = new Set<string>();
+    let currentQueue: string[] = [];
+    let currentHead = 0;
+    let nextQueue: string[] = [];
+    const settled = new Set<string>();
     for (const kind of ["road", "ship"] as const) {
       for (const edgeId of kind === "road" ? roads : ships) {
         for (const vertexId of roadEdgesById.get(edgeId)!.vertexIds) {
           const key = `${vertexId}:${kind}`;
           if (!distances.has(key)) {
             distances.set(key, { vertexId, kind, distance: 1, firstEdge: edgeId, firstKind: kind });
-            pending.add(key);
+            currentQueue.push(key);
           }
         }
       }
     }
-    while (pending.size > 0) {
-      const key = [...pending].sort((first, second) => distances.get(first)!.distance - distances.get(second)!.distance)[0]!;
-      pending.delete(key);
+    let currentDistance = 1;
+    while (currentHead < currentQueue.length || nextQueue.length > 0) {
+      if (currentHead >= currentQueue.length) {
+        currentQueue = nextQueue;
+        currentHead = 0;
+        nextQueue = [];
+        currentDistance++;
+      }
+      const key = currentQueue[currentHead++]!;
+      if (settled.has(key)) continue;
       const path = distances.get(key)!;
+      if (path.distance !== currentDistance) continue;
+      settled.add(key);
       const vertex = vertices.get(path.vertexId)!;
       if (vertex.building && vertex.building.playerId !== playerId) continue;
       for (const edgeId of vertex.edgeIds) {
         const edge = roadEdgesById.get(edgeId)!;
         if (edge.playerId && edge.playerId !== playerId) continue;
-        const borderTiles = edgeTiles(roadBoard, edge);
+        const borderTiles = roadEdgeTilesByEdgeId.get(edgeId)!;
         if (!edge.playerId && blockedTornadoTileId !== null && borderTiles.some(tile => tile.id === blockedTornadoTileId)) continue;
         for (const kind of ["road", "ship"] as const) {
           if (kind !== path.kind && vertex.building?.playerId !== playerId) continue;
@@ -528,12 +608,14 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
             ? isSeafarers(state.variant) && !borderTiles.some(tile => isLand(tile.terrain))
             : !isSeafarers(state.variant) || !borderTiles.some(tile => tile.terrain === "sea" || tile.terrain === "fog") ||
               borderTiles.some(tile => tile.id === state.pirateTileId)) continue;
-          const next = edge.vertexIds.find(id => id !== path.vertexId)!;
+          const next = edge.vertexIds[0] === path.vertexId ? edge.vertexIds[1] : edge.vertexIds[0];
           const nextKey = `${next}:${kind}`;
-          const distance = path.distance + (edge.playerId ? 0 : 1);
+          const stepCost = edge.playerId ? 0 : 1;
+          const distance = path.distance + stepCost;
           if (distance > 15 || distance >= (distances.get(nextKey)?.distance ?? Infinity)) continue;
           distances.set(nextKey, { ...path, vertexId: next, kind, distance });
-          pending.add(nextKey);
+          if (stepCost === 0) currentQueue.push(nextKey);
+          else nextQueue.push(nextKey);
         }
       }
     }
@@ -546,13 +628,23 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
       const fogBonus = edgeRevealsFog(path.firstEdge) ? 3.8 : 0;
       return (site * contestedBonus + fogBonus) / (path.distance + 1);
     };
-    const reachable = [...distances.values()].filter(path => destinationSet.has(path.vertexId))
-      .toSorted((first, second) => pathValue(second) - pathValue(first));
-    const destination = reachable[0];
-    const edgeId = destination?.firstEdge ?? legal.toSorted((first, second) =>
-      (Number(edgeRevealsFog(second)) - Number(edgeRevealsFog(first))) ||
-      Math.max(...roadEdgesById.get(second)!.vertexIds.map(id => vertexValue(id))) -
-      Math.max(...roadEdgesById.get(first)!.vertexIds.map(id => vertexValue(id))))[0]!;
+    let bestDestinationEntry: { path: Path; score: number } | null = null;
+    for (const path of distances.values()) {
+      if (!destinationSet.has(path.vertexId)) continue;
+      const scoreValue = pathValue(path);
+      if (!bestDestinationEntry || scoreValue > bestDestinationEntry.score) {
+        bestDestinationEntry = { path, score: scoreValue };
+      }
+    }
+    const destination = bestDestinationEntry?.path;
+    const edgeId = destination?.firstEdge ?? pickHighestScored(legal, candidateEdgeId => {
+      const candidateEdge = roadEdgesById.get(candidateEdgeId)!;
+      const endpointScore = Math.max(
+        vertexValue(candidateEdge.vertexIds[0]),
+        vertexValue(candidateEdge.vertexIds[1]),
+      );
+      return (edgeRevealsFog(candidateEdgeId) ? 1_000_000 : 0) + endpointScore;
+    })!;
     const defaultKind = destination?.firstKind ?? (roads.includes(edgeId) ? "road" : "ship");
 
     const ownEdgeCount = roadBoard.edges.filter(edge => edge.playerId === playerId).length;
@@ -562,8 +654,8 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
       const threshold = Math.max(4, maximumOpponentRouteLength);
       if (state.awards.longestRoad !== playerId && ownEdgeCount >= 4) {
         for (const kind of ["road", "ship"] as const) {
-          const candidates = kind === "road" ? roads : ships;
-          for (const candidate of candidates.toSorted((first, second) => Number(second === edgeId) - Number(first === edgeId))) {
+          const candidates = withPreferredFirst(kind === "road" ? roads : ships, edgeId);
+          for (const candidate of candidates) {
             const nextState: GameState = {
               ...roadState,
               board: {
@@ -574,7 +666,7 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
             if (getLongestRoadLength(nextState, playerId) > threshold) {
               return {
                 edgeId: candidate, kind, expansion: candidate === destination?.firstEdge,
-                value: candidate === destination?.firstEdge ? pathValue(destination) : 0,
+                value: candidate === destination?.firstEdge ? bestDestinationEntry!.score : 0,
                 points: 2, defendsLongestRoad: false,
                 distance: candidate === destination?.firstEdge ? destination.distance : 0,
                 destinationValue: candidate === destination?.firstEdge ? rawSiteValue(destination.vertexId) : 0,
@@ -586,8 +678,8 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
         }
       } else if (state.awards.longestRoad === playerId && maximumOpponentRouteLength >= Math.max(4, ownRouteLength - 1)) {
         for (const kind of ["road", "ship"] as const) {
-          const candidates = kind === "road" ? roads : ships;
-          for (const candidate of candidates.toSorted((first, second) => Number(second === edgeId) - Number(first === edgeId))) {
+          const candidates = withPreferredFirst(kind === "road" ? roads : ships, edgeId);
+          for (const candidate of candidates) {
             const nextState: GameState = {
               ...roadState,
               board: {
@@ -598,7 +690,7 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
             if (getLongestRoadLength(nextState, playerId) > ownRouteLength) {
               return {
                 edgeId: candidate, kind, expansion: candidate === destination?.firstEdge,
-                value: candidate === destination?.firstEdge ? pathValue(destination) : 0,
+                value: candidate === destination?.firstEdge ? bestDestinationEntry!.score : 0,
                 points: 0, defendsLongestRoad: true,
                 distance: candidate === destination?.firstEdge ? destination.distance : 0,
                 destinationValue: candidate === destination?.firstEdge ? rawSiteValue(destination.vertexId) : 0,
@@ -614,7 +706,7 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
       if (allowTwoStepLongestRoad && state.awards.longestRoad !== playerId &&
         (winsWith(2) || score >= state.victoryPointsToWin - 3) && ownRouteLength >= threshold - 1 &&
         (deficit(activePlayer.resources, TWO_ROADS_COST) === 0 || (winsWith(2) && maritimeAffordable(TWO_ROADS_COST)))) {
-        for (const firstCandidate of roads.toSorted((first, second) => Number(second === edgeId) - Number(first === edgeId))) {
+        for (const firstCandidate of withPreferredFirst(roads, edgeId)) {
           const afterFirst: GameState = {
             ...roadState,
             board: {
@@ -635,7 +727,7 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
             if (getLongestRoadLength(afterSecond, playerId) > threshold) {
               return {
                 edgeId: firstCandidate, kind: "road", expansion: firstCandidate === destination?.firstEdge,
-                value: firstCandidate === destination?.firstEdge ? pathValue(destination) : 0,
+                value: firstCandidate === destination?.firstEdge ? bestDestinationEntry!.score : 0,
                 points: 2, defendsLongestRoad: false,
                 distance: firstCandidate === destination?.firstEdge ? destination.distance : 0,
                 destinationValue: firstCandidate === destination?.firstEdge ? rawSiteValue(destination.vertexId) : 0,
@@ -652,7 +744,7 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
       edgeId,
       kind: defaultKind,
       expansion: Boolean(destination),
-      value: destination ? pathValue(destination) : 0,
+      value: bestDestinationEntry ? bestDestinationEntry.score : 0,
       points: 0,
       defendsLongestRoad: false,
       distance: destination ? destination.distance : 0,
@@ -697,7 +789,7 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
 
         const gainedSiteValue = destinationEdge.vertexIds.reduce((maximum, vertexId) => {
           const vertex = vertices.get(vertexId)!;
-          if (vertex.building || blockedVerticesSet.has(vertexId) || currentSettlementVertices.has(vertexId)) return maximum;
+          if (vertex.building || getBlockedVerticesSet().has(vertexId) || currentSettlementVertices.has(vertexId)) return maximum;
           if (!vertex.tileIds.some(tileId => isLand(tiles.get(tileId)!.terrain))) return maximum;
           return Math.max(maximum, vertexValue(vertexId) + islandBonus(vertexId) * 14);
         }, 0);
@@ -1160,8 +1252,13 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
     };
 
     const legalTiles = legalRobberOrPirateTiles(state).map(tileId => tiles.get(tileId)!);
-    const bestLandTile = legalTiles.filter(tile => tile.terrain !== "sea")
-      .toSorted((first, second) => tileValue(second) - tileValue(first))[0];
+    const landTiles = legalTiles.filter(tile => tile.terrain !== "sea");
+    const bestLandEntry = landTiles.length > 0
+      ? landTiles.reduce<{ tile: Tile; value: number } | null>((bestEntry, tile) => {
+        const value = tileValue(tile);
+        return !bestEntry || value > bestEntry.value ? { tile, value } : bestEntry;
+      }, null)
+      : null;
     const currentRobberTile = tiles.get(state.robberTileId);
     const unblockValue = (currentRobberTile?.vertexIds ?? []).reduce((total, vertexId) => {
       const building = vertices.get(vertexId)!.building;
@@ -1171,32 +1268,53 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
     }, 0);
 
     const bestPirateTile = legalTiles.filter(tile => tile.terrain === "sea")
-      .map(tile => {
-        const adjacentShips = state.board.edges.filter(edge => edge.kind === "ship" && edge.playerId &&
-          edge.vertexIds.every(id => tile.vertexIds.includes(id)));
-        const ownShipPenalty = adjacentShips.some(edge => edge.playerId === playerId) ? -12 : 0;
-        const opponentShipOwners = new Set(adjacentShips.filter(edge => edge.playerId !== playerId).map(edge => edge.playerId!));
-        let value = ownShipPenalty;
+      .reduce<{ tile: Tile; value: number } | null>((bestEntry, tile) => {
+        const tileVertexSet = new Set(tile.vertexIds);
+        const adjacentShipEdges = new Set<string>();
+        let hasOwnShip = false;
+        const opponentShipOwners = new Set<string>();
+        for (const vertexId of tile.vertexIds) {
+          for (const edgeId of vertices.get(vertexId)!.edgeIds) {
+            if (adjacentShipEdges.has(edgeId)) continue;
+            const edge = edges.get(edgeId)!;
+            if (edge.kind !== "ship" || !edge.playerId) continue;
+            if (!tileVertexSet.has(edge.vertexIds[0]) || !tileVertexSet.has(edge.vertexIds[1])) continue;
+            adjacentShipEdges.add(edgeId);
+            if (edge.playerId === playerId) hasOwnShip = true;
+            else opponentShipOwners.add(edge.playerId);
+          }
+        }
+        let value = hasOwnShip ? -12 : 0;
         for (const ownerId of opponentShipOwners) {
           const opponentScore = publicScores.get(ownerId)!;
           const ownerHandSize = resourceTotal(state.players.find(other => other.id === ownerId)!.resources);
           value += 2.5 + opponentScore * 0.65 + (ownerHandSize > 0 ? 2.5 : 0);
         }
-        return { tile, value };
-      })
-      .toSorted((first, second) => second.value - first.value)[0];
+        return !bestEntry || value > bestEntry.value ? { tile, value } : bestEntry;
+      }, null);
 
-    if (!bestLandTile) {
+    if (!bestLandEntry) {
       if (bestPirateTile) return { action: { type: "move-pirate", tileId: bestPirateTile.tile.id }, value: bestPirateTile.value };
       return { action: { type: "move-pirate", tileId: null }, value: 0 };
     }
-    if (bestPirateTile && bestPirateTile.value > tileValue(bestLandTile) + unblockValue) {
+    const bestLandTotalValue = bestLandEntry.value + unblockValue;
+    if (bestPirateTile && bestPirateTile.value > bestLandTotalValue) {
       return { action: { type: "move-pirate", tileId: bestPirateTile.tile.id }, value: bestPirateTile.value };
     }
-    return { action: { type: "move-robber", tileId: bestLandTile.id }, value: tileValue(bestLandTile) + unblockValue };
+    return { action: { type: "move-robber", tileId: bestLandEntry.tile.id }, value: bestLandTotalValue };
   }
 
+  const sabotageTargetCache = new WeakMap<
+    GameState["board"]["vertices"],
+    WeakMap<GameState["board"]["edges"], { action: GameAction; value: number } | null>
+  >();
+
   function bestSabotageTarget(sabotageState: GameState): { action: GameAction; value: number } | null {
+    const cachedByEdges = sabotageTargetCache.get(sabotageState.board.vertices);
+    const cachedChoice = cachedByEdges?.get(sabotageState.board.edges);
+    if (cachedChoice !== undefined) return cachedChoice;
+
+    const sabotageBoardIndex = getBoardIndex(sabotageState.board);
     const ownRouteLength = getLongestRoadLength(sabotageState, playerId);
     const opponentRouteLengths = new Map(opponents.map(other => [other.id, getLongestRoadLength(sabotageState, other.id)]));
     const contenderMultiplier = (ownerId: string): number => {
@@ -1209,7 +1327,7 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
 
     let bestChoice: { action: GameAction; value: number } | null = null;
     for (const vertexId of legalSabotageVertices(sabotageState, playerId)) {
-      const vertex = vertices.get(vertexId)!;
+      const vertex = sabotageBoardIndex.verticesById.get(vertexId)!;
       const building = vertex.building!;
       const pips = vertex.tileIds.reduce((total, tileId) => {
         const tile = tiles.get(tileId)!;
@@ -1218,18 +1336,33 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
       }, 0);
       let routeBonus = 0;
       if (building.kind === "settlement") {
-        const nextState: GameState = {
-          ...sabotageState,
-          board: {
-            ...sabotageState.board,
-            vertices: sabotageState.board.vertices.map(candidate =>
-              candidate.id === vertexId ? { ...candidate, building: null } : candidate),
-          },
-        };
-        const nextOwnRoute = getLongestRoadLength(nextState, playerId);
-        const maximumOpponentRoute = Math.max(0, ...opponents.map(other => getLongestRoadLength(nextState, other.id)));
-        if (state.awards.longestRoad !== playerId && nextOwnRoute >= 5 && nextOwnRoute > maximumOpponentRoute) {
-          routeBonus = winsWith(2) ? 10000 : 28;
+        const incidentCounts = new Map<string, number>();
+        for (const incidentEdgeId of vertex.edgeIds) {
+          const ownerId = sabotageBoardIndex.edgesById.get(incidentEdgeId)!.playerId;
+          if (ownerId) incidentCounts.set(ownerId, (incidentCounts.get(ownerId) ?? 0) + 1);
+        }
+        const ownIncidentCount = incidentCounts.get(playerId) ?? 0;
+        const canChangeAnyRoute = ownIncidentCount >= 2 || opponents.some(other => (incidentCounts.get(other.id) ?? 0) >= 2);
+        if (canChangeAnyRoute) {
+          const nextState: GameState = {
+            ...sabotageState,
+            board: {
+              ...sabotageState.board,
+              vertices: sabotageState.board.vertices.map(candidate =>
+                candidate.id === vertexId ? { ...candidate, building: null } : candidate),
+            },
+          };
+          const nextOwnRoute = ownIncidentCount >= 2 ? getLongestRoadLength(nextState, playerId) : ownRouteLength;
+          let maximumOpponentRoute = 0;
+          for (const other of opponents) {
+            const nextOtherRoute = (incidentCounts.get(other.id) ?? 0) >= 2
+              ? getLongestRoadLength(nextState, other.id)
+              : (opponentRouteLengths.get(other.id) ?? 0);
+            if (nextOtherRoute > maximumOpponentRoute) maximumOpponentRoute = nextOtherRoute;
+          }
+          if (state.awards.longestRoad !== playerId && nextOwnRoute >= 5 && nextOwnRoute > maximumOpponentRoute) {
+            routeBonus = winsWith(2) ? 10000 : 28;
+          }
         }
       }
       const value = routeBonus === 10000
@@ -1241,7 +1374,7 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
     }
 
     for (const edgeId of legalSabotageEdges(sabotageState, playerId)) {
-      const edge = edges.get(edgeId)!;
+      const edge = sabotageBoardIndex.edgesById.get(edgeId)!;
       const ownerId = edge.playerId!;
       const nextState: GameState = {
         ...sabotageState,
@@ -1271,6 +1404,12 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
       }
     }
 
+    let edgeMap = cachedByEdges;
+    if (!edgeMap) {
+      edgeMap = new WeakMap();
+      sabotageTargetCache.set(sabotageState.board.vertices, edgeMap);
+    }
+    edgeMap.set(sabotageState.board.edges, bestChoice);
     return bestChoice;
   }
 
@@ -1320,10 +1459,30 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
     firstAction: GameAction | null;
   };
 
-  function recomputeNodeLongestRoad(nodeState: GameState): string | null {
+  let cachedInitialOpponentRouteLengths: Map<string, number> | null = null;
+  let cachedInitialMaximumOpponentRouteLength: number | null = null;
+  const getInitialOpponentRouteLengths = (): Map<string, number> => {
+    cachedInitialOpponentRouteLengths ??= new Map(opponents.map(other => [other.id, getLongestRoadLength(planningState, other.id)]));
+    return cachedInitialOpponentRouteLengths;
+  };
+  const getInitialMaximumOpponentRouteLength = (): number => {
+    if (cachedInitialMaximumOpponentRouteLength === null) {
+      let maximum = 0;
+      for (const length of getInitialOpponentRouteLengths().values()) {
+        if (length > maximum) maximum = length;
+      }
+      cachedInitialMaximumOpponentRouteLength = maximum;
+    }
+    return cachedInitialMaximumOpponentRouteLength;
+  };
+
+  function recomputeNodeLongestRoad(nodeState: GameState, onlyChangedPlayerId?: string): string | null {
+    const initialOpponentLengths = onlyChangedPlayerId !== undefined ? getInitialOpponentRouteLengths() : null;
     const lengths = nodeState.players.map(candidate => ({
       id: candidate.id,
-      length: getLongestRoadLength(nodeState, candidate.id),
+      length: onlyChangedPlayerId !== undefined && candidate.id !== onlyChangedPlayerId && initialOpponentLengths?.has(candidate.id)
+        ? initialOpponentLengths.get(candidate.id)!
+        : getLongestRoadLength(nodeState, candidate.id),
     }));
     const maximum = Math.max(...lengths.map(entry => entry.length));
     const leaders = lengths.filter(entry => entry.length === maximum && entry.length >= 5);
@@ -1341,8 +1500,6 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
       awards: node.awards,
     };
   }
-
-  const initialMaximumOpponentRouteLength = Math.max(0, ...opponents.map(other => getLongestRoadLength(planningState, other.id)));
 
   function evaluateTurnEndNode(
     node: SimulationNode,
@@ -1407,9 +1564,7 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
     // Evaluate route positioning: open settlement readiness, island/fog sea lanes, and Longest Road defense.
     const legalNodeSettlements = legalSettlementVertices(nodeState, playerId);
     const bestOpenSettlement = legalNodeSettlements.length > 0
-      ? legalNodeSettlements.toSorted((first, second) =>
-        (vertexValue(second) + islandBonusOnBoard(node.board, second) * 14) -
-        (vertexValue(first) + islandBonusOnBoard(node.board, first) * 14))[0]
+      ? pickHighestScored(legalNodeSettlements, vertexId => vertexValue(vertexId) + islandBonusOnBoard(node.board, vertexId) * 14)
       : undefined;
     let routeValue = 0;
     const expansionBuildingCap = isSeafarers(state.variant) ? 5 : 3;
@@ -1442,7 +1597,7 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
       const ownLength = getLongestRoadLength(nodeState, playerId);
       const maximumOpponentLength = opponentRoutesChanged
         ? Math.max(0, ...opponents.map(other => getLongestRoadLength(nodeState, other.id)))
-        : initialMaximumOpponentRouteLength;
+        : getInitialMaximumOpponentRouteLength();
       if (maximumOpponentLength >= Math.max(4, ownLength - 1)) {
         routeValue += Math.min(2, ownLength - maximumOpponentLength) * 5.0;
       }
@@ -1680,7 +1835,12 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
             board: nextBoard,
             hand: nextHand,
             bank: nextBank,
-            awards: { ...node.awards, longestRoad: recomputeNodeLongestRoad(nextState) },
+            awards: {
+              ...node.awards,
+              longestRoad: opponentRoutesChanged
+                ? recomputeNodeLongestRoad(nextState)
+                : recomputeNodeLongestRoad(nextState, playerId),
+            },
             accumulatedFogBonus: node.accumulatedFogBonus + (routeCandidate.revealsFog ? 5.5 : 0),
             firstAction,
           };
@@ -1759,7 +1919,7 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
     return { action: bestAction, score: bestScore };
   }
 
-  function findImmediateWinningAction(): GameAction | null {
+  function findImmediateWinningAction(plannedRoute: RouteCandidate | null): GameAction | null {
     const rootNode: SimulationNode = {
       board: state.board,
       hand: { ...activePlayer.resources },
@@ -1776,7 +1936,7 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
 
     // Only run multi-action winning search when close enough to win this turn.
     if (score >= state.victoryPointsToWin - 4) {
-      const directWin = searchTurnPlan(rootNode, 3, true);
+      const directWin = searchTurnPlan(rootNode, 3, true, plannedRoute);
       if (directWin.score >= 900_000 && directWin.action) return directWin.action;
     }
 
@@ -1786,14 +1946,14 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
     const matureKnight = activePlayer.developmentCards.find(card => card.kind === "knight" && card.purchasedTurn < state.turnNumber);
     if (matureKnight && state.awards.largestArmy !== playerId &&
       activePlayer.knightsPlayed + 1 >= 3 && activePlayer.knightsPlayed + 1 > highestOpponentKnights) {
-      const knightWin = searchTurnPlan({ ...rootNode, awards: { ...rootNode.awards, largestArmy: playerId } }, 2, true);
+      const knightWin = searchTurnPlan({ ...rootNode, awards: { ...rootNode.awards, largestArmy: playerId } }, 2, true, plannedRoute);
       if (knightWin.score >= 900_000) return { type: "play-development", cardId: matureKnight.id };
     }
 
     // Check if playing a mature Road Building + remaining builds wins immediately.
     const matureRoadBuilding = activePlayer.developmentCards.find(card => card.kind === "road-building" && card.purchasedTurn < state.turnNumber);
     if (matureRoadBuilding) {
-      const firstRoad = bestRoad(planningState, true, true);
+      const firstRoad = plannedRoute ?? bestRoad(planningState, true, true);
       if (firstRoad) {
         const boardAfterFirst = {
           ...state.board,
@@ -1809,7 +1969,7 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
               edge.id === secondRoad.edgeId ? { ...edge, playerId, kind: secondRoad.kind } : edge),
           }
           : boardAfterFirst;
-        const nextAwards = { ...rootNode.awards, longestRoad: recomputeNodeLongestRoad({ ...planningState, board: boardAfterSecond }) };
+        const nextAwards = { ...rootNode.awards, longestRoad: recomputeNodeLongestRoad({ ...planningState, board: boardAfterSecond }, playerId) };
         const roadBuildingWin = searchTurnPlan({ ...rootNode, board: boardAfterSecond, awards: nextAwards }, 2, true);
         if (roadBuildingWin.score >= 900_000) return { type: "play-development", cardId: matureRoadBuilding.id };
       }
@@ -1846,7 +2006,7 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
           nextHand[resource] += selection[resource];
           nextBank[resource] -= selection[resource];
         }
-        const plentyWin = searchTurnPlan({ ...rootNode, hand: nextHand, bank: nextBank }, 2, true);
+        const plentyWin = searchTurnPlan({ ...rootNode, hand: nextHand, bank: nextBank }, 2, true, plannedRoute);
         if (plentyWin.score >= 900_000) {
           return { type: "play-development", cardId: matureYearOfPlenty.id, resources: selection };
         }
@@ -1864,6 +2024,15 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
 
   if (responding && state.trade) {
     const trade = state.trade;
+    if (isBlockedTradePartner(trade.offeredBy)) {
+      return { type: "respond-trade", accept: false };
+    }
+    if (RESOURCES.some(resource => activePlayer.resources[resource] < trade.receive[resource])) {
+      return { type: "respond-trade", accept: false };
+    }
+    if (trade.give !== null && resourceTotal(trade.give) < resourceTotal(trade.receive)) {
+      return { type: "respond-trade", accept: false };
+    }
     const targets = buildTargets();
     const before = Math.max(0, ...targets.map(target => priority(target)));
     const after = { ...activePlayer.resources };
@@ -1872,12 +2041,6 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
     const partnerIsDangerousLeader = partnerEffectiveScore >= state.victoryPointsToWin - 2 && partnerAhead;
     const partnerIsContender = partnerEffectiveScore >= state.victoryPointsToWin - 3 && partnerEffectiveScore >= score;
     if (trade.give === null) {
-      if (isBlockedTradePartner(trade.offeredBy)) {
-        return { type: "respond-trade", accept: false };
-      }
-      if (RESOURCES.some(resource => activePlayer.resources[resource] < trade.receive[resource])) {
-        return { type: "respond-trade", accept: false };
-      }
       let proposal: { price: Resources; value: number } | null = null;
       const resourcesByScarcity = RESOURCES.toSorted((first, second) => production[first] - production[second]);
       const requestedCount = resourceTotal(trade.receive);
@@ -1937,10 +2100,7 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
       : 0.1;
     return {
       type: "respond-trade",
-      accept: !isBlockedTradePartner(trade.offeredBy) &&
-        RESOURCES.every(resource => activePlayer.resources[resource] >= trade.receive[resource]) &&
-        resourceTotal(trade.give) >= resourceTotal(trade.receive) &&
-        (improvement > minimumImprovement || (improvement === 0 && resourceTotal(trade.give) > resourceTotal(trade.receive))),
+      accept: improvement > minimumImprovement || (improvement === 0 && resourceTotal(trade.give) > resourceTotal(trade.receive)),
     };
   }
 
@@ -1965,34 +2125,32 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
       if (revealCandidates.length > 0) {
         const averageX = state.board.tiles.reduce((sum, tile) => sum + tile.x, 0) / Math.max(1, state.board.tiles.length);
         const averageY = state.board.tiles.reduce((sum, tile) => sum + tile.y, 0) / Math.max(1, state.board.tiles.length);
-        const bestRevealTileId = revealCandidates.toSorted((firstId, secondId) => {
-          const scoreRevealTile = (tileId: string): number => {
-            const tile = tiles.get(tileId)!;
-            let tileScore = 0;
-            let openVertices = 0;
-            for (const vertexId of tile.vertexIds) {
-              const vertex = vertices.get(vertexId)!;
-              if (!vertex.building && !blockedVerticesSet.has(vertexId)) {
-                openVertices++;
-                if (revealedSetup) {
-                  for (const neighborTileId of vertex.tileIds) {
-                    if (neighborTileId === tileId) continue;
-                    const neighborTile = tiles.get(neighborTileId)!;
-                    if (isLand(neighborTile.terrain) && neighborTile.number !== null) {
-                      tileScore += pipCount(neighborTile.number) * 1.4;
-                    }
+        const blockedSet = getBlockedVerticesSet();
+        const bestRevealTileId = pickHighestScored(revealCandidates, tileId => {
+          const tile = tiles.get(tileId)!;
+          let tileScore = 0;
+          let openVertices = 0;
+          for (const vertexId of tile.vertexIds) {
+            const vertex = vertices.get(vertexId)!;
+            if (!vertex.building && !blockedSet.has(vertexId)) {
+              openVertices++;
+              if (revealedSetup) {
+                for (const neighborTileId of vertex.tileIds) {
+                  if (neighborTileId === tileId) continue;
+                  const neighborTile = tiles.get(neighborTileId)!;
+                  if (isLand(neighborTile.terrain) && neighborTile.number !== null) {
+                    tileScore += pipCount(neighborTile.number) * 1.4;
                   }
                 }
               }
-              if (vertex.building && vertex.building.playerId !== playerId) {
-                tileScore -= 4;
-              }
             }
-            const distanceFromCenter = Math.hypot(tile.x - averageX, tile.y - averageY);
-            return tileScore + openVertices * 1.2 - distanceFromCenter * 0.008;
-          };
-          return scoreRevealTile(secondId) - scoreRevealTile(firstId);
-        })[0]!;
+            if (vertex.building && vertex.building.playerId !== playerId) {
+              tileScore -= 4;
+            }
+          }
+          const distanceFromCenter = Math.hypot(tile.x - averageX, tile.y - averageY);
+          return tileScore + openVertices * 1.2 - distanceFromCenter * 0.008;
+        })!;
         return { type: "reveal-tile", tileId: bestRevealTileId };
       }
       const vertexId = bestSetupVertex(legalSettlementVertices(state, playerId));
@@ -2007,7 +2165,8 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
       if (!isSecondSetup && !isFogBoard(state.board)) {
         const roads = legalRoadEdges(state, playerId);
         const ships = legalShipEdges(state, playerId);
-        const candidates: { edgeId: string; kind: "road" | "ship"; score: number }[] = [];
+        const blockedSet = getBlockedVerticesSet();
+        let bestChoice: { edgeId: string; kind: "road" | "ship"; score: number } | undefined;
         for (const kind of ["road", "ship"] as const) {
           for (const edgeId of kind === "road" ? roads : ships) {
             const edge = edges.get(edgeId)!;
@@ -2018,7 +2177,7 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
             for (const candidateId of adjacentVertexIds.get(farVertexId) ?? []) {
               if (candidateId === phase.vertexId) continue;
               const candidate = vertices.get(candidateId)!;
-              if (candidate.building || blockedVerticesSet.has(candidateId)) continue;
+              if (candidate.building || blockedSet.has(candidateId)) continue;
               if (isSeafarers(state.variant) && !candidate.tileIds.some(id => isLand(tiles.get(id)!.terrain))) continue;
               const candidateScore = vertexValue(candidateId) + islandBonus(candidateId) * 12;
               bestTarget = Math.max(bestTarget, candidateScore);
@@ -2027,10 +2186,12 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
             }
             const forkBonus = openForks >= 2 ? 2.2 : 0;
             const fogBonus = edgeRevealsFog(edgeId) ? 5 : 0;
-            candidates.push({ edgeId, kind, score: bestTarget + forkBonus + portReachBonus * 0.6 + fogBonus });
+            const scoreValue = bestTarget + forkBonus + portReachBonus * 0.6 + fogBonus;
+            if (!bestChoice || scoreValue > bestChoice.score) {
+              bestChoice = { edgeId, kind, score: scoreValue };
+            }
           }
         }
-        const bestChoice = candidates.toSorted((first, second) => second.score - first.score)[0];
         if (bestChoice && bestChoice.score > 0) {
           return { type: bestChoice.kind === "ship" ? "place-ship" : "place-road", edgeId: bestChoice.edgeId };
         }
@@ -2050,18 +2211,15 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
       const requiredCount = Math.min(phase.required[playerId]!, resourceTotal(state.bank));
       for (let index = 0; index < requiredCount; index++) {
         const available = RESOURCES.filter(resource => state.bank[resource] > selected[resource]);
-        const resource = available.toSorted((first, second) => {
-          const scoreGoldResource = (candidate: Resource): number => {
-            const held = activePlayer.resources[candidate] + selected[candidate];
-            const primaryNeed = Math.max(0, primaryCost[candidate] - held);
-            const secondaryNeed = Math.max(0, secondaryCost[candidate] - held);
-            if (primaryNeed > 0) return 1000 + primaryNeed * 20 - production[candidate];
-            if (secondaryNeed > 0) return 200 + secondaryNeed * 15 - production[candidate];
-            const portCompletion = tradeRatios[candidate] === 2 && held % 2 === 1 ? 18 : 0;
-            return portCompletion + (candidate === "ore" || candidate === "grain" ? 12 : 0) - production[candidate];
-          };
-          return scoreGoldResource(second) - scoreGoldResource(first);
-        })[0]!;
+        const resource = pickHighestScored(available, candidate => {
+          const held = activePlayer.resources[candidate] + selected[candidate];
+          const primaryNeed = Math.max(0, primaryCost[candidate] - held);
+          const secondaryNeed = Math.max(0, secondaryCost[candidate] - held);
+          if (primaryNeed > 0) return 1000 + primaryNeed * 20 - production[candidate];
+          if (secondaryNeed > 0) return 200 + secondaryNeed * 15 - production[candidate];
+          const portCompletion = tradeRatios[candidate] === 2 && held % 2 === 1 ? 18 : 0;
+          return portCompletion + (candidate === "ore" || candidate === "grain" ? 12 : 0) - production[candidate];
+        })!;
         selected[resource]++;
       }
       return { type: "choose-gold", resources: selected };
@@ -2080,15 +2238,33 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
         let completesDirect = false;
         let completesMaritime = false;
         for (const candidate of targets) {
-          const scoreValue = priority(candidate, kept);
+          const missing = deficit(kept, candidate.cost);
+          const maritimeCards = missing > 0 ? maritimeTradeCost(candidate.cost, kept) : 0;
+          let effort: number;
+          if (missing === 0) {
+            effort = 0;
+            completesDirect = true;
+          } else if (maritimeCards !== null) {
+            effort = maritimeCards / 12;
+            completesMaritime = true;
+          } else {
+            let maxWait = 0;
+            for (const resource of RESOURCES) {
+              const need = candidate.cost[resource] - kept[resource];
+              if (need > 0) {
+                const wait = need * 36 / ((1 + production[resource]) * state.players.length);
+                if (wait > maxWait) maxWait = wait;
+              }
+            }
+            effort = missing / 2 + maxWait;
+          }
+          const scoreValue = candidate.value / (1 + effort);
           if (scoreValue > bestTargetScore) {
             secondTargetScore = bestTargetScore;
             bestTargetScore = scoreValue;
           } else if (scoreValue > secondTargetScore) {
             secondTargetScore = scoreValue;
           }
-          if (deficit(kept, candidate.cost) === 0) completesDirect = true;
-          else if (maritimeAffordable(candidate.cost, kept)) completesMaritime = true;
         }
         let tieBreaker = 0;
         for (const resource of RESOURCES) {
@@ -2137,23 +2313,20 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
     .with({ type: "robber" }, (): GameAction => robberMove().action)
     .with({ type: "volcano-gold" }, (): GameAction => {
       const candidates = legalVolcanoGoldTiles(state);
-      const bestTileId = candidates.toSorted((firstId, secondId) => {
-        const scoreTile = (tileId: string): number => {
-          const tile = tiles.get(tileId)!;
-          const pips = pipCount(tile.number);
-          let ownWeight = 0;
-          let opponentWeight = 0;
-          for (const vertexId of tile.vertexIds) {
-            const building = vertices.get(vertexId)!.building;
-            if (!building) continue;
-            const weight = building.kind === "city" ? 2 : 1;
-            if (building.playerId === playerId) ownWeight += weight;
-            else opponentWeight += weight;
-          }
-          return ownWeight * pips * 6 - opponentWeight * pips * 2 + pips;
-        };
-        return scoreTile(secondId) - scoreTile(firstId);
-      })[0]!;
+      const bestTileId = pickHighestScored(candidates, tileId => {
+        const tile = tiles.get(tileId)!;
+        const pips = pipCount(tile.number);
+        let ownWeight = 0;
+        let opponentWeight = 0;
+        for (const vertexId of tile.vertexIds) {
+          const building = vertices.get(vertexId)!.building;
+          if (!building) continue;
+          const weight = building.kind === "city" ? 2 : 1;
+          if (building.playerId === playerId) ownWeight += weight;
+          else opponentWeight += weight;
+        }
+        return ownWeight * pips * 6 - opponentWeight * pips * 2 + pips;
+      })!;
       return { type: "gild-volcano", tileId: bestTileId };
     })
     .with({ type: "steal" }, (phase): GameAction => {
@@ -2175,7 +2348,7 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
       };
       return {
         type: "steal",
-        playerId: phase.victimIds.toSorted((first, second) => victimScore(second) - victimScore(first))[0]!,
+        playerId: pickHighestScored(phase.victimIds, victimScore)!,
       };
     })
     .with({ type: "roll" }, { type: "actions" }, (phase): GameAction | null => {
@@ -2222,14 +2395,17 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
       }
 
       if (phase.type === "actions") {
-        const immediateWinAction = findImmediateWinningAction();
+        const immediateWinAction = findImmediateWinningAction(plannedRoute);
         if (immediateWinAction) return immediateWinAction;
       }
 
       const developmentActions: { action: GameAction; value: number }[] = [];
+      const evaluatedDevelopmentKinds = new Set<DevelopmentKind>();
       for (const card of activePlayer.developmentCards) {
         if (state.developmentPlayed || card.purchasedTurn >= state.turnNumber ||
-          (phase.type === "roll" && card.kind !== "knight" && card.kind !== "blessing" && card.kind !== "calm-storm" && card.kind !== "gild-volcano")) continue;
+          (phase.type === "roll" && card.kind !== "knight" && card.kind !== "blessing" && card.kind !== "calm-storm" && card.kind !== "gild-volcano") ||
+          evaluatedDevelopmentKinds.has(card.kind)) continue;
+        evaluatedDevelopmentKinds.add(card.kind);
         const choice = match(card.kind)
           .with("victory-point", () => null)
           .with("blessing", (): typeof developmentActions[number] | null =>
@@ -2375,7 +2551,7 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
               const completionBonus = completesHighValueBuild(resource) ? 3.5 : 0;
               return directGain + neededBonus + portBonus + leaderDenial + completionBonus;
             };
-            const bestResource = RESOURCES.toSorted((first, second) => scoreMonopoly(second) - scoreMonopoly(first))[0]!;
+            const bestResource = pickHighestScored(RESOURCES, scoreMonopoly)!;
             const minimumExpected = score >= state.victoryPointsToWin - 3 ? 2.2
               : completesHighValueBuild(bestResource) ? 2.5
               : 3.6;
@@ -2386,7 +2562,7 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
           .exhaustive();
         if (choice) developmentActions.push(choice);
       }
-      const development = developmentActions.toSorted((first, second) => second.value - first.value)[0];
+      const development = pickHighestScored(developmentActions, candidate => candidate.value);
       if (development) return development.action;
       if (phase.type === "roll") return { type: "roll" };
 
@@ -2405,9 +2581,10 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
         if (surplus >= 1) {
           const missing = RESOURCES.filter(resource => requestTarget.cost[resource] > activePlayer.resources[resource]);
           // A single-card request lets any opponent holding the resource complete the trade.
-          const scarce = missing.toSorted((first, second) =>
-            (requestTarget.cost[second] - activePlayer.resources[second]) / (1 + production[second]) -
-            (requestTarget.cost[first] - activePlayer.resources[first]) / (1 + production[first]))[0]!;
+          const scarce = pickHighestScored(
+            missing,
+            resource => (requestTarget.cost[resource] - activePlayer.resources[resource]) / (1 + production[resource]),
+          )!;
           const receive = emptyResources();
           receive[scarce] = 1;
           return { type: "request-trade", receive };
@@ -2448,9 +2625,27 @@ export function chooseComputerAction(state: GameState, playerId: string, now = D
     .exhaustive();
 }
 
-export function getComputerActionDelay(state: GameState, now = Date.now()): number | null {
-  if (state.players.some(player => chooseComputerAction(state, player.id, now))) return 450;
-  return state.phase.type === "actions" && state.trade?.expiresAt !== undefined &&
+export type PlannedComputerTurn = {
+  delay: number;
+  playerId?: string;
+  action?: GameAction;
+};
+
+export function planComputerTurn(state: GameState, now = Date.now()): PlannedComputerTurn | null {
+  for (const player of state.players) {
+    const action = chooseComputerAction(state, player.id, now);
+    if (action) return { delay: 450, playerId: player.id, action };
+  }
+  if (
+    state.phase.type === "actions" &&
+    state.trade?.expiresAt !== undefined &&
     state.players.some(player => player.id === state.trade!.offeredBy && player.control === "computer")
-    ? Math.max(0, state.trade.expiresAt - now) : null;
+  ) {
+    return { delay: Math.max(0, state.trade.expiresAt - now) };
+  }
+  return null;
+}
+
+export function getComputerActionDelay(state: GameState, now = Date.now()): number | null {
+  return planComputerTurn(state, now)?.delay ?? null;
 }

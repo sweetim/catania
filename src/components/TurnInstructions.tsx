@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { match } from "ts-pattern";
 import { victoryTarget } from "../game/engine";
 import { isFogWorld, isSeafarers, type GamePhase, type GameVariant } from "../game/types";
@@ -113,7 +113,7 @@ export function getPhaseInstructions({
     .exhaustive();
 }
 
-export function TurnInstructions({
+export const TurnInstructions = memo(function TurnInstructions({
   title,
   description,
   computerActivity,
@@ -196,4 +196,4 @@ export function TurnInstructions({
       )}
     </div>
   );
-}
+});

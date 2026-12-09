@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { memo, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { CardTypeIcon, DevelopmentCardIcon, getPlayerLabel, IslandIcon, PieceIcon } from "./GameUi";
 import { BlessingIcon, DisasterLossIcon, DisasterSurvivorAwardIcon, DisconnectedIcon, LargestArmyIcon, LongestRoadAwardIcon, MasterSaboteurAwardIcon } from "./Icons";
 import { useTranslation } from "../localization";
@@ -7,7 +7,7 @@ import { isSeafarers, type GameVariant } from "../game/types";
 
 export { DisconnectedIcon };
 
-export function PlayerSeat({ player, number, active, leading, largestArmy, longestRoadAward, masterSaboteur = false, sabotageEnabled = false, disasterSurvivor = false, disastersEnabled = false, blessed = false, islandBonus = 0, stacked = false, privateScore, variant = "original", badge, disconnected = false }: {
+export const PlayerSeat = memo(function PlayerSeat({ player, number, active, leading, largestArmy, longestRoadAward, masterSaboteur = false, sabotageEnabled = false, disasterSurvivor = false, disastersEnabled = false, blessed = false, islandBonus = 0, stacked = false, privateScore, variant = "original", badge, disconnected = false }: {
   variant?: GameVariant;
   player: { name: string; color: string; control: "human" | "computer"; resourceCount: number; developmentCount: number; knightsPlayed: number; sabotagesPlayed?: number; disasterLosses?: number; longestRoad: number; score: number };
   number: number;
@@ -188,4 +188,4 @@ export function PlayerSeat({ player, number, active, leading, largestArmy, longe
       {badge && <div className="player-seat-badge col-start-3 row-start-2 flex shrink-0 items-center justify-end gap-1.5">{badge}</div>}
     </div>
   </div>;
-}
+});

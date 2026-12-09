@@ -7,7 +7,7 @@ import {
 } from "../game/engine";
 import {
   DEFAULT_CUSTOM_MAP_CONFIG, hasDisasterHazards, isCustomMapConfig, isCustomMapConfigDraft, isGameVariant, isSeafarers, isVictoryPointsToWin,
-  normalizeCustomMapConfig, type Board, type CustomMapConfig, type GameAction, type GameState, type GameVariant,
+  normalizeCustomMapConfig, sameCustomMapBoardShape, type Board, type CustomMapConfig, type GameAction, type GameState, type GameVariant,
 } from "../game/types";
 import { GameError, gameErrorMessage } from "../game/messages";
 import type { GameMessage } from "../game/messages";
@@ -36,7 +36,7 @@ function revealedTornadoTileId(game: GameState): string | null {
   return game.board.tiles.find(tile => tile.id === game.tornadoTileId)?.terrain === "fog" ? null : game.tornadoTileId ?? null;
 }
 
-export function publicGame(game: GameState, players: RoomPlayer[], gameId: string): PublicGame {
+function buildPublicGamePayload(game: GameState, players: RoomPlayer[], gameId: string): PublicGame {
   const phase = match(game.phase)
     .with({ type: "setup-settlement" }, phase => ({ type: "setup-settlement", ...(phase.tileId ? { tileId: phase.tileId } : {}) } as const))
     .with({ type: "setup-reveal" }, () => ({ type: "setup-reveal" } as const))
@@ -51,7 +51,7 @@ export function publicGame(game: GameState, players: RoomPlayer[], gameId: strin
     .with({ type: "volcano-gold" }, phase => ({ type: "volcano-gold", returnPhase: phase.returnPhase } as const))
     .with({ type: "finished" }, () => ({ type: "finished" } as const))
     .exhaustive();
-  return structuredClone({
+  return {
     variant: game.variant, victoryPointsToWin: game.victoryPointsToWin, ...(game.sabotageEnabled ? { sabotageEnabled: true } : {}),
     ...(game.tornadoEnabled ? { tornadoEnabled: true, ...(game.tornadoRemoved ? { tornadoRemoved: true } : {}), ...(game.revealTornadoLocation ? { revealTornadoLocation: true } : {}), tornadoTileId: revealedTornadoTileId(game) } : {}),
     ...(game.startingVolcanoCount !== undefined ? { startingVolcanoCount: game.startingVolcanoCount } : {}),
@@ -83,7 +83,11 @@ export function publicGame(game: GameState, players: RoomPlayer[], gameId: strin
     phase, canCancelKnight: game.phase.type === "robber" && !!game.phase.pendingKnight,
     canCancelVolcanoGold: game.phase.type === "volcano-gold" && !!game.phase.pendingVolcanoGold,
     developmentRemaining: game.developmentDeck.length,
-  });
+  };
+}
+
+export function publicGame(game: GameState, players: RoomPlayer[], gameId: string): PublicGame {
+  return structuredClone(buildPublicGamePayload(game, players, gameId));
 }
 
 type Seat = {
@@ -135,8 +139,13 @@ export class HostRoom {
     const normalized = normalizeCustomMapConfig(config);
     this.customMapConfig = normalized;
     if (isCustomMapConfig(normalized)) {
+      const shapeUnchanged =
+        this.previewBoard.variant === "custom-world" &&
+        sameCustomMapBoardShape(this.lastValidCustomMapConfig, normalized);
       this.lastValidCustomMapConfig = normalized;
-      this.previewBoard = createBoard(seededRandom(this.mapSeed), this.variant, normalized);
+      if (!shapeUnchanged) {
+        this.previewBoard = createBoard(seededRandom(this.mapSeed), this.variant, normalized);
+      }
     }
     this.version++;
   }
@@ -407,9 +416,18 @@ export class HostRoom {
     this.version++;
   }
 
-  performComputer(expectedVersion = this.version): boolean {
+  performComputer(
+    expectedVersion = this.version,
+    planned?: { playerId?: string; action?: GameAction },
+  ): boolean {
     requireRoom(expectedVersion === this.version, "The game changed. Review the latest state and try again.");
     if (!this.game) return false;
+    if (planned?.playerId && planned.action) {
+      this.game = applyAction(this.game, planned.playerId, planned.action);
+      this.buildMode = null;
+      this.version++;
+      return true;
+    }
     for (const player of this.game.players) {
       const action = chooseComputerAction(this.game, player.id);
       if (!action) continue;
@@ -500,27 +518,96 @@ export class HostRoom {
     return targets;
   }
 
-  snapshot(connectionId?: string): RoomSnapshot {
-    const seat = this.seats.find(seat => seat.connectionId === connectionId);
+  private buildSnapshotPayload(
+    connectionId: string | undefined,
+    seat: Seat | undefined,
+    players: RoomPlayer[],
+    sharedGame: PublicGame | null,
+    boardTargets: RoomSnapshot["boardTargets"],
+    hostProfiles?: Record<string, ProfileStats>,
+    hostPendingPlayers?: { connectionId: string; name: string }[],
+    hostPreviewBoard?: PublicGame["board"],
+  ): RoomSnapshot {
     const host = connectionId === undefined;
-    const players = this.seats.map(seat => ({ ...seat.player, connected: seat.player.control === "computer" || seat.connectionId !== null }));
     const game = host || seat ? this.game : null;
     const privatePlayer = game?.players.find(player => player.id === seat?.player.id) ?? null;
-    return structuredClone({
-      version: this.version, players, variant: this.variant, victoryPointsToWin: this.victoryPointsToWin,
+    return {
+      version: this.version,
+      players,
+      variant: this.variant,
+      victoryPointsToWin: this.victoryPointsToWin,
       ...(this.boardThemeId !== "illustrated" ? { boardThemeId: this.boardThemeId } : {}),
       ...(this.variant === "custom-world" ? { customMapConfig: this.customMapConfig } : {}),
       ...(host || game?.winnerId ? { mapSeed: this.mapSeed } : {}),
-      ...(host ? { profiles: Object.fromEntries(this.seats.filter(seat => seat.profile).map(seat => [seat.player.id, seat.profile!])) } : {}),
-      ...(host ? { pendingPlayers: [...this.waiting].map(([connectionId, entry]) => ({ connectionId, name: entry.name })) } : {}),
-      ...(host && !this.game ? { previewBoard: publicBoard(this.previewBoard) } : {}),
-      game: game ? publicGame(game, players, this.gameId!) : null,
-      playerId: seat?.player.id ?? null, privatePlayer,
+      ...(host ? { profiles: hostProfiles ?? Object.fromEntries(this.seats.filter(candidate => candidate.profile).map(candidate => [candidate.player.id, candidate.profile!])) } : {}),
+      ...(host ? { pendingPlayers: hostPendingPlayers ?? [...this.waiting].map(([waitingConnectionId, entry]) => ({ connectionId: waitingConnectionId, name: entry.name })) } : {}),
+      ...(host && !this.game ? { previewBoard: hostPreviewBoard ?? publicBoard(this.previewBoard) } : {}),
+      game: game ? sharedGame : null,
+      playerId: seat?.player.id ?? null,
+      privatePlayer,
       privateThefts: game && privatePlayer ? game.thefts.filter(theft => theft.thiefId === privatePlayer.id || theft.victimId === privatePlayer.id) : [],
       privateMonopolies: game && privatePlayer ? game.monopolies.filter(monopoly => (monopoly.losses[privatePlayer.id] ?? 0) > 0) : [],
       privateScore: game && privatePlayer ? getScore(game, privatePlayer.id).total : null,
       buildMode: game ? this.buildMode : null,
-      boardTargets: game ? this.targets() : { vertices: [], edges: [], tiles: [] },
-    });
+      boardTargets: game ? boardTargets : { vertices: [], edges: [], tiles: [] },
+    };
+  }
+
+  snapshot(connectionId?: string): RoomSnapshot {
+    const host = connectionId === undefined;
+    const seat = host ? undefined : this.seats.find(candidate => candidate.connectionId === connectionId);
+    const players = this.seats.map(candidate => ({
+      ...candidate.player,
+      connected: candidate.player.control === "computer" || candidate.connectionId !== null,
+    }));
+    const game = host || seat ? this.game : null;
+    const sharedGame = game ? buildPublicGamePayload(game, players, this.gameId!) : null;
+    const boardTargets = game ? this.targets() : { vertices: [], edges: [], tiles: [] };
+    return structuredClone(this.buildSnapshotPayload(connectionId, seat, players, sharedGame, boardTargets));
+  }
+
+  /** Builds isolated snapshots for host and every connected peer while computing shared state once. */
+  createBroadcastSnapshots(connectionIds: readonly string[]): { host: RoomSnapshot; peers: Map<string, RoomSnapshot> } {
+    const players = this.seats.map(candidate => ({
+      ...candidate.player,
+      connected: candidate.player.control === "computer" || candidate.connectionId !== null,
+    }));
+    const sharedGame = this.game ? buildPublicGamePayload(this.game, players, this.gameId!) : null;
+    const boardTargets = this.game ? this.targets() : { vertices: [], edges: [], tiles: [] };
+    const hostProfiles = Object.fromEntries(
+      this.seats.filter(candidate => candidate.profile).map(candidate => [candidate.player.id, candidate.profile!]),
+    );
+    const hostPendingPlayers = [...this.waiting].map(([waitingConnectionId, entry]) => ({
+      connectionId: waitingConnectionId,
+      name: entry.name,
+    }));
+    const hostPreviewBoard = this.game ? undefined : publicBoard(this.previewBoard);
+    const seatByConnectionId = new Map<string, Seat>();
+    for (const candidate of this.seats) {
+      if (candidate.connectionId !== null) seatByConnectionId.set(candidate.connectionId, candidate);
+    }
+    const host = structuredClone(
+      this.buildSnapshotPayload(
+        undefined,
+        undefined,
+        players,
+        sharedGame,
+        boardTargets,
+        hostProfiles,
+        hostPendingPlayers,
+        hostPreviewBoard,
+      ),
+    );
+    const peers = new Map<string, RoomSnapshot>();
+    for (const connectionId of connectionIds) {
+      if (peers.has(connectionId)) continue;
+      peers.set(
+        connectionId,
+        structuredClone(
+          this.buildSnapshotPayload(connectionId, seatByConnectionId.get(connectionId), players, sharedGame, boardTargets),
+        ),
+      );
+    }
+    return { host, peers };
   }
 }

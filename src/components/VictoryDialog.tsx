@@ -188,48 +188,45 @@ function drawConfettiParticle(context: CanvasRenderingContext2D, particle: Confe
   context.scale(1, foreshorten);
   context.fillStyle = fillStyle;
 
-  const drawShapePath = () => {
-    match(particle.shape)
-      .with("rectangle", () => {
-        context.beginPath();
-        context.rect(-halfWidth, -halfHeight, particle.width, particle.height);
-        context.fill();
-      })
-      .with("ribbon", () => {
-        const wave = Math.sin(particle.wobblePhase) * 2.2;
-        context.beginPath();
-        context.moveTo(-halfWidth, -halfHeight + wave * 0.4);
-        context.quadraticCurveTo(0, -halfHeight - wave, halfWidth, -halfHeight + wave * 0.4);
-        context.lineTo(halfWidth, halfHeight + wave * 0.4);
-        context.quadraticCurveTo(0, halfHeight - wave, -halfWidth, halfHeight + wave * 0.4);
-        context.closePath();
-        context.fill();
-      })
-      .with("diamond", () => {
-        context.beginPath();
-        context.moveTo(0, -halfHeight);
-        context.lineTo(halfWidth, 0);
-        context.lineTo(0, halfHeight);
-        context.lineTo(-halfWidth, 0);
-        context.closePath();
-        context.fill();
-      })
-      .with("foil", () => {
-        context.beginPath();
-        context.moveTo(0, -halfHeight);
-        context.lineTo(halfWidth * 0.85, 0);
-        context.lineTo(0, halfHeight);
-        context.lineTo(-halfWidth * 0.85, 0);
-        context.closePath();
-        context.fill();
-      })
-      .exhaustive();
-  };
+  context.beginPath();
+  // Keep canvas path emission free of ts-pattern wrapper allocations in the 60fps rAF draw loop.
+  switch (particle.shape) {
+    case "rectangle":
+      context.rect(-halfWidth, -halfHeight, particle.width, particle.height);
+      break;
+    case "ribbon": {
+      const wave = Math.sin(particle.wobblePhase) * 2.2;
+      context.moveTo(-halfWidth, -halfHeight + wave * 0.4);
+      context.quadraticCurveTo(0, -halfHeight - wave, halfWidth, -halfHeight + wave * 0.4);
+      context.lineTo(halfWidth, halfHeight + wave * 0.4);
+      context.quadraticCurveTo(0, halfHeight - wave, -halfWidth, halfHeight + wave * 0.4);
+      context.closePath();
+      break;
+    }
+    case "diamond":
+      context.moveTo(0, -halfHeight);
+      context.lineTo(halfWidth, 0);
+      context.lineTo(0, halfHeight);
+      context.lineTo(-halfWidth, 0);
+      context.closePath();
+      break;
+    case "foil":
+      context.moveTo(0, -halfHeight);
+      context.lineTo(halfWidth * 0.85, 0);
+      context.lineTo(0, halfHeight);
+      context.lineTo(-halfWidth * 0.85, 0);
+      context.closePath();
+      break;
+    default: {
+      const exhaustiveCheck: never = particle.shape;
+      return exhaustiveCheck;
+    }
+  }
 
-  drawShapePath();
+  context.fill();
   if (specularGlint) {
     context.fillStyle = "rgba(255, 250, 232, 0.68)";
-    drawShapePath();
+    context.fill();
   }
   context.restore();
 }
@@ -503,6 +500,7 @@ export function VictoryDialog({
   const translateText = useTranslation(appTranslations);
   const [copied, setCopied] = useState(false);
   const copyFeedbackTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(copyFeedbackTimer.current), []);
   const badgeCode = mapCode != null && eyebrow.includes(mapCode) ? mapCode : null;
   const eyebrowParts = badgeCode != null ? eyebrow.split(badgeCode) : null;
   return (

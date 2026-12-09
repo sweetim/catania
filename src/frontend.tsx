@@ -8,20 +8,28 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
-import { MultiplayerApp } from "./multiplayer/MultiplayerApp";
 import { LanguageProvider } from "./localization";
 import { setupPwa } from "./pwa";
 
 const elem = document.getElementById("root")!;
-const app = (
-  <StrictMode>
-    <LanguageProvider>
-      {new URLSearchParams(window.location.search).has("multiplayer") ? <MultiplayerApp /> : <App />}
-    </LanguageProvider>
-  </StrictMode>
-);
+const isMultiplayerRoute = new URLSearchParams(window.location.search).has("multiplayer");
 
-// https://bun.com/docs/bundler/hot-reloading#import-meta-hot-data
-(import.meta.hot.data.root ??= createRoot(elem)).render(app);
+async function renderApplication() {
+  const RootComponent = isMultiplayerRoute
+    ? (await import("./multiplayer/MultiplayerApp")).MultiplayerApp
+    : App;
+  const app = (
+    <StrictMode>
+      <LanguageProvider>
+        <RootComponent />
+      </LanguageProvider>
+    </StrictMode>
+  );
+
+  // https://bun.com/docs/bundler/hot-reloading#import-meta-hot-data
+  (import.meta.hot.data.root ??= createRoot(elem)).render(app);
+}
+
+void renderApplication();
 
 setupPwa();

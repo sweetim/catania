@@ -40,17 +40,24 @@ export function OpenTrade({
 }) {
   const { language } = useLanguage();
   const translateText = useTranslation(gameplayTranslations);
+  const responding = viewer.id !== trade.offeredBy;
   const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (trade.expiresAt === undefined) return;
-    setNow(Date.now());
-    const interval = window.setInterval(() => setNow(Date.now()), 500);
-    return () => window.clearInterval(interval);
-  }, [trade.expiresAt]);
-  const secondsRemaining = trade.expiresAt !== undefined
+  const secondsRemaining = responding && trade.expiresAt !== undefined
     ? Math.max(0, Math.ceil((trade.expiresAt - now) / 1000))
     : null;
-  const responding = viewer.id !== trade.offeredBy;
+  useEffect(() => {
+    if (!responding || trade.expiresAt === undefined) return;
+    const currentNow = Date.now();
+    setNow(currentNow);
+    if (currentNow >= trade.expiresAt) return;
+    const expiresAt = trade.expiresAt;
+    const interval = window.setInterval(() => {
+      const tick = Date.now();
+      setNow(tick);
+      if (tick >= expiresAt) window.clearInterval(interval);
+    }, 1000);
+    return () => window.clearInterval(interval);
+  }, [responding, trade.expiresAt]);
   const offeringPlayer = players.find(player => player.id === trade.offeredBy);
   const myResponse = responding ? trade.responses[viewer.id] : undefined;
   const canAfford = (resources: Resources) => RESOURCES.every(resource => viewer.resources[resource] >= resources[resource]);
