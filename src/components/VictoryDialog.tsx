@@ -3,7 +3,7 @@ import { match } from "ts-pattern";
 import { useTranslation } from "../localization";
 import { appTranslations } from "../translations/app";
 import { DevelopmentCardIcon, IslandIcon, PieceIcon } from "./GameUi";
-import { CheckIcon, CrownIcon, LargestArmyIcon, LongestRoadAwardIcon, MapFoldIcon, MasterSaboteurAwardIcon } from "./Icons";
+import { CheckIcon, CrownIcon, DisasterSurvivorAwardIcon, LargestArmyIcon, LongestRoadAwardIcon, MapFoldIcon, MasterSaboteurAwardIcon } from "./Icons";
 
 export type VictoryBreakdownKind =
   | "settlements"
@@ -11,6 +11,7 @@ export type VictoryBreakdownKind =
   | "longest-road"
   | "largest-army"
   | "master-saboteur"
+  | "disaster-survivor"
   | "victory-point-cards"
   | "islands";
 
@@ -453,6 +454,11 @@ function BreakdownIcon({ kind }: { kind: VictoryBreakdownKind }) {
     .with("master-saboteur", () => (
       <span className="victory-chip bg-[#b58a2d]/15 text-[#b58a2d]">
         <MasterSaboteurAwardIcon />
+      </span>
+    ))
+    .with("disaster-survivor", () => (
+      <span className="victory-chip bg-[#b58a2d]/15 text-[#b58a2d]">
+        <DisasterSurvivorAwardIcon />
       </span>
     ))
     .with("islands", () => (

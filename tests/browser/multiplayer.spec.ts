@@ -4228,6 +4228,116 @@ test("a lost phone rejoins mid-game from the host's invitation without host admi
   await screenshot(host, testInfo, "midgame-invitation-rejoin");
 });
 
+test("a lost phone rejoins a 4-seat lobby or returned lobby without admission and replaces stale connections", { tag: "@desktop-only" }, async ({ multiplayer }, testInfo) => {
+  const host = await multiplayer.newPage("Host");
+  const invitation = await hostGame(host);
+  const phone = await multiplayer.newPage("Alex", true);
+  await requestSeat(phone, invitation, "Alex");
+  await host.getByRole("button", { name: "Admit Alex", exact: true }).click();
+  await expect(phone.getByRole("heading", { name: "Welcome, Alex.", exact: true })).toBeVisible();
+  await host.getByRole("button", { name: "Add computer", exact: true }).click();
+  await host.getByRole("button", { name: "Add computer", exact: true }).click();
+  await host.getByRole("button", { name: "Add computer", exact: true }).click();
+
+  const startGame = host.getByRole("button", { name: "Start game", exact: true });
+  await expect(startGame).toBeEnabled();
+  const originalSeat = (await latestSnapshot(phone)).playerId;
+
+  // Player leaves in a 4-seat lobby; the host shows disconnection and no Admit button.
+  await chooseGameOption(phone, "Leave room");
+  await phone.getByRole("dialog", { name: "Leave this room?", exact: true }).getByRole("button", { name: "Leave room", exact: true }).click();
+  await expect(phone.getByRole("link", { name: "Play across devices", exact: true })).toBeVisible();
+  await expect(host.getByRole("status").filter({ hasText: "seats filled" })).toContainText("Waiting for Alex to reconnect.");
+  await expect(startGame).toBeDisabled();
+  await expect(host.getByRole("button", { name: /^Admit / })).toHaveCount(0);
+
+  // Scanning the QR / opening the invitation in a fresh context (empty sessionStorage) reclaims the lobby seat automatically.
+  const rejoinLobby = await multiplayer.newPage("Rejoin lobby", true);
+  await requestSeat(rejoinLobby, invitation, "Alex");
+  await expect(rejoinLobby.getByRole("heading", { name: "Welcome, Alex.", exact: true })).toBeVisible();
+  await expect(rejoinLobby.getByText("Your seat is reserved. The host will start when everyone is connected.", { exact: true })).toBeVisible();
+  await expect(rejoinLobby.getByRole("heading", { name: "Waiting for admission", exact: true })).toHaveCount(0);
+  await expect(host.getByRole("button", { name: /^Admit / })).toHaveCount(0);
+  await expect(host.getByRole("status").filter({ hasText: "seats filled" })).not.toContainText("Waiting for Alex to reconnect.");
+  await expect(startGame).toBeEnabled();
+  await expect(host.getByRole("list", { name: "Players", exact: true }).getByRole("listitem")).toHaveCount(4);
+  expect((await latestSnapshot(rejoinLobby)).playerId).toBe(originalSeat);
+
+  // Starting and returning to the lobby also allows same-device stale-connection replacement and reconnect.
+  await startGame.click();
+  await expect(rejoinLobby.getByTestId("game-phase")).toBeVisible();
+  await chooseGameOption(host, "Return to lobby");
+  await host.getByRole("dialog", { name: "Return to the lobby?", exact: true }).getByRole("button", { name: "Return to lobby", exact: true }).click();
+  await expect(rejoinLobby.getByRole("heading", { name: "Welcome, Alex.", exact: true })).toBeVisible();
+
+  const zombieLobby = await multiplayer.newPage("Zombie lobby", true);
+  await requestSeat(zombieLobby, invitation, "Alex");
+  await expect(zombieLobby.getByRole("heading", { name: "Welcome, Alex.", exact: true })).toBeVisible();
+  await expect(rejoinLobby.getByRole("alert")).toContainText("This seat reconnected on another connection.");
+  await expect(startGame).toBeEnabled();
+  await expect(host.getByRole("button", { name: /^Admit / })).toHaveCount(0);
+
+  await startGame.click();
+  await expect(zombieLobby.getByLabel("Your hand and actions", { exact: true })).toBeVisible();
+  const zombieMidgame = await multiplayer.newPage("Zombie midgame", true);
+  await requestSeat(zombieMidgame, invitation, "Alex");
+  await expect(zombieMidgame.getByLabel("Your hand and actions", { exact: true })).toBeVisible();
+  await expect(zombieLobby.getByRole("alert")).toContainText("This seat reconnected on another connection.");
+  await expect(host.getByRole("status").filter({ hasText: "Alex disconnected" })).toHaveCount(0);
+  expect((await latestSnapshot(zombieMidgame)).playerId).toBe(originalSeat);
+  await screenshot(host, testInfo, "lobby-and-zombie-qr-rejoin");
+});
+
+for (const locale of ["en-US", "ja-JP"] as const) {
+  test(`phone connecting and closed lobby states avoid Waiting for admission at 320px in ${locale}`, async ({ multiplayer }, testInfo) => {
+    const host = await multiplayer.newPage(`Host-${locale}`);
+    const invitation = await hostGame(host);
+    const connectingPhone = await multiplayer.newPage(`Connecting-${locale}`, true, locale);
+    await connectingPhone.setViewportSize({ width: 320, height: 568 });
+    await connectingPhone.routeWebSocket(/\/peerjs\?/, route => {
+      route.onMessage(() => {});
+      route.send(JSON.stringify({ type: "OPEN" }));
+    });
+    const isJapanese = locale === "ja-JP";
+    const nameLabel = isJapanese ? "あなたの名前" : "Your name";
+    const connectLabel = isJapanese ? "ゲームに接続" : "Connect to game";
+    const expectedConnecting = isJapanese ? "ホストに接続中…" : "Connecting to the host...";
+    const expectedConnectingBody = isJapanese
+      ? "共有ボードに接続しています。切断された席に戻る場合は、自動的に再接続されます。"
+      : "Connecting to the shared board. If you are rejoining a disconnected seat, you will reconnect automatically.";
+    const waitingHeading = isJapanese ? "参加承認を待っています" : "Waiting for admission";
+    const closedHeading = isJapanese ? "ルームが閉じられました" : "Room closed";
+
+    await connectingPhone.goto(invitation);
+    await connectingPhone.getByLabel(nameLabel, { exact: true }).fill("Alex");
+    await connectingPhone.getByRole("button", { name: connectLabel, exact: true }).click();
+
+    await expect(connectingPhone.getByRole("heading", { name: expectedConnecting, exact: true })).toBeVisible();
+    await expect(connectingPhone.getByText(expectedConnectingBody, { exact: true })).toBeVisible();
+    await expect(connectingPhone.getByRole("heading", { name: waitingHeading, exact: true })).toHaveCount(0);
+    await noHorizontalOverflow(connectingPhone);
+    await screenshot(connectingPhone, testInfo, `phone-connecting-${locale}`);
+
+    const waitingPhone = await multiplayer.newPage(`Waiting-${locale}`, true, locale);
+    await waitingPhone.setViewportSize({ width: 320, height: 568 });
+    await waitingPhone.goto(invitation);
+    await waitingPhone.getByLabel(nameLabel, { exact: true }).fill("Sam");
+    await waitingPhone.getByRole("button", { name: connectLabel, exact: true }).click();
+    await expect(waitingPhone.getByRole("heading", { name: waitingHeading, exact: true })).toBeVisible();
+    await noHorizontalOverflow(waitingPhone);
+
+    await chooseGameOption(host, "Leave room");
+    await host.getByRole("dialog", { name: "Close this room?", exact: true }).getByRole("button", { name: "Leave room", exact: true }).click();
+    const closedDialog = waitingPhone.getByRole("dialog", { name: closedHeading, exact: true });
+    await expect(closedDialog).toBeVisible({ timeout: 10_000 });
+    await waitingPhone.keyboard.press("Escape");
+    await expect(closedDialog).toHaveCount(0);
+    await expect(waitingPhone.getByRole("heading", { name: closedHeading, exact: true })).toBeVisible();
+    await expect(waitingPhone.getByRole("heading", { name: waitingHeading, exact: true })).toHaveCount(0);
+    await expect(waitingPhone.getByRole("button", { name: isJapanese ? "名前を変更" : "Change name", exact: true })).toHaveCount(0);
+  });
+}
+
 test("phones start and reset without banners and still report returning to the lobby and room closure", { tag: "@desktop-only" }, async ({ multiplayer }, testInfo) => {
   const host = await multiplayer.newPage("Host");
   const invitation = await hostGame(host);
@@ -4418,4 +4528,98 @@ test("private phone shows inline roll gains, mandatory choices, development reve
   targetVertex.building = { playerId: player.id, kind: "settlement" };
   await present();
   await expect(sabotageNotice.getByText(`${opponent.name} reduced your city to a settlement.`, { exact: true })).toBeVisible();
+});
+
+test("host and phone keep multiplayer parity for Reveal tornado location, Blessing, Calm the storm, Golden alchemy, and Disaster Survivor (+3 VP)", { tag: "@desktop-only" }, async ({ multiplayer }) => {
+  // 1. Real host + phone room with Fog + Tornado + Reveal tornado location enabled.
+  const host = await multiplayer.newPage("host");
+  await host.goto("/?multiplayer=1");
+  await selectGameVersion(host, "custom-world");
+  const dialog = host.getByRole("dialog", { name: "Customize the map", exact: true });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("checkbox", { name: "Fog", exact: true }).check();
+  await dialog.getByRole("checkbox", { name: "Tornado", exact: true }).check();
+  const revealToggle = dialog.getByRole("checkbox", { name: "Reveal tornado location", exact: true });
+  await expect(revealToggle).toBeEnabled();
+  await revealToggle.check();
+  await dialog.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(dialog).toBeHidden();
+
+  const invitationUrl = await host.locator("#room-invitation-url").inputValue();
+  const alex = await multiplayer.newPage("alex", true);
+  await requestSeat(alex, invitationUrl, "Alex");
+  await host.getByRole("button", { name: "Admit Alex", exact: true }).click();
+  const sam = await multiplayer.newPage("sam", true);
+  await requestSeat(sam, invitationUrl, "Sam");
+  await host.getByRole("button", { name: "Admit Sam", exact: true }).click();
+  const jordan = await multiplayer.newPage("jordan", true);
+  await requestSeat(jordan, invitationUrl, "Jordan");
+  await host.getByRole("button", { name: "Admit Jordan", exact: true }).click();
+  await host.getByRole("button", { name: "Start game", exact: true }).click();
+
+  await expect(host.getByTestId("game-phase")).toBeVisible();
+  await expect(host.locator("g[data-tornado-tile]")).toBeVisible();
+  await expect(host.getByRole("img", { name: "Tornado in fog; location revealed", exact: true })).toBeVisible();
+  await expect(host.getByRole("img", { name: /Unexplored fog; terrain and number concealed/ })).toHaveCount(42);
+  const alexSnapshot = await latestSnapshot(alex);
+  expect(alexSnapshot.game?.revealTornadoLocation).toBe(true);
+  expect(alexSnapshot.game?.tornadoTileId).toBeTruthy();
+  expect(alexSnapshot.game?.board.tiles.every(tile => tile.terrain === "fog")).toBe(true);
+
+  // 2. Private phone + PlayerSeat UI parity for Blessing, Calm the storm, Golden alchemy, volcano-gold cancel, and Disaster Survivor (+3 VP).
+  const fixture = await privateDialogFixture(multiplayer);
+  const { phone, snapshot, present } = fixture;
+  const player = snapshot.privatePlayer!;
+  const game = snapshot.game!;
+  game.tornadoEnabled = true;
+  game.activePlayerId = player.id;
+  player.blessed = true;
+  const publicSelf = game.players.find(candidate => candidate.id === player.id)!;
+  publicSelf.blessed = true;
+  publicSelf.disasterLosses = 3;
+  publicSelf.score = 3;
+  game.awards.disasterSurvivor = player.id;
+  game.phase = { type: "volcano-gold", returnPhase: "actions" };
+  game.canCancelVolcanoGold = true;
+  player.developmentCards = [
+    { id: "development-89", kind: "calm-storm", purchasedTurn: 1 },
+    { id: "development-90", kind: "gild-volcano", purchasedTurn: 1 },
+  ];
+  await present();
+
+  const handCards = phone.getByRole("region", { name: "Your development cards", exact: true });
+  await expect(handCards).toContainText("Calm the storm");
+  await expect(handCards).toContainText("Golden alchemy");
+  await expect(phone.getByRole("img", { name: "Blessed against volcanoes and tornadoes", exact: true })).toBeVisible();
+  await expect(phone.getByRole("img", { name: "3 pieces lost to disasters", exact: true })).toBeVisible();
+  await expect(phone.getByRole("img", { name: "Disaster Survivor (+3 victory points)", exact: true })).toBeVisible();
+  await expect(phone.getByText("Choose a volcano hex on the shared board", { exact: true })).toBeVisible();
+  await expect(phone.getByRole("button", { name: "Cancel Golden alchemy", exact: true })).toBeEnabled();
+
+  game.phase = { type: "actions" };
+  game.canCancelVolcanoGold = false;
+  player.resources = { wood: 0, brick: 0, wool: 1, grain: 1, ore: 1 };
+  await present();
+
+  await phone.evaluate(() => {
+    const channel = (window as unknown as ObservedWindow).multiplayerProbe.channels.find(channel => channel.readyState === "open")!;
+    (channel as unknown as { __originalSend?: RTCDataChannel["send"] }).__originalSend = channel.send.bind(channel);
+    channel.send = () => {};
+  });
+
+  await phone.getByRole("button", { name: "Buy a card", exact: true }).click();
+  await phone.getByRole("dialog", { name: "Buy a development card?", exact: true }).getByRole("button", { name: "Buy", exact: true }).click();
+  player.developmentCards = [...player.developmentCards, { id: "development-88", kind: "blessing", purchasedTurn: game.turnNumber }];
+  await present();
+  await phone.evaluate(() => {
+    const channel = (window as unknown as ObservedWindow).multiplayerProbe.channels.find(channel => channel.readyState === "open")!;
+    const original = (channel as unknown as { __originalSend?: RTCDataChannel["send"] }).__originalSend;
+    if (original) channel.send = original;
+  });
+
+  const drawnDialog = phone.getByRole("dialog", { name: "Development card drawn", exact: true });
+  await expect(drawnDialog).toBeVisible();
+  await expect(drawnDialog).toContainText("Blessing");
+  await expect(drawnDialog).toContainText("Playable starting on your next turn.");
+  await drawnDialog.getByRole("button", { name: "Got it", exact: true }).click();
 });

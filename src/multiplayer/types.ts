@@ -16,6 +16,8 @@ export type PublicPlayer = RoomPlayer & {
   developmentCount: number;
   knightsPlayed: number;
   sabotagesPlayed?: number;
+  blessed?: boolean;
+  disasterLosses?: number;
   longestRoad: number;
   score: number;
   islands?: number;
@@ -30,26 +32,31 @@ export type ScoreBreakdown = {
   longestRoad: number;
   largestArmy: number;
   masterSaboteur?: number;
+  disasterSurvivor?: number;
   hidden: number;
   islands?: number;
 };
 
 export type PublicGame = Pick<GameState,
   "bank" | "activePlayerId" | "turnNumber" | "dice" | "diceRollTotals" |
-  "robberTileId" | "pirateTileId" | "variant" | "victoryPointsToWin" | "sabotageEnabled" | "tornadoEnabled" | "tornadoTileId" | "shipMoved" | "shipsBuiltThisTurn" |
+  "robberTileId" | "pirateTileId" | "variant" | "victoryPointsToWin" | "sabotageEnabled" | "tornadoEnabled" | "tornadoRemoved" | "startingVolcanoCount" | "revealTornadoLocation" | "tornadoTileId" | "shipMoved" | "shipsBuiltThisTurn" |
   "awards" | "winnerId" | "log" | "trade" | "developmentPlayed" | "lastEruption"
 > & {
   board: Omit<Board, "fogDiscoveryDeck" | "fogDiscoveriesByTileId">;
   gameId: string;
   players: PublicPlayer[];
-  phase: Exclude<GamePhase, { type: "robber" | "gold" }> | {
+  phase: Exclude<GamePhase, { type: "robber" | "gold" | "volcano-gold" }> | {
     type: "gold";
     required: Record<string, number>;
   } | {
     type: "robber";
     returnPhase: "roll" | "actions";
+  } | {
+    type: "volcano-gold";
+    returnPhase: "roll" | "actions";
   };
   canCancelKnight: boolean;
+  canCancelVolcanoGold: boolean;
   developmentRemaining: number;
 };
 

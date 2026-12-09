@@ -11,6 +11,7 @@ export function getPhaseInstructions({
   phase,
   secondSettlement,
   pendingKnight = Boolean(phase.type === "robber" && phase.pendingKnight),
+  pendingVolcanoGold = Boolean(phase.type === "volcano-gold" && phase.pendingVolcanoGold),
   sharedBoard = false,
   language = "en",
   variant = "original",
@@ -20,6 +21,7 @@ export function getPhaseInstructions({
   phase: GamePhase;
   secondSettlement: boolean;
   pendingKnight?: boolean;
+  pendingVolcanoGold?: boolean;
   sharedBoard?: boolean;
   language?: Language;
   variant?: GameVariant;
@@ -96,6 +98,14 @@ export function getPhaseInstructions({
           ? "Place {count} more road for free. Confirm each placement on the board."
           : "Place {count} more roads for free. Confirm each placement on the board.", { count: phase.remaining }),
     }))
+    .with({ type: "volcano-gold" }, () => ({
+      title: translateText("Transform a volcano into gold."),
+      description: translateText(pendingVolcanoGold
+        ? sharedBoard
+          ? "Choose a highlighted volcano hex on the shared board or cancel Golden alchemy."
+          : "Choose a highlighted volcano hex or cancel Golden alchemy."
+        : "Choose a highlighted volcano hex to turn into gold."),
+    }))
     .with({ type: "finished" }, () => ({
       title: translateText("An island. A new legend."),
       description: translateText("The first player to reach {points} victory points on their turn wins.", { points: victoryPointsToWin }),
@@ -108,6 +118,7 @@ export const TurnInstructions = memo(function TurnInstructions({
   description,
   computerActivity,
   onCancelKnight,
+  onCancelVolcanoGold,
   disabled,
   expandable = false,
 }: {
@@ -115,6 +126,7 @@ export const TurnInstructions = memo(function TurnInstructions({
   description: string;
   computerActivity?: boolean;
   onCancelKnight?: () => void;
+  onCancelVolcanoGold?: () => void;
   disabled?: boolean;
   expandable?: boolean;
 }) {
@@ -175,6 +187,13 @@ export const TurnInstructions = memo(function TurnInstructions({
           </button>
         )}
       </div>
+      {onCancelVolcanoGold && (
+        <div className="mt-2 flex justify-end">
+          <button className="button-secondary h-9 px-3 py-0 text-xs" disabled={disabled} onClick={onCancelVolcanoGold}>
+            {translateText("Cancel Golden alchemy")}
+          </button>
+        </div>
+      )}
     </div>
   );
 });

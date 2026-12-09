@@ -252,7 +252,8 @@ Custom World hands the map design to the players. Selecting it opens the
 version** in local setup and in the board toolbar for the island preview and
 multiplayer host lobby) with a stepper for every terrain type — wood, brick,
 wool, grain, ore, gold, volcano, desert, and sea — plus fog, **Sabotage** (default
-on), and **Tornado** (default off) toggles. Assign exactly 42 tiles with at least 8 land
+on), **Tornado** (default off), and **Reveal tornado location** (default off,
+requires both **Fog** and **Tornado**) toggles. Assign exactly 42 tiles with at least 8 land
 hexes; the dialog header tracks the tiles left, and the game cannot start until
 the mix is complete.
 
@@ -284,11 +285,35 @@ the mix is complete.
   while it is there (including during setup). The robber and pirate cannot move
   onto its hex, and a Knight does not move it.
   With fog, the tornado is hidden and harmless while its cell is under fog; it
-  appears when it steps onto a revealed hex or when its cell is explored. The
-  board shows the tornado sliding to its new hex and a destruction animation.
+  appears when it steps onto a revealed hex or when its cell is explored. When
+  **Reveal tornado location** is enabled, the tornado remains visible over fog
+  hexes (without revealing their hidden terrain or number) and blocks setup
+  discovery and building on that cell. The board shows the tornado sliding to
+  its new hex and a destruction animation.
+- **Blessing, Calm the Storm, Golden Alchemy & Disaster Survivor:** in scenarios with volcanoes or the tornado,
+  the development deck expands beyond the base 25 cards with two **Blessing** cards,
+  one **Calm the storm** card (if the tornado is enabled), and one **Golden alchemy**
+  card for each volcano hex on the map (`N` copies matching the map's volcano count,
+  including fog-hidden volcanoes).
+  - **Blessing:** grants permanent immunity against volcano eruptions and tornadoes
+    for the rest of the game (opponent Sabotage still applies). Blessed players show
+    a warm-gold sanctuary badge on their seat card, a luminous crystal sanctuary
+    dome with rising motes, a winged-star finial, and calm shimmer animation on
+    all of their settlements and cities, plus a heavenly light beam and dome
+    activation sequence when played.
+  - **Calm the storm:** permanently removes the tornado from the board (whether
+    visible or hidden in fog).
+  - **Golden alchemy:** choose any revealed volcano hex on the board (cancellable before
+    confirming) to permanently transform it into a gold hex, preserving its number token.
+  - **Disaster Survivor:** each settlement destroyed, city downgraded, or road or ship
+    destroyed by a volcano eruption or tornado adds 1 disaster loss (spared last
+    settlements and blessed pieces do not count); reaching at least 3 disaster losses
+    claims **Disaster Survivor** (+3 victory points), with ties held and surpassed only
+    by a higher count (and the award stays active even after the tornado is removed
+    or all volcanoes become gold).
 
 The map code together with the configuration rebuilds the identical island:
-deep links carry both (`?map=…&variant=custom-world&wood=…&fog=1&sabotage=1&tornado=1`), and
+deep links carry both (`?map=…&variant=custom-world&wood=…&fog=1&sabotage=1&tornado=1&revealTornado=1`), and
 finished games record the configuration in the winner's profile history so
 **Replay map** restores it. Win at 12 points on your own turn.
 

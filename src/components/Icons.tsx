@@ -724,6 +724,46 @@ export function MasterSaboteurAwardIcon({ className = "h-6 w-5 shrink-0", label 
   );
 }
 
+export function DisasterSurvivorAwardIcon({ className = "h-6 w-5 shrink-0", label }: IconProperties) {
+  return (
+    <svg
+      role={label ? "img" : undefined}
+      aria-label={label}
+      aria-hidden={label ? undefined : true}
+      data-award="disaster-survivor"
+      viewBox="0 0 24 28"
+      className={className}
+      fill="none"
+    >
+      {label ? <title>{label}</title> : null}
+      <path d="M4 4h16v14.5l-8 5.5-8-5.5Z" fill="currentColor" fillOpacity="0.18" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
+      <path d="m7.8 17.5 2.7-6.2 1.5 1.8 1.6-2 2.6 6.4Z" fill="currentColor" />
+      <path d="M12 6.8v2M8.8 8.3l1.2 1.4M15.2 8.3l-1.2 1.4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function BlessingIcon({ className = "h-4 w-4 shrink-0", label }: IconProperties) {
+  return (
+    <StrokeIcon className={className} label={label}>
+      <path d="M5 19.5C5 11.4 8.2 8.2 12 8.2s7 3.2 7 11.3a7 2.1 0 0 1-14 0Z" fill="currentColor" fillOpacity="0.18" />
+      <path d="M10.4 7.6c-1.8-1.2-4-1.6-5.4-.7 1.1 1 2.4 1.5 5.2 1.6Z" fill="currentColor" stroke="none" />
+      <path d="M13.6 7.6c1.8-1.2 4-1.6 5.4-.7-1.1 1-2.4 1.5-5.2 1.6Z" fill="currentColor" stroke="none" />
+      <path d="m12 3.4 1 2.5 2.5 1-2.5 1-1 2.5-1-2.5-2.5-1 2.5-1Z" fill="currentColor" stroke="none" />
+    </StrokeIcon>
+  );
+}
+
+export function DisasterLossIcon({ className = "h-4 w-4 shrink-0", label }: IconProperties) {
+  return (
+    <StrokeIcon className={className} label={label}>
+      <path d="M4 20 8.5 9.5h7L20 20Z" fill="currentColor" fillOpacity="0.18" />
+      <path d="M9.5 9.5 11.2 6l1.3 2 1.8-2.5.2 4" />
+      <path d="m12 12-1.8 3h2.3l-1.3 3" />
+    </StrokeIcon>
+  );
+}
+
 /* -------------------------------------------------------------------------- */
 /*  Non-Resource Terrain Icons (Gold, Desert, Sea, Fog)                       */
 /* -------------------------------------------------------------------------- */
@@ -775,6 +815,15 @@ export function TornadoIcon({ className = "h-4 w-4 shrink-0", label }: IconPrope
       <path d="M8.5 13.5h8" />
       <path d="M10.5 18h4.5" />
       <path d="M13 18c-1.6.7-2.4 1.5-2.4 2.5" />
+    </StrokeIcon>
+  );
+}
+
+export function RevealTornadoIcon({ className = "h-4 w-4 shrink-0", label }: IconProperties) {
+  return (
+    <StrokeIcon className={className} label={label}>
+      <path d="M2.5 12c2.2-4 5.6-6 9.5-6s7.3 2 9.5 6c-2.2 4-5.6 6-9.5 6s-7.3-2-9.5-6Z" />
+      <path d="M9.2 9.5h5.8M10.2 12h4.2M11 14.5h2.5" />
     </StrokeIcon>
   );
 }

@@ -135,19 +135,21 @@ and [`public/.well-known/assetlinks.json`](public/.well-known/assetlinks.json).
 
 Automated mobile builds and store submissions are configured in
 [`.github/workflows/mobile-release.yml`](.github/workflows/mobile-release.yml).
-Merges to `master` (excluding docs, tests, and Markdown-only changes via
-`paths-ignore`) and manual `workflow_dispatch` runs (selectable `all`, `ios`, or
-`android`) run on the self-hosted runner (`[self-hosted, linux, catania]`),
-rebuild `mobile/generated/webBundle.ts` with `bun run mobile:bundle`, and run
+Releases are started manually from **Actions → Mobile Release → Run workflow**,
+choosing a version `bump` (`patch`, `minor`, or `major`) and a `platform`
+(`all`, `ios`, or `android`). The workflow runs on the self-hosted runner
+(`[self-hosted, linux, catania]`), rebuilds `mobile/generated/webBundle.ts` with
+`bun run mobile:bundle`, bumps the version in `package.json`,
+`mobile/package.json`, and `expo.version` in `mobile/app.json`, commits
+`release: vX.Y.Z`, pushes the commit and a `vX.Y.Z` tag to the selected branch,
+and then runs
 `eas build --profile production --auto-submit-with-profile=production --non-interactive`.
 The workflow requires the `EXPO_TOKEN` GitHub Actions secret (it fails if unset
-rather than falling back to a local `~/.expo` login) and non-interactive App
-Store Connect API key and Google Play Service Account credentials configured in
-EAS. `mobile/eas.json` (`appVersionSource: "remote"` and `autoIncrement: true`)
-automatically increments iOS `buildNumber` and Android `versionCode`, but does
-not bump the marketing version (`expo.version` in `mobile/app.json`)—bump
-`expo.version` before merging a new release after an App Store version is
-released.
+rather than falling back to a local `~/.expo` login), permission for
+`GITHUB_TOKEN` to push to the release branch, and non-interactive App Store
+Connect API key and Google Play Service Account credentials configured in EAS.
+`mobile/eas.json` (`appVersionSource: "remote"` and `autoIncrement: true`)
+automatically increments iOS `buildNumber` and Android `versionCode`.
 
 ## Verify
 

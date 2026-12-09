@@ -72,6 +72,14 @@ type HarvestBurst = {
   index: number;
 };
 
+type BlessingBurst = {
+  key: string;
+  vertexId: string;
+  horizontal: number;
+  vertical: number;
+  index: number;
+};
+
 type TornadoLanding = {
   generation: number;
   tileId: string;
@@ -166,6 +174,8 @@ type BoardMotionTracker = {
   lastRolledNumber: number | undefined;
   lastProducingKey: string;
   lastEruptionId: number | null;
+  lastBlessedKey: string;
+  blessedPlayerIds: Set<string>;
   version: number;
   generation: number;
   buildings: Map<string, BuildingSnapshot>;
@@ -175,6 +185,7 @@ type BoardMotionTracker = {
   tileTerrains: Map<string, Terrain>;
   newSettlements: Map<string, number>;
   upgradedCities: Map<string, number>;
+  gildedTiles: Map<string, number>;
   newRoads: Map<string, number>;
   newShips: Map<string, number>;
   movedShips: Map<string, ShipTravel>;
@@ -191,6 +202,7 @@ type BoardMotionTracker = {
   blockedRollGeneration: number | null;
   harvestBursts: HarvestBurst[];
   sabotageBursts: SabotageBurst[];
+  blessingBursts: BlessingBurst[];
   completedKeys: Set<string>;
 };
 
@@ -217,6 +229,8 @@ function createBoardMotionTracker(): BoardMotionTracker {
     lastRolledNumber: undefined,
     lastProducingKey: "",
     lastEruptionId: null,
+    lastBlessedKey: "",
+    blessedPlayerIds: new Set(),
     version: 0,
     generation: 0,
     buildings: new Map(),
@@ -226,6 +240,7 @@ function createBoardMotionTracker(): BoardMotionTracker {
     tileTerrains: new Map(),
     newSettlements: new Map(),
     upgradedCities: new Map(),
+    gildedTiles: new Map(),
     newRoads: new Map(),
     newShips: new Map(),
     movedShips: new Map(),
@@ -242,6 +257,7 @@ function createBoardMotionTracker(): BoardMotionTracker {
     blockedRollGeneration: null,
     harvestBursts: [],
     sabotageBursts: [],
+    blessingBursts: [],
     completedKeys: new Set(),
   };
 }
@@ -254,20 +270,315 @@ const CITY_SILHOUETTE_PATH =
 
 const EMPTY_STRING_LIST: string[] = [];
 
+const BLESSING_SPARKLE_OFFSETS = [
+  { horizontal: -21, vertical: -6, delay: 0, size: 0.85 },
+  { horizontal: 21, vertical: -8, delay: 55, size: 0.9 },
+  { horizontal: -15, vertical: -22, delay: 110, size: 0.72 },
+  { horizontal: 16, vertical: -23, delay: 165, size: 0.78 },
+  { horizontal: -23, vertical: 5, delay: 210, size: 0.6 },
+  { horizontal: 23, vertical: 4, delay: 255, size: 0.65 },
+] as const;
+
+const SETTLEMENT_SANCTUARY_DOME_PATH =
+  "M-17.5 9.5 C-18.5 -14.5 -11 -23 0 -23 C11 -23 18.5 -14.5 17.5 9.5 A17.5 5.2 0 0 1 -17.5 9.5 Z";
+
+const CITY_SANCTUARY_DOME_PATH =
+  "M-23.5 9.5 C-26 -26 -16 -31.5 0 -31.5 C16 -31.5 26 -26 23.5 9.5 A23.5 6.2 0 0 1 -23.5 9.5 Z";
+
+const SETTLEMENT_SANCTUARY_GLOSS_PATH =
+  "M-12.8 -3 C-11.2 -12.2 -6.8 -17.4 -2.8 -19";
+
+const CITY_SANCTUARY_GLOSS_PATH =
+  "M-18.2 -5 C-16.5 -17.5 -10.5 -24.5 -4.2 -26.5";
+
+const SETTLEMENT_SANCTUARY_SHEEN_POINTS = "-7,-36 3,-36 -7,22 -17,22";
+
+const CITY_SANCTUARY_SHEEN_POINTS = "-9,-40 4,-40 -10,24 -23,24";
+
+const WINGED_STAR_LEFT_WING_PATH =
+  "M-1.5 0.5 C-4.4 -1.9 -7.8 -2.8 -10.2 -1.3 C-8.3 0.3 -7.2 1.2 -4.6 1.8 C-6 2.5 -7.5 2.7 -8.6 2.3 C-6.1 3.7 -3.4 2.9 -1.4 1.6 Z";
+
+const WINGED_STAR_RIGHT_WING_PATH =
+  "M1.5 0.5 C4.4 -1.9 7.8 -2.8 10.2 -1.3 C8.3 0.3 7.2 1.2 4.6 1.8 C6 2.5 7.5 2.7 8.6 2.3 C6.1 3.7 3.4 2.9 1.4 1.6 Z";
+
+const WINGED_STAR_CORE_PATH =
+  "M0-4.5 1.125-1.125 4.5 0 1.125 1.125 0 4.5-1.125 1.125-4.5 0-1.125-1.125Z";
+
+const SETTLEMENT_BLESSED_MOTES = [
+  { horizontal: -11.5, vertical: -2, radius: 1.2, phaseOffsetMilliseconds: 0 },
+  { horizontal: 11.8, vertical: -1.5, radius: 1.3, phaseOffsetMilliseconds: -1333 },
+  { horizontal: -9.2, vertical: 3.5, radius: 1.08, phaseOffsetMilliseconds: -2666 },
+] as const;
+
+const CITY_BLESSED_MOTES = [
+  { horizontal: -14.5, vertical: -4, radius: 1.25, phaseOffsetMilliseconds: 0 },
+  { horizontal: 15, vertical: -3, radius: 1.35, phaseOffsetMilliseconds: -1333 },
+  { horizontal: -10.5, vertical: 3, radius: 1.15, phaseOffsetMilliseconds: -2666 },
+] as const;
+
+type SanctuaryGeometry = {
+  backdropVerticalOffset: number;
+  backdropHorizontalRadius: number;
+  backdropVerticalRadius: number;
+  baseHorizontalRadius: number;
+  baseVerticalRadius: number;
+  domePath: string;
+  glossPath: string;
+  sheenPoints: string;
+  sheenClassName: string;
+  finialVerticalOffset: number;
+  motes: readonly { horizontal: number; vertical: number; radius: number; phaseOffsetMilliseconds: number }[];
+  clipSuffix: "settlement" | "city";
+};
+
+function sanctuaryGeometryForPiece(kind: "settlement" | "city"): SanctuaryGeometry {
+  return match(kind)
+    .with("settlement", () => ({
+      backdropVerticalOffset: -3,
+      backdropHorizontalRadius: 19,
+      backdropVerticalRadius: 20,
+      baseHorizontalRadius: 17.5,
+      baseVerticalRadius: 5.2,
+      domePath: SETTLEMENT_SANCTUARY_DOME_PATH,
+      glossPath: SETTLEMENT_SANCTUARY_GLOSS_PATH,
+      sheenPoints: SETTLEMENT_SANCTUARY_SHEEN_POINTS,
+      sheenClassName: "board-blessed-dome-sheen",
+      finialVerticalOffset: -23.3,
+      motes: SETTLEMENT_BLESSED_MOTES,
+      clipSuffix: "settlement" as const,
+    }))
+    .with("city", () => ({
+      backdropVerticalOffset: -6,
+      backdropHorizontalRadius: 23.5,
+      backdropVerticalRadius: 24,
+      baseHorizontalRadius: 22.5,
+      baseVerticalRadius: 6.2,
+      domePath: CITY_SANCTUARY_DOME_PATH,
+      glossPath: CITY_SANCTUARY_GLOSS_PATH,
+      sheenPoints: CITY_SANCTUARY_SHEEN_POINTS,
+      sheenClassName: "board-blessed-dome-sheen board-blessed-dome-sheen-city",
+      finialVerticalOffset: -31.8,
+      motes: CITY_BLESSED_MOTES,
+      clipSuffix: "city" as const,
+    }))
+    .exhaustive();
+}
+
+const VOLCANO_GILD_SPARKLES = [
+  { horizontal: -26, vertical: -16, delay: 60 },
+  { horizontal: 26, vertical: -14, delay: 140 },
+  { horizontal: 0, vertical: -30, delay: 200 },
+  { horizontal: -20, vertical: 18, delay: 240 },
+  { horizontal: 22, vertical: 16, delay: 300 },
+] as const;
+
+function BlessedSanctuaryBackdrop({
+  geometry,
+  illustrationId,
+  blessingActivating,
+  blessingDelayMilliseconds,
+  blessingPhaseDelayMilliseconds,
+}: {
+  geometry: SanctuaryGeometry;
+  illustrationId?: string;
+  blessingActivating: boolean;
+  blessingDelayMilliseconds: number;
+  blessingPhaseDelayMilliseconds: number;
+}) {
+  const animationStyle = {
+    "--blessing-delay": `${blessingDelayMilliseconds}ms`,
+    "--blessed-phase-delay": `${blessingPhaseDelayMilliseconds}ms`,
+  } as CSSProperties;
+  return (
+    <g
+      className={`board-blessed-aura${blessingActivating ? " board-blessed-aura-entering" : ""}`}
+      style={animationStyle}
+      aria-hidden="true"
+    >
+      <ellipse
+        className="board-blessed-backdrop"
+        cx="0"
+        cy={geometry.backdropVerticalOffset}
+        rx={geometry.backdropHorizontalRadius}
+        ry={geometry.backdropVerticalRadius}
+        fill={illustrationId ? `url(#${illustrationId}-blessed-backdrop)` : "#fff3c4"}
+        fillOpacity={illustrationId ? undefined : "0.35"}
+      />
+      <ellipse
+        className="board-blessed-base-ring"
+        cx="0"
+        cy="9.5"
+        rx={geometry.baseHorizontalRadius}
+        ry={geometry.baseVerticalRadius}
+        fill="none"
+        stroke="#ba7f15"
+        strokeWidth="2.1"
+        strokeOpacity="0.72"
+      />
+      <ellipse
+        className="board-blessed-base-ring"
+        cx="0"
+        cy="9.5"
+        rx={geometry.baseHorizontalRadius}
+        ry={geometry.baseVerticalRadius}
+        fill="none"
+        stroke="#fffef6"
+        strokeWidth="1.2"
+      />
+    </g>
+  );
+}
+
+function BlessedSanctuaryDome({
+  geometry,
+  illustrationId,
+  blessingActivating,
+  blessingDelayMilliseconds,
+  blessingPhaseDelayMilliseconds,
+}: {
+  geometry: SanctuaryGeometry;
+  illustrationId?: string;
+  blessingActivating: boolean;
+  blessingDelayMilliseconds: number;
+  blessingPhaseDelayMilliseconds: number;
+}) {
+  const animationStyle = {
+    "--blessing-delay": `${blessingDelayMilliseconds}ms`,
+    "--blessed-phase-delay": `${blessingPhaseDelayMilliseconds}ms`,
+  } as CSSProperties;
+  return (
+    <g
+      className={`board-blessed-dome${blessingActivating ? " board-blessed-dome-entering" : ""}`}
+      style={animationStyle}
+      aria-hidden="true"
+    >
+      <g className="board-blessed-dome-rise">
+        <path
+          d={geometry.domePath}
+          fill={illustrationId ? `url(#${illustrationId}-blessed-glass)` : "none"}
+        />
+        {illustrationId && (
+          <g clipPath={`url(#${illustrationId}-blessed-dome-clip-${geometry.clipSuffix})`}>
+            <polygon
+              className={geometry.sheenClassName}
+              points={geometry.sheenPoints}
+              fill={`url(#${illustrationId}-blessed-sheen)`}
+            />
+          </g>
+        )}
+        <path
+          className="board-blessed-dome-rim"
+          d={geometry.domePath}
+          fill="none"
+          stroke="#aa7010"
+          strokeWidth="2.2"
+          strokeOpacity="0.68"
+          strokeLinejoin="round"
+        />
+        <path
+          d={geometry.domePath}
+          fill="none"
+          stroke="#fffef8"
+          strokeWidth="1.35"
+          strokeOpacity="0.96"
+          strokeLinejoin="round"
+        />
+        <path
+          d={geometry.glossPath}
+          fill="none"
+          stroke="#ffffff"
+          strokeWidth="1.8"
+          strokeLinecap="round"
+          strokeOpacity="0.82"
+        />
+        {geometry.motes.map((mote, index) => (
+          <circle
+            key={index}
+            className="board-blessed-mote"
+            cx={mote.horizontal}
+            cy={mote.vertical}
+            r={mote.radius}
+            fill="#ffffff"
+            stroke="#d4981e"
+            strokeWidth="0.45"
+            style={{ "--mote-delay": `${blessingPhaseDelayMilliseconds + mote.phaseOffsetMilliseconds}ms` } as CSSProperties}
+          />
+        ))}
+      </g>
+      <g
+        transform={`translate(0 ${geometry.finialVerticalOffset})`}
+        className={`board-blessed-crest${blessingActivating ? " board-blessed-crest-entering" : ""}`}
+      >
+        <g className={blessingActivating ? "board-blessed-finial-enter" : "board-blessed-finial-float"}>
+          <circle
+            className="board-blessed-star-flare"
+            r="9.5"
+            fill={illustrationId ? `url(#${illustrationId}-blessed-flare)` : "#fffdf2"}
+          />
+          <path
+            className="board-blessed-wing-left"
+            d={WINGED_STAR_LEFT_WING_PATH}
+            fill="#fff8d4"
+            stroke="#8c590a"
+            strokeWidth="0.75"
+            strokeLinejoin="round"
+          />
+          <path
+            className="board-blessed-wing-right"
+            d={WINGED_STAR_RIGHT_WING_PATH}
+            fill="#fff8d4"
+            stroke="#8c590a"
+            strokeWidth="0.75"
+            strokeLinejoin="round"
+          />
+          <path
+            className="board-blessed-star"
+            d={WINGED_STAR_CORE_PATH}
+            fill="#ffffff"
+            stroke="#a66d0f"
+            strokeWidth="0.78"
+            strokeLinejoin="round"
+          />
+        </g>
+      </g>
+    </g>
+  );
+}
+
 const BoardBuildingPiece = memo(function BoardBuildingPiece({
   kind,
   playerColor,
   playerLabel,
   selected,
+  blessed = false,
+  illustrationId,
+  blessingActivating = false,
+  blessingDelayMilliseconds = 0,
+  blessingPhaseDelayMilliseconds = 0,
 }: {
   kind: "settlement" | "city";
   playerColor: string;
   playerLabel: string | number;
   selected: boolean;
+  blessed?: boolean;
+  illustrationId?: string;
+  blessingActivating?: boolean;
+  blessingDelayMilliseconds?: number;
+  blessingPhaseDelayMilliseconds?: number;
 }) {
+  const geometry = blessed ? sanctuaryGeometryForPiece(kind) : null;
   return match(kind)
     .with("settlement", () => (
       <>
+        {geometry && (
+          <BlessedSanctuaryBackdrop
+            geometry={geometry}
+            illustrationId={illustrationId}
+            blessingActivating={blessingActivating}
+            blessingDelayMilliseconds={blessingDelayMilliseconds}
+            blessingPhaseDelayMilliseconds={blessingPhaseDelayMilliseconds}
+          />
+        )}
         <ellipse
           transform="translate(2.5 10.5) rotate(-10)"
           rx="14"
@@ -287,8 +598,8 @@ const BoardBuildingPiece = memo(function BoardBuildingPiece({
         <path
           d={SETTLEMENT_SILHOUETTE_PATH}
           fill={playerColor}
-          stroke="#fff7df"
-          strokeWidth="3.6"
+          stroke={blessed ? "#fffdf2" : "#fff7df"}
+          strokeWidth={blessed ? "4.0" : "3.6"}
           strokeLinejoin="round"
         />
         <path d={SETTLEMENT_SILHOUETTE_PATH} fill={playerColor} />
@@ -353,8 +664,8 @@ const BoardBuildingPiece = memo(function BoardBuildingPiece({
         <path
           d={SETTLEMENT_SILHOUETTE_PATH}
           fill="none"
-          stroke="#2f3f36"
-          strokeWidth="1.3"
+          stroke={blessed ? "#5e4216" : "#2f3f36"}
+          strokeWidth={blessed ? "1.25" : "1.3"}
           strokeLinejoin="round"
         />
         <path
@@ -374,10 +685,28 @@ const BoardBuildingPiece = memo(function BoardBuildingPiece({
         >
           {playerLabel}
         </text>
+        {geometry && (
+          <BlessedSanctuaryDome
+            geometry={geometry}
+            illustrationId={illustrationId}
+            blessingActivating={blessingActivating}
+            blessingDelayMilliseconds={blessingDelayMilliseconds}
+            blessingPhaseDelayMilliseconds={blessingPhaseDelayMilliseconds}
+          />
+        )}
       </>
     ))
     .with("city", () => (
       <>
+        {geometry && (
+          <BlessedSanctuaryBackdrop
+            geometry={geometry}
+            illustrationId={illustrationId}
+            blessingActivating={blessingActivating}
+            blessingDelayMilliseconds={blessingDelayMilliseconds}
+            blessingPhaseDelayMilliseconds={blessingPhaseDelayMilliseconds}
+          />
+        )}
         <ellipse
           transform="translate(2.5 10.5) rotate(-8)"
           rx="19"
@@ -397,8 +726,8 @@ const BoardBuildingPiece = memo(function BoardBuildingPiece({
         <path
           d={CITY_SILHOUETTE_PATH}
           fill={playerColor}
-          stroke="#fff7df"
-          strokeWidth="3.6"
+          stroke={blessed ? "#fffdf2" : "#fff7df"}
+          strokeWidth={blessed ? "4.0" : "3.6"}
           strokeLinejoin="round"
         />
         <path d={CITY_SILHOUETTE_PATH} fill={playerColor} />
@@ -463,8 +792,8 @@ const BoardBuildingPiece = memo(function BoardBuildingPiece({
         <path
           d={CITY_SILHOUETTE_PATH}
           fill="none"
-          stroke="#2f3f36"
-          strokeWidth="1.3"
+          stroke={blessed ? "#5e4216" : "#2f3f36"}
+          strokeWidth={blessed ? "1.25" : "1.3"}
           strokeLinejoin="round"
         />
         <path
@@ -507,6 +836,15 @@ const BoardBuildingPiece = memo(function BoardBuildingPiece({
         >
           {playerLabel}
         </text>
+        {geometry && (
+          <BlessedSanctuaryDome
+            geometry={geometry}
+            illustrationId={illustrationId}
+            blessingActivating={blessingActivating}
+            blessingDelayMilliseconds={blessingDelayMilliseconds}
+            blessingPhaseDelayMilliseconds={blessingPhaseDelayMilliseconds}
+          />
+        )}
       </>
     ))
     .exhaustive();
@@ -600,6 +938,7 @@ const BoardTerrainHex = memo(function BoardTerrainHex({
   tileElevation,
   peekingThisTile,
   fogRevealVeilKey,
+  gildKey,
   hexShake,
   hexTintAnimating,
   tornadoLandingDelayStyle,
@@ -625,6 +964,7 @@ const BoardTerrainHex = memo(function BoardTerrainHex({
   tileElevation: number;
   peekingThisTile: boolean;
   fogRevealVeilKey: string | null;
+  gildKey: string | null;
   hexShake: boolean;
   hexTintAnimating: boolean;
   tornadoLandingDelayStyle?: CSSProperties;
@@ -768,6 +1108,47 @@ const BoardTerrainHex = memo(function BoardTerrainHex({
           <g transform={`translate(${tile.x} ${tile.y})`}>
             <TerrainArtwork terrain="fog" theme={theme} clipPathId={`${illustrationId}-hex-clip`} />
           </g>
+        </g>
+      )}
+      {gildKey !== null && (
+        <g
+          key={gildKey}
+          data-volcano-gilded={tile.id}
+          aria-hidden="true"
+          pointerEvents="none"
+        >
+          <polygon
+            points={points}
+            fill="#ffe26e"
+            className="board-volcano-gild-flash"
+          />
+          <circle
+            cx={tile.x}
+            cy={tile.y}
+            r="28"
+            fill="none"
+            stroke="#f7d05c"
+            strokeWidth="3.6"
+            className="board-volcano-gild-ring"
+            onAnimationEnd={event => {
+              if (event.animationName === "board-volcano-gild-ring") onMotionComplete(gildKey);
+            }}
+          />
+          {VOLCANO_GILD_SPARKLES.map((sparkle, index) => (
+            <g
+              key={index}
+              transform={`translate(${tile.x + sparkle.horizontal} ${tile.y + sparkle.vertical})`}
+            >
+              <path
+                className="board-volcano-gild-sparkle"
+                style={{ animationDelay: `${sparkle.delay}ms` }}
+                d="M0-6 1.7-1.7 6 0 1.7 1.7 0 6-1.7 1.7-6 0-1.7-1.7Z"
+                fill="#fff8cc"
+                stroke="#c78d1c"
+                strokeWidth="0.9"
+              />
+            </g>
+          ))}
         </g>
       )}
       {selectedHighlight && (
@@ -962,6 +1343,8 @@ export const Board = memo(function Board({
   robberTileId,
   pirateTileId,
   tornadoTileId,
+  tornadoRemoved = false,
+  revealTornadoInFog = false,
   routeMode,
   sabotageMode = false,
   lastEruption = null,
@@ -992,10 +1375,12 @@ export const Board = memo(function Board({
   board: BoardState;
   fogRevealHistory?: ReturnType<typeof useFogRevealHistory>;
   boardMotionHistory?: ReturnType<typeof useBoardMotionHistory>;
-  players: Pick<Player, "id" | "name" | "color" | "control">[];
+  players: (Pick<Player, "id" | "name" | "color" | "control"> & { blessed?: boolean })[];
   robberTileId?: string;
   pirateTileId?: string | null;
   tornadoTileId?: string | null;
+  tornadoRemoved?: boolean;
+  revealTornadoInFog?: boolean;
   routeMode?: "road" | "ship" | "move-ship" | null;
   sabotageMode?: boolean;
   lastEruption?: VolcanoEruption | null;
@@ -1007,7 +1392,7 @@ export const Board = memo(function Board({
   legalVertexIds?: string[];
   legalEdgeIds?: string[];
   legalTileIds?: string[];
-  tileSelectionMode?: "setup" | "robber";
+  tileSelectionMode?: "setup" | "robber" | "volcano-gold";
   showBlockedSettlementLocations?: boolean;
   fillBoardWithWater?: boolean;
   producingTileIds?: string[];
@@ -1143,7 +1528,10 @@ export const Board = memo(function Board({
     // which must restart tracking instead of playing reveal animations.
     const replacedMap = board.tiles.some(tile => {
       const previous = terrains.get(tile.id);
-      return previous !== undefined && previous !== tile.terrain && !(previous === "fog" && tile.terrain !== "fog");
+      return previous !== undefined &&
+        previous !== tile.terrain &&
+        !(previous === "fog" && tile.terrain !== "fog") &&
+        !(previous === "volcano" && tile.terrain === "gold");
     }) || board.tiles.length !== terrains.size;
     if (replacedMap) {
       fogRevealState.current.generations = new Map();
@@ -1228,10 +1616,11 @@ export const Board = memo(function Board({
   if (motionReference.current === null) motionReference.current = createBoardMotionTracker();
   const [, setMotionRevision] = useState(0);
   const producingKey = producingTileIds.join(",");
+  const blessedKey = players.filter(player => player.blessed).map(player => player.id).sort().join(",");
   const visibleTornadoTile = tornadoTileId
     ? (() => {
       const tile = tilesById.get(tornadoTileId);
-      return tile && tile.terrain !== "fog" ? tile : undefined;
+      return tile && (revealTornadoInFog || tile.terrain !== "fog") ? tile : undefined;
     })()
     : undefined;
   const hiddenTornadoTileId = !visibleTornadoTile && tornadoTileId
@@ -1259,9 +1648,11 @@ export const Board = memo(function Board({
       tracker.lastTornadoTileId === visibleTornadoTile?.id &&
       tracker.lastHiddenTornadoTileId === hiddenTornadoTileId &&
       tracker.lastRolledNumber === rolledNumber &&
-      tracker.lastProducingKey === producingKey;
+      tracker.lastProducingKey === producingKey &&
+      tracker.lastBlessedKey === blessedKey;
 
     if (!sameInput) {
+      const currentBlessedPlayerIds = new Set(players.filter(player => player.blessed).map(player => player.id));
       const currentBuildings = new Map<string, BuildingSnapshot>();
       for (const vertex of board.vertices) {
         if (vertex.building) {
@@ -1351,7 +1742,8 @@ export const Board = memo(function Board({
           const previousTerrain = tracker.tileTerrains.get(tile.id);
           return previousTerrain !== undefined &&
             previousTerrain !== tile.terrain &&
-            !(previousTerrain === "fog" && tile.terrain !== "fog");
+            !(previousTerrain === "fog" && tile.terrain !== "fog") &&
+            !(previousTerrain === "volcano" && tile.terrain === "gold");
         }) ||
         (totalDestroyedCount > 0 && !sabotageRemoval) ||
         (tornadoMoved && (totalDestroyedCount > 0 || nonTornadoDowngradedCount > 0));
@@ -1360,6 +1752,7 @@ export const Board = memo(function Board({
         tracker.version++;
         tracker.newSettlements.clear();
         tracker.upgradedCities.clear();
+        tracker.gildedTiles.clear();
         tracker.newRoads.clear();
         tracker.newShips.clear();
         tracker.movedShips.clear();
@@ -1378,8 +1771,31 @@ export const Board = memo(function Board({
         tracker.blockedRollGeneration = null;
         tracker.harvestBursts = [];
         tracker.sabotageBursts = [];
+        tracker.blessingBursts = [];
         tracker.completedKeys.clear();
       } else {
+        for (const tile of board.tiles) {
+          if (tracker.tileTerrains.get(tile.id) === "volcano" && tile.terrain === "gold") {
+            tracker.gildedTiles.set(tile.id, ++tracker.generation);
+          }
+        }
+        const pendingBlessingBursts = tracker.blessingBursts.filter(burst => !tracker.completedKeys.has(burst.key));
+        const newlyBlessedPlayerIds = [...currentBlessedPlayerIds].filter(id => !tracker.blessedPlayerIds.has(id));
+        if (newlyBlessedPlayerIds.length > 0) {
+          const blessingGeneration = ++tracker.generation;
+          let burstIndex = 0;
+          for (const vertex of board.vertices) {
+            if (!vertex.building || !newlyBlessedPlayerIds.includes(vertex.building.playerId)) continue;
+            pendingBlessingBursts.push({
+              key: `${tracker.version}:blessing:${blessingGeneration}:${vertex.id}`,
+              vertexId: vertex.id,
+              horizontal: vertex.x,
+              vertical: vertex.y,
+              index: burstIndex++,
+            });
+          }
+        }
+        tracker.blessingBursts = pendingBlessingBursts;
         for (const [vertexId, current] of currentBuildings) {
           const previous = tracker.buildings.get(vertexId);
           if (!previous && current.kind === "settlement") {
@@ -1502,9 +1918,11 @@ export const Board = memo(function Board({
             const adjacentFogTiles = previousTile
               ? adjacentTiles(board, previousTile).filter(tile => tile.terrain === "fog")
               : [];
-            const destinationFogTile = exactFogTile ?? (adjacentFogTiles.length > 0
-              ? adjacentFogTiles[hashText(`${tracker.lastTornadoTileId}:${exitGeneration}`) % adjacentFogTiles.length]
-              : undefined);
+            const destinationFogTile = tornadoRemoved
+              ? undefined
+              : exactFogTile ?? (adjacentFogTiles.length > 0
+                ? adjacentFogTiles[hashText(`${tracker.lastTornadoTileId}:${exitGeneration}`) % adjacentFogTiles.length]
+                : undefined);
             const fogCoordinate = destinationFogTile
               ? currentTileCoordinates.get(destinationFogTile.id)
               : undefined;
@@ -1587,12 +2005,12 @@ export const Board = memo(function Board({
             mirrored: tracker.tornadoLanding?.mirrored ?? Boolean(tracker.tornadoTouchdown?.mirrored),
           }
           : null;
-        if (tornadoLanded && visibleTornadoTile && tracker.tornadoLanding) {
+        if (tornadoLanded && visibleTornadoTile && visibleTornadoTile.terrain !== "fog" && tracker.tornadoLanding) {
           const sparedVertices: TornadoSparedVertex[] = [];
           for (const vertexId of visibleTornadoTile.vertexIds) {
             const previous = tracker.buildings.get(vertexId);
             const current = currentBuildings.get(vertexId);
-            if (previous?.kind === "settlement" && current?.kind === "settlement" && previous.playerId === current.playerId) {
+            if (previous && current && previous.kind === current.kind && previous.playerId === current.playerId) {
               sparedVertices.push({
                 key: `${tracker.version}:tornado-spared:${++tracker.generation}:${vertexId}`,
                 vertexId,
@@ -1732,6 +2150,12 @@ export const Board = memo(function Board({
         }
 
         if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+          for (const burst of tracker.blessingBursts) {
+            tracker.completedKeys.add(burst.key);
+          }
+          for (const [tileId, gildGeneration] of tracker.gildedTiles) {
+            tracker.completedKeys.add(`${tracker.version}:volcano-gild:${tileId}:${gildGeneration}`);
+          }
           if (tornadoLanded) {
             const landingGeneration = tracker.tornadoLanding?.generation ??
               tracker.tornadoTravel?.generation ??
@@ -1821,6 +2245,8 @@ export const Board = memo(function Board({
       tracker.lastRolledNumber = rolledNumber;
       tracker.lastProducingKey = producingKey;
       tracker.lastEruptionId = lastEruption?.id ?? null;
+      tracker.lastBlessedKey = blessedKey;
+      tracker.blessedPlayerIds = currentBlessedPlayerIds;
       tracker.buildings = currentBuildings;
       tracker.edges = currentEdges;
       tracker.visiblePortEdgeIds = currentVisiblePortEdgeIds;
@@ -1829,7 +2255,7 @@ export const Board = memo(function Board({
     }
 
     return tracker;
-  }, [board, robberTileId, pirateTileId, visibleTornadoTile, hiddenTornadoTileId, rolledNumber, producingKey, lastEruption]);
+  }, [board, players, robberTileId, pirateTileId, visibleTornadoTile, hiddenTornadoTileId, tornadoRemoved, rolledNumber, producingKey, blessedKey, lastEruption, revealTornadoInFog]);
   const isMotionActive = (key: string | null): key is string =>
     key !== null && !boardMotion.completedKeys.has(key);
   const blockedRollKey = boardMotion.blockedRollGeneration === null
@@ -1838,6 +2264,8 @@ export const Board = memo(function Board({
   const blockedRollActive = isMotionActive(blockedRollKey);
   const activeHarvestBursts = boardMotion.harvestBursts.filter(burst => isMotionActive(burst.key));
   const activeSabotageBursts = boardMotion.sabotageBursts.filter(burst => isMotionActive(burst.key));
+  const activeBlessingBursts = boardMotion.blessingBursts.filter(burst => isMotionActive(burst.key));
+  const blessingBurstByVertexId = new Map(activeBlessingBursts.map(burst => [burst.vertexId, burst]));
   const tornadoTravel = boardMotion.tornadoTravel;
   const tornadoTravelKey = tornadoTravel === null
     ? null
@@ -1935,6 +2363,10 @@ export const Board = memo(function Board({
       timeoutMs: burst.tornado
         ? burst.tornado.impactDelay + 20 + burst.tornado.order * 35 + 18 + TORNADO_BURST_LIFETIME + 1500
         : 2500,
+    })),
+    ...activeBlessingBursts.map(burst => ({
+      key: burst.key,
+      timeoutMs: Math.min(burst.index, 6) * 55 + 1800,
     })),
   ];
   const completeActiveTornadoAndSabotageMotions = useEffectEvent(() => {
@@ -2141,7 +2573,7 @@ export const Board = memo(function Board({
         probability,
       });
     if (tile.terrain !== "fog" && robberTileId === tile.id) description = translateText("{description}, blocked by the robber", { description });
-    if (tile.terrain !== "fog" && tile.terrain !== "sea" && tornadoTileId === tile.id) description = translateText("{description}, blocked by the tornado", { description });
+    if (tornadoTileId === tile.id && (tile.terrain === "fog" ? revealTornadoInFog : tile.terrain !== "sea")) description = translateText("{description}, blocked by the tornado", { description });
     if (tile.terrain !== "fog" && producingTileIds.includes(tile.id)) description = translateText("{description}, produced resources this roll", { description });
     return description;
   }
@@ -2369,6 +2801,40 @@ export const Board = memo(function Board({
                 <stop offset="70%" stopColor="#d9380c" stopOpacity="0.72" />
                 <stop offset="100%" stopColor="#4f1408" stopOpacity="0" />
               </radialGradient>
+              <radialGradient id={`${illustrationId}-blessed-backdrop`} cx="50%" cy="50%" r="50%">
+                <stop offset="0%" stopColor="#ffffff" stopOpacity="0.88" />
+                <stop offset="45%" stopColor="#fff3c4" stopOpacity="0.42" />
+                <stop offset="78%" stopColor="#e6f5ff" stopOpacity="0.16" />
+                <stop offset="100%" stopColor="#e6f5ff" stopOpacity="0" />
+              </radialGradient>
+              <linearGradient id={`${illustrationId}-blessed-glass`} x1="20%" y1="0%" x2="80%" y2="100%">
+                <stop offset="0%" stopColor="#ffffff" stopOpacity="0.18" />
+                <stop offset="28%" stopColor="#fffaf0" stopOpacity="0" />
+                <stop offset="76%" stopColor="#ffea9e" stopOpacity="0.03" />
+                <stop offset="100%" stopColor="#ffe794" stopOpacity="0.16" />
+              </linearGradient>
+              <linearGradient id={`${illustrationId}-blessed-sheen`} x1="0%" y1="0%" x2="100%" y2="0%">
+                <stop offset="0%" stopColor="#ffffff" stopOpacity="0" />
+                <stop offset="50%" stopColor="#ffffff" stopOpacity="0.72" />
+                <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
+              </linearGradient>
+              <radialGradient id={`${illustrationId}-blessed-flare`} cx="50%" cy="50%" r="50%">
+                <stop offset="0%" stopColor="#ffffff" stopOpacity="0.96" />
+                <stop offset="45%" stopColor="#fff3b0" stopOpacity="0.58" />
+                <stop offset="100%" stopColor="#ffd244" stopOpacity="0" />
+              </radialGradient>
+              <linearGradient id={`${illustrationId}-blessing-beam`} x1="0%" y1="0%" x2="0%" y2="100%">
+                <stop offset="0%" stopColor="#ffffff" stopOpacity="0.08" />
+                <stop offset="35%" stopColor="#fffce8" stopOpacity="0.75" />
+                <stop offset="82%" stopColor="#ffe680" stopOpacity="0.42" />
+                <stop offset="100%" stopColor="#ffd244" stopOpacity="0" />
+              </linearGradient>
+              <clipPath id={`${illustrationId}-blessed-dome-clip-settlement`}>
+                <path d={SETTLEMENT_SANCTUARY_DOME_PATH} />
+              </clipPath>
+              <clipPath id={`${illustrationId}-blessed-dome-clip-city`}>
+                <path d={CITY_SANCTUARY_DOME_PATH} />
+              </clipPath>
               <clipPath id={`${illustrationId}-hex-clip`}>
                 <path d={HEX_ARTWORK_CLIP_PATH} />
               </clipPath>
@@ -2503,6 +2969,11 @@ export const Board = memo(function Board({
                 : null;
               const hexShake = !raised && tornadoShakeActive && tornadoLanding?.tileId === tile.id;
               const hexTintAnimating = tornadoTintActive && tornadoLanding?.tileId === tile.id;
+              const rawGildGeneration = boardMotion.gildedTiles.get(tile.id);
+              const rawGildKey = rawGildGeneration === undefined
+                ? null
+                : `${boardMotion.version}:volcano-gild:${tile.id}:${rawGildGeneration}`;
+              const gildKey = isMotionActive(rawGildKey) ? rawGildKey : null;
               return (
                 <BoardTerrainHex
                   key={tile.id}
@@ -2518,11 +2989,12 @@ export const Board = memo(function Board({
                   tileElevation={tileElevation}
                   peekingThisTile={peekingThisTile}
                   fogRevealVeilKey={activeVeilKey}
+                  gildKey={gildKey}
                   hexShake={hexShake}
                   hexTintAnimating={hexTintAnimating}
                   tornadoLandingDelayStyle={hexShake || hexTintAnimating ? tornadoLandingDelayStyle : undefined}
                   robberHere={tile.terrain !== "fog" && robberTileId === tile.id}
-                  tornadoHere={tile.terrain !== "fog" && tornadoTileId === tile.id}
+                  tornadoHere={(revealTornadoInFog || tile.terrain !== "fog") && tornadoTileId === tile.id}
                   selectedHighlight={selectedId === tile.id && !legalTiles.has(tile.id)}
                   blockedShake={blocked && blockedRollActive}
                   illustrationId={illustrationId}
@@ -2731,18 +3203,24 @@ export const Board = memo(function Board({
                     {...targetProperties(
                       "tile",
                       tile.id,
-                      tileSelectionMode === "setup" ? translateText("Choose starting cell at {location}", { location: tile.id }) : tile.terrain === "sea" ? translateText("Move pirate to sea") : translateText(tile.number === null ? "Move robber to {resource}" : "Move robber to {resource} {number}", {
-                        resource: terrainResourceName(tile.terrain), number: tile.number ?? "",
-                      }),
+                      tileSelectionMode === "setup"
+                        ? translateText("Choose starting cell at {location}", { location: tile.id })
+                        : tileSelectionMode === "volcano-gold"
+                          ? translateText(tile.number === null ? "Turn volcano into gold" : "Turn volcano {number} into gold", { number: tile.number ?? "" })
+                          : tile.terrain === "sea"
+                            ? translateText("Move pirate to sea")
+                            : translateText(tile.number === null ? "Move robber to {resource}" : "Move robber to {resource} {number}", {
+                              resource: terrainResourceName(tile.terrain), number: tile.number ?? "",
+                            }),
                     )}
                   >
                     <polygon points={points} fill="transparent" />
                     <polygon
                       points={points}
                       transform={raisedTileIds.has(tile.id) ? `translate(0 ${-tileElevation})` : undefined}
-                      fill={highlighted ? "#fff5cb" : "transparent"}
-                      fillOpacity={highlighted ? "0.2" : "1"}
-                      stroke={highlighted ? "#553e20" : "#fff4d4"}
+                      fill={tileSelectionMode === "volcano-gold" ? (highlighted ? "#ffe375" : "#fff2b3") : highlighted ? "#fff5cb" : "transparent"}
+                      fillOpacity={tileSelectionMode === "volcano-gold" ? (highlighted ? "0.28" : "0.1") : highlighted ? "0.2" : "1"}
+                      stroke={tileSelectionMode === "volcano-gold" ? (highlighted ? "#7a520d" : "#f2c249") : (highlighted ? "#553e20" : "#fff4d4")}
                       strokeWidth={highlighted ? "5" : "2.5"}
                       strokeDasharray={highlighted ? undefined : "5 5"}
                       strokeLinejoin="round"
@@ -3044,10 +3522,13 @@ export const Board = memo(function Board({
                 const cityRingActive = isMotionActive(cityRingKey);
                 const pendingDowngrade = !city ? pendingDowngradeByVertexId.get(vertex.id) : undefined;
                 const pendingSpared = !city && !pendingDowngrade ? sparedByVertexId.get(vertex.id) : undefined;
+                const blessingBurst = blessingBurstByVertexId.get(vertex.id);
+                const blessed = player.blessed === true;
                 return (
                   <g
                     key={vertex.id}
                     pointerEvents="none"
+                    data-blessed={blessed ? "true" : undefined}
                   >
                     {pendingSpared && (
                       <circle
@@ -3103,14 +3584,18 @@ export const Board = memo(function Board({
                             ? "board-tornado-downgrade-reveal"
                             : pendingSpared
                               ? "board-tornado-spared-shake"
-                              : undefined}
+                              : blessingBurst
+                                ? "board-blessing-building-pulse"
+                                : undefined}
                       style={cityUpgradeActive || settlementEnterActive
                         ? { transformOrigin: `${vertex.x}px ${vertex.y}px` }
                         : pendingDowngrade
                           ? ({ transformOrigin: `${vertex.x}px ${vertex.y}px`, "--shatter-delay": `${pendingDowngrade.impactDelay + pendingDowngrade.pieceDelay + TORNADO_SHATTER_DELAY}ms` } as CSSProperties)
                           : pendingSpared
                             ? ({ transformOrigin: `${vertex.x}px ${vertex.y}px`, "--spared-delay": `${pendingSpared.impactDelay + 60}ms` } as CSSProperties)
-                            : undefined}
+                            : blessingBurst
+                              ? ({ transformOrigin: `${vertex.x}px ${vertex.y}px`, "--blessing-delay": `${Math.min(blessingBurst.index, 6) * 55}ms` } as CSSProperties)
+                              : undefined}
                       onAnimationEnd={event => {
                         if (settlementEnterKey && event.animationName === "board-settlement-drop") completeMotionKey(settlementEnterKey);
                         if (cityUpgradeKey && event.animationName === "board-city-upgrade") completeMotionKey(cityUpgradeKey);
@@ -3120,7 +3605,9 @@ export const Board = memo(function Board({
                       <g
                         transform={`translate(${vertex.x} ${vertex.y})`}
                         role="img"
-                        aria-label={translateText("{player}'s {piece} at {location}", { player: player.name, piece: pieceName(language, building.kind), location: vertex.id })}
+                        aria-label={blessed
+                          ? translateText("{player}'s blessed {piece} at {location}", { player: player.name, piece: pieceName(language, building.kind), location: vertex.id })
+                          : translateText("{player}'s {piece} at {location}", { player: player.name, piece: pieceName(language, building.kind), location: vertex.id })}
                       >
                         <BoardBuildingPiece
                           kind={building.kind}
@@ -3132,12 +3619,82 @@ export const Board = memo(function Board({
                             ) + 1,
                           )}
                           selected={selectedId === vertex.id}
+                          blessed={blessed}
+                          illustrationId={illustrationId}
+                          blessingActivating={Boolean(blessingBurst)}
+                          blessingDelayMilliseconds={blessingBurst ? Math.min(blessingBurst.index, 6) * 55 : 0}
+                          blessingPhaseDelayMilliseconds={-(hashText(vertex.id) % 4000)}
                         />
                       </g>
                     </g>
                   </g>
                 );
               })}
+
+            {activeBlessingBursts.map(burst => {
+              const delayMilliseconds = Math.min(burst.index, 6) * 55;
+              return (
+                <g
+                  key={burst.key}
+                  transform={`translate(${burst.horizontal} ${burst.vertical})`}
+                  pointerEvents="none"
+                  aria-hidden="true"
+                  data-blessing-activation={burst.vertexId}
+                >
+                  <polygon
+                    className="board-blessing-beam"
+                    points="-10,-46 10,-46 22,14 -22,14"
+                    fill={`url(#${illustrationId}-blessing-beam)`}
+                    style={{ animationDelay: `${delayMilliseconds}ms` }}
+                  />
+                  <circle
+                    className="board-blessing-glow"
+                    r="22"
+                    fill={`url(#${illustrationId}-blessed-flare)`}
+                    style={{ animationDelay: `${delayMilliseconds}ms` }}
+                    onAnimationEnd={event => {
+                      if (event.animationName === "board-blessing-glow") completeMotionKey(burst.key);
+                    }}
+                  />
+                  <ellipse
+                    className="board-blessing-ring"
+                    cy="9.5"
+                    rx="16"
+                    ry="5"
+                    fill="none"
+                    stroke="#ffd244"
+                    strokeWidth="2.4"
+                    style={{ animationDelay: `${delayMilliseconds + 100}ms` }}
+                  />
+                  <ellipse
+                    className="board-blessing-ring board-blessing-ring-secondary"
+                    cy="9.5"
+                    rx="14"
+                    ry="4.4"
+                    fill="none"
+                    stroke="#fffef2"
+                    strokeWidth="1.6"
+                    style={{ animationDelay: `${delayMilliseconds + 240}ms` }}
+                  />
+                  {BLESSING_SPARKLE_OFFSETS.map((sparkle, index) => (
+                    <g
+                      key={index}
+                      transform={`translate(${sparkle.horizontal} ${sparkle.vertical}) scale(${sparkle.size})`}
+                    >
+                      <path
+                        className="board-blessing-sparkle"
+                        style={{ animationDelay: `${delayMilliseconds + 260 + sparkle.delay}ms` }}
+                        d={WINGED_STAR_CORE_PATH}
+                        fill="#fffef5"
+                        stroke="#ae7310"
+                        strokeWidth="0.7"
+                        strokeLinejoin="round"
+                      />
+                    </g>
+                  ))}
+                </g>
+              );
+            })}
 
             {board.tiles.filter(tile => tile.id === pirateTileId && tile.terrain === "sea").map(tile => {
               const pirateTravel = boardMotion.pirateTravel;
@@ -4025,14 +4582,16 @@ export const Board = memo(function Board({
                     <g
                       transform={`translate(${tokenX} ${tokenY})`}
                       role="img"
-                      aria-label={translateText(visibleTornadoTile.terrain === "sea"
-                        ? "Tornado on sea; corners and routes at risk"
-                        : visibleTornadoTile.number === null
-                          ? "Tornado on {resource}; production blocked"
-                          : "Tornado on {resource} {number}; production blocked", {
-                          resource: terrainResourceName(visibleTornadoTile.terrain),
-                          number: visibleTornadoTile.number ?? "",
-                        })}
+                      aria-label={visibleTornadoTile.terrain === "fog"
+                        ? translateText("Tornado in fog; location revealed")
+                        : translateText(visibleTornadoTile.terrain === "sea"
+                          ? "Tornado on sea; corners and routes at risk"
+                          : visibleTornadoTile.number === null
+                            ? "Tornado on {resource}; production blocked"
+                            : "Tornado on {resource} {number}; production blocked", {
+                            resource: terrainResourceName(visibleTornadoTile.terrain),
+                            number: visibleTornadoTile.number ?? "",
+                          })}
                     >
                       <g className={hasEnterTravel ? "board-tornado-enter-fade" : undefined}>
                         <TornadoToken

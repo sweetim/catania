@@ -1,6 +1,6 @@
 import { match } from "ts-pattern";
 import { adjacentTiles, createBoard, edgeTiles, getBoardIndex, isLand, isPortRevealed, isResource, pirateStartTileId, randomInteger, relocateFoggyWorldPorts, secureRandom, shuffle, tornadoStartTileId, underlyingTerrain } from "./board";
-import { isCustomMapConfig, isCustomSabotageEnabled, isCustomTornadoEnabled, isFogBoard, isGameVariant, isSeafarers, isVictoryPointsToWin, normalizeCustomMapConfig } from "./types";
+import { hasDisasterHazards, isCustomMapConfig, isCustomRevealTornadoEnabled, isCustomSabotageEnabled, isCustomTornadoEnabled, isFogBoard, isGameVariant, isSeafarers, isVictoryPointsToWin, normalizeCustomMapConfig } from "./types";
 import { GameError } from "./messages";
 import type { GameMessage } from "./messages";
 import type { Board, CustomMapConfig, DevelopmentKind, Edge, ExplorationResumePhase, FogDiscovery, GameAction, GamePhase, GameState, GameVariant, Player, Resource, Resources, Tile, Vertex } from "./types";
@@ -156,6 +156,18 @@ function clonePhase(phase: GamePhase): GamePhase {
       remaining: roadBuildingPhase.remaining,
       returnPhase: roadBuildingPhase.returnPhase,
     }))
+    .with({ type: "volcano-gold" }, volcanoGoldPhase => ({
+      type: "volcano-gold" as const,
+      returnPhase: volcanoGoldPhase.returnPhase,
+      ...(volcanoGoldPhase.pendingVolcanoGold
+        ? {
+          pendingVolcanoGold: {
+            card: { ...volcanoGoldPhase.pendingVolcanoGold.card },
+            cardIndex: volcanoGoldPhase.pendingVolcanoGold.cardIndex,
+          },
+        }
+        : {}),
+    }))
     .with({ type: "finished" }, () => ({ type: "finished" as const }))
     .exhaustive();
 }
@@ -187,6 +199,9 @@ function cloneGameState(original: GameState): GameState {
     victoryPointsToWin: original.victoryPointsToWin,
     ...(original.sabotageEnabled !== undefined ? { sabotageEnabled: original.sabotageEnabled } : {}),
     ...(original.tornadoEnabled !== undefined ? { tornadoEnabled: original.tornadoEnabled } : {}),
+    ...(original.tornadoRemoved !== undefined ? { tornadoRemoved: original.tornadoRemoved } : {}),
+    ...(original.startingVolcanoCount !== undefined ? { startingVolcanoCount: original.startingVolcanoCount } : {}),
+    ...(original.revealTornadoLocation !== undefined ? { revealTornadoLocation: original.revealTornadoLocation } : {}),
     ...(original.tornadoTileId !== undefined ? { tornadoTileId: original.tornadoTileId } : {}),
     board: cloneBoard(original.board),
     players: original.players.map(player => ({
@@ -246,19 +261,24 @@ export function createGame(profiles: Pick<Player, "name" | "color" | "control">[
   requireRule(new Set(profiles.map(profile => profile.color)).size === profiles.length, "Choose a different color for each player.");
   const players = shuffle(profiles.map((profile, index): Player => ({
     id: `player-${index + 1}`, name: profile.name.trim(), color: profile.color, control: profile.control,
-    resources: emptyResources(), developmentCards: [], knightsPlayed: 0, sabotagesPlayed: 0,
+    resources: emptyResources(), developmentCards: [], knightsPlayed: 0, sabotagesPlayed: 0, blessed: false, disasterLosses: 0,
   })), random);
 
   const board = selectedBoard ? cloneBoard(selectedBoard) : createBoard(random, variant, normalizedCustomMapConfig);
   const sabotageEnabled = variant === "custom-world" && isCustomSabotageEnabled(normalizedCustomMapConfig);
   const tornadoEnabled = variant === "custom-world" && isCustomTornadoEnabled(normalizedCustomMapConfig);
+  const revealTornadoLocation = tornadoEnabled && isFogBoard(board) && isCustomRevealTornadoEnabled(normalizedCustomMapConfig);
+  const volcanoCount = board.tiles.filter(tile => tile.terrain === "volcano").length +
+    Object.values(board.fogDiscoveriesByTileId ?? {}).filter(discovery => discovery.terrain === "volcano").length;
+  const hasVolcanoes = variant === "volcano-islands" || volcanoCount > 0;
+  const disastersEnabled = hasVolcanoes || tornadoEnabled;
   const developmentDeck = shuffle<DevelopmentKind>([
     ...Array<DevelopmentKind>(14).fill("knight"), ...Array<DevelopmentKind>(5).fill("victory-point"),
     "road-building", "road-building", "year-of-plenty", "year-of-plenty", "monopoly", "monopoly",
+    ...(disastersEnabled ? ["blessing" as const, "blessing" as const] : []),
+    ...(tornadoEnabled ? ["calm-storm" as const] : []),
+    ...Array<DevelopmentKind>(volcanoCount).fill("gild-volcano"),
   ], random);
-  const hasVolcanoes = variant === "volcano-islands" ||
-    board.tiles.some(tile => tile.terrain === "volcano") ||
-    Object.values(board.fogDiscoveriesByTileId ?? {}).some(discovery => discovery.terrain === "volcano");
   return {
     variant, victoryPointsToWin, ...(sabotageEnabled ? { sabotageEnabled: true } : {}), board, players, bank: { wood: 19, brick: 19, wool: 19, grain: 19, ore: 19 }, developmentDeck,
     activePlayerId: players[0]!.id, phase: isFogBoard(board) ? { type: "setup-reveal" } : { type: "setup-settlement" }, setupIndex: 0,
@@ -266,9 +286,10 @@ export function createGame(profiles: Pick<Player, "name" | "color" | "control">[
     ...(variant === "four-islands" ? { startingIslandIds: Object.fromEntries(players.map(player => [player.id, []])) } : {}),
     turnNumber: 0, dice: null, diceRollTotals: Array.from({ length: 11 }, () => 0), robberTileId: board.tiles.find(tile => tile.terrain === "desert")?.id ?? "",
     pirateTileId: pirateStartTileId(board, random),
-    ...(tornadoEnabled ? { tornadoEnabled: true, tornadoTileId: tornadoStartTileId(board, random) } : {}),
+    ...(tornadoEnabled ? { tornadoEnabled: true, tornadoTileId: tornadoStartTileId(board, random), ...(revealTornadoLocation ? { revealTornadoLocation: true } : {}) } : {}),
+    ...(volcanoCount > 0 ? { startingVolcanoCount: volcanoCount } : {}),
     shipMoved: false, shipsBuiltThisTurn: [],
-    awards: { longestRoad: null, largestArmy: null, ...(sabotageEnabled ? { masterSaboteur: null } : {}) }, winnerId: null,
+    awards: { longestRoad: null, largestArmy: null, ...(sabotageEnabled ? { masterSaboteur: null } : {}), ...(disastersEnabled ? { disasterSurvivor: null } : {}) }, winnerId: null,
     log: [{ key: "{player} begins the first settlement placement.", parameters: { player: players[0]!.name } }], thefts: [], monopolies: [],
     ...(hasVolcanoes ? { lastEruption: null } : {}),
     trade: null, computerTradeRequested: false, developmentPlayed: false,
@@ -279,12 +300,13 @@ type PlacementState = Pick<GameState, "board" | "activePlayerId" | "phase"> & {
   players: Pick<Player, "id">[];
   pirateTileId?: string | null;
   tornadoTileId?: string | null;
+  revealTornadoLocation?: boolean;
 };
 
-function visibleTornadoTileId(state: Pick<PlacementState, "board" | "tornadoTileId">): string | null {
+function visibleTornadoTileId(state: Pick<PlacementState, "board" | "tornadoTileId" | "revealTornadoLocation">): string | null {
   if (!state.tornadoTileId) return null;
   const tile = getBoardIndex(state.board).tilesById.get(state.tornadoTileId);
-  return tile && tile.terrain !== "fog" ? tile.id : null;
+  return tile && (state.revealTornadoLocation || tile.terrain !== "fog") ? tile.id : null;
 }
 
 function pieceCount(state: Pick<GameState, "board">, playerId: string, kind: "road" | "ship" | "settlement" | "city"): number {
@@ -460,7 +482,7 @@ function isEdgeMovableShip(
   });
 }
 
-export function movableShipEdges(state: Pick<GameState, "board" | "activePlayerId" | "phase" | "pirateTileId" | "shipMoved" | "shipsBuiltThisTurn"> & { tornadoTileId?: string | null }, playerId: string): string[] {
+export function movableShipEdges(state: Pick<GameState, "board" | "activePlayerId" | "phase" | "pirateTileId" | "shipMoved" | "shipsBuiltThisTurn"> & { tornadoTileId?: string | null; revealTornadoLocation?: boolean }, playerId: string): string[] {
   if (state.phase.type !== "actions" || state.activePlayerId !== playerId || state.shipMoved) return [];
   const blockedTornadoTileId = visibleTornadoTileId(state);
   const result: string[] = [];
@@ -521,6 +543,12 @@ export function legalRobberOrPirateTiles(state: Pick<GameState, "board" | "varia
     .filter(tile => tile.id !== state.tornadoTileId && tile.terrain !== "fog" && (tile.terrain === "sea"
       ? isSeafarers(state.variant) && tile.id !== state.pirateTileId
       : tile.terrain !== "volcano" && tile.id !== state.robberTileId))
+    .map(tile => tile.id);
+}
+
+export function legalVolcanoGoldTiles(state: Pick<GameState, "board">): string[] {
+  return state.board.tiles
+    .filter(tile => tile.terrain === "volcano")
     .map(tile => tile.id);
 }
 
@@ -852,7 +880,7 @@ export function getLongestRoadLength(state: Pick<GameState, "board">, playerId: 
 }
 
 export function getPublicScore(state: GameState, playerId: string): {
-  public: number; settlements: number; cities: number; longestRoad: number; largestArmy: number; masterSaboteur?: number; islands?: number;
+  public: number; settlements: number; cities: number; longestRoad: number; largestArmy: number; masterSaboteur?: number; disasterSurvivor?: number; islands?: number;
 } {
   playerFor(state, playerId);
   const index = getBoardIndex(state.board);
@@ -861,6 +889,7 @@ export function getPublicScore(state: GameState, playerId: string): {
   const longestRoad = state.awards.longestRoad === playerId ? 2 : 0;
   const largestArmy = state.awards.largestArmy === playerId ? 2 : 0;
   const masterSaboteur = state.awards.masterSaboteur === playerId ? 2 : 0;
+  const disasterSurvivor = state.awards.disasterSurvivor === playerId ? 3 : 0;
   let islands = 0;
   if (state.variant === "seafarers" || state.variant === "four-islands") {
     const settledIslands = new Set<string>();
@@ -875,9 +904,10 @@ export function getPublicScore(state: GameState, playerId: string): {
     }
     islands = settledIslands.size * 2;
   }
-  const publicPoints = settlements + cities + longestRoad + largestArmy + masterSaboteur + islands;
+  const publicPoints = settlements + cities + longestRoad + largestArmy + masterSaboteur + disasterSurvivor + islands;
   return { public: publicPoints, settlements, cities, longestRoad, largestArmy,
     ...(state.sabotageEnabled ? { masterSaboteur } : {}),
+    ...(hasDisasterHazards(state) ? { disasterSurvivor } : {}),
     ...(isSeafarers(state.variant) ? { islands } : {}) };
 }
 
@@ -887,10 +917,13 @@ export function getScore(state: GameState, playerId: string): ReturnType<typeof 
   return { ...score, total: score.public + hidden, hidden };
 }
 
-function updateAwards(state: GameState, recomputeLongestRoad: boolean): void {
-  const awards: ("longestRoad" | "largestArmy" | "masterSaboteur")[] = recomputeLongestRoad
-    ? (state.sabotageEnabled ? ["longestRoad", "largestArmy", "masterSaboteur"] : ["longestRoad", "largestArmy"])
-    : (state.sabotageEnabled ? ["largestArmy", "masterSaboteur"] : ["largestArmy"]);
+function updateAwards(state: GameState, recomputeLongestRoad = true): void {
+  const awards: ("longestRoad" | "largestArmy" | "masterSaboteur" | "disasterSurvivor")[] = [
+    ...(recomputeLongestRoad ? ["longestRoad" as const] : []),
+    "largestArmy",
+    ...(state.sabotageEnabled ? ["masterSaboteur" as const] : []),
+    ...(hasDisasterHazards(state) ? ["disasterSurvivor" as const] : []),
+  ];
   for (const award of awards) {
     const values = state.players.map(player => ({
       id: player.id,
@@ -898,6 +931,7 @@ function updateAwards(state: GameState, recomputeLongestRoad: boolean): void {
         .with("longestRoad", () => getLongestRoadLength(state, player.id))
         .with("largestArmy", () => player.knightsPlayed)
         .with("masterSaboteur", () => player.sabotagesPlayed)
+        .with("disasterSurvivor", () => player.disasterLosses)
         .exhaustive(),
     }));
     const maximum = Math.max(...values.map(player => player.value));
@@ -910,6 +944,7 @@ function updateAwards(state: GameState, recomputeLongestRoad: boolean): void {
         .with("longestRoad", () => isSeafarers(state.variant) ? "Longest Route" : "Longest Road")
         .with("largestArmy", () => "Largest Army")
         .with("masterSaboteur", () => "Master Saboteur")
+        .with("disasterSurvivor", () => "Disaster Survivor")
         .exhaustive();
       state.log.push(state.awards[award]
         ? { key: "{player} takes {award}.", parameters: { player: playerFor(state, state.awards[award]!).name, award: label } }
@@ -977,6 +1012,7 @@ function produce(state: GameState, number: number, random: () => number): Record
       const struckVertexSet = new Set(struckVertexIds);
       const strikes: NonNullable<GameState["lastEruption"]>["strikes"] = [];
       const destroyedRoads: NonNullable<GameState["lastEruption"]>["destroyedRoads"] = [];
+      const protectedRoadEdgeIds = new Set<string>();
       for (const struckVertexId of struckVertexIds) {
         const struckVertex = index.verticesById.get(struckVertexId)!;
         let affectedPlayerId: string | null = null;
@@ -984,15 +1020,25 @@ function produce(state: GameState, number: number, random: () => number): Record
         if (struckVertex.building) {
           affectedPlayerId = struckVertex.building.playerId;
           const victim = playerFor(state, affectedPlayerId);
-          if (struckVertex.building.kind === "city") {
+          if (victim.blessed) {
+            effect = "spared";
+            state.log.push({
+              key: struckVertex.building.kind === "city"
+                ? "Blessing protects {victim}'s city from the volcano eruption."
+                : "Blessing protects {victim}'s settlement from the volcano eruption.",
+              parameters: { victim: victim.name },
+            });
+          } else if (struckVertex.building.kind === "city") {
             struckVertex.building = { playerId: affectedPlayerId, kind: "settlement" };
             effect = "downgraded";
+            victim.disasterLosses++;
             state.log.push({ key: "Volcano eruption reduces {victim}'s city to a settlement.", parameters: { victim: victim.name } });
           } else {
             const totalBuildings = pieceCount(state, affectedPlayerId, "settlement") + pieceCount(state, affectedPlayerId, "city");
             if (totalBuildings >= 2) {
               struckVertex.building = null;
               effect = "destroyed";
+              victim.disasterLosses++;
               state.log.push({ key: "Volcano eruption destroys {victim}'s settlement.", parameters: { victim: victim.name } });
             } else {
               effect = "spared";
@@ -1005,13 +1051,21 @@ function produce(state: GameState, number: number, random: () => number): Record
           const edge = index.edgesById.get(edgeId);
           if (!edge || edge.playerId === null || edge.kind === "ship") continue;
           const victim = playerFor(state, edge.playerId);
+          if (victim.blessed) {
+            if (!protectedRoadEdgeIds.has(edge.id)) {
+              protectedRoadEdgeIds.add(edge.id);
+              state.log.push({ key: "Blessing protects {victim}'s road from the volcano eruption.", parameters: { victim: victim.name } });
+            }
+            continue;
+          }
           destroyedRoads.push({ edgeId: edge.id, playerId: edge.playerId });
           edge.playerId = null;
           delete edge.kind;
+          victim.disasterLosses++;
           state.log.push({ key: "Volcano eruption destroys {victim}'s road.", parameters: { victim: victim.name } });
         }
       }
-      if (strikes.every(strike => strike.effect === "none") && destroyedRoads.length === 0) {
+      if (strikes.every(strike => strike.effect === "none") && destroyedRoads.length === 0 && protectedRoadEdgeIds.size === 0) {
         state.log.push({ key: "A volcano erupts harmlessly." });
       }
       state.lastEruption = {
@@ -1120,8 +1174,9 @@ function exploreFog(state: GameState, playerId: string, edgeId: string): void {
 }
 
 function moveTornado(state: GameState, random: () => number): void {
+  if (state.tornadoRemoved || !state.tornadoTileId) return;
   const index = getBoardIndex(state.board);
-  const current = state.tornadoTileId ? index.tilesById.get(state.tornadoTileId) : undefined;
+  const current = index.tilesById.get(state.tornadoTileId);
   if (!current) return;
   const candidates = adjacentTiles(state.board, current).filter(tile => {
     const terrain = underlyingTerrain(state.board, tile);
@@ -1138,11 +1193,20 @@ function moveTornado(state: GameState, random: () => number): void {
     if (!building) continue;
     affected = true;
     const victim = playerFor(state, building.playerId);
-    if (building.kind === "city") {
+    if (victim.blessed) {
+      state.log.push({
+        key: building.kind === "city"
+          ? "Blessing protects {victim}'s city from the tornado."
+          : "Blessing protects {victim}'s settlement from the tornado.",
+        parameters: { victim: victim.name },
+      });
+    } else if (building.kind === "city") {
       vertex.building = { playerId: victim.id, kind: "settlement" };
+      victim.disasterLosses++;
       state.log.push({ key: "The tornado reduces {victim}'s city to a settlement.", parameters: { victim: victim.name } });
     } else if (pieceCount(state, victim.id, "settlement") + pieceCount(state, victim.id, "city") >= 2) {
       vertex.building = null;
+      victim.disasterLosses++;
       state.log.push({ key: "The tornado destroys {victim}'s settlement.", parameters: { victim: victim.name } });
     } else {
       state.log.push({ key: "The tornado spares {victim}'s last settlement.", parameters: { victim: victim.name } });
@@ -1155,14 +1219,24 @@ function moveTornado(state: GameState, random: () => number): void {
       if (seenEdges.has(edge.id)) continue;
       seenEdges.add(edge.id);
       if (edge.playerId === null || !edge.vertexIds.every(id => destination.vertexIds.includes(id))) continue;
+      const victim = playerFor(state, edge.playerId);
       const ship = edge.kind === "ship";
+      if (victim.blessed) {
+        affected = true;
+        state.log.push({
+          key: ship ? "Blessing protects {victim}'s ship from the tornado." : "Blessing protects {victim}'s road from the tornado.",
+          parameters: { victim: victim.name },
+        });
+        continue;
+      }
       state.log.push({
         key: ship ? "The tornado destroys {victim}'s ship." : "The tornado destroys {victim}'s road.",
-        parameters: { victim: playerFor(state, edge.playerId).name },
+        parameters: { victim: victim.name },
       });
       destroyedEdgeIds.push(edge.id);
       edge.playerId = null;
       delete edge.kind;
+      victim.disasterLosses++;
     }
   }
   if (destroyedEdgeIds.length > 0) state.shipsBuiltThisTurn = state.shipsBuiltThisTurn.filter(id => !destroyedEdgeIds.includes(id));
@@ -1549,10 +1623,53 @@ export function applyAction(
             state.monopolies = state.monopolies.slice(-100);
           }
         })
+        .with("blessing", () => {
+          requireRule(!player.blessed, "You are already blessed against volcanoes and tornadoes.");
+          player.blessed = true;
+        })
+        .with("calm-storm", () => {
+          requireRule(state.tornadoEnabled && !state.tornadoRemoved && state.tornadoTileId !== null, "The tornado has already been removed.");
+          state.tornadoTileId = null;
+          state.tornadoRemoved = true;
+        })
+        .with("gild-volcano", () => {
+          requireRule(legalVolcanoGoldTiles(state).length > 0, "No revealed volcano hex is on the board.");
+          state.phase = {
+            type: "volcano-gold",
+            returnPhase,
+            pendingVolcanoGold: {
+              card,
+              cardIndex: player.developmentCards.indexOf(card),
+            },
+          };
+        })
         .exhaustive();
       player.developmentCards = player.developmentCards.filter(other => other.id !== card.id);
       state.developmentPlayed = true;
       state.log.push({ key: "{player} plays {kind}.", parameters: { player: player.name, kind: card.kind } });
+      if (card.kind === "calm-storm") {
+        state.log.push({ key: "{player} calms the storm, permanently removing the tornado.", parameters: { player: player.name } });
+      }
+    })
+    .with({ type: "cancel-volcano-gold" }, () => {
+      requireRule(state.phase.type === "volcano-gold" && state.phase.pendingVolcanoGold,
+        "There is no Golden Alchemy to cancel before choosing a volcano.");
+      const { pendingVolcanoGold, returnPhase } = state.phase;
+      player.developmentCards.splice(pendingVolcanoGold.cardIndex, 0, pendingVolcanoGold.card);
+      state.developmentPlayed = false;
+      state.phase = { type: returnPhase };
+      state.log.push({ key: "{player} cancels Golden Alchemy.", parameters: { player: player.name } });
+    })
+    .with({ type: "gild-volcano" }, action => {
+      requireRule(state.phase.type === "volcano-gold", "Turn a volcano into gold only after playing Golden Alchemy.");
+      const tile = index.tilesById.get(action.tileId);
+      requireRule(tile && tile.terrain === "volcano", "Choose a revealed volcano hex to turn into gold.");
+      tile.terrain = "gold";
+      if (state.lastEruption?.tileId === tile.id) {
+        state.lastEruption = null;
+      }
+      state.phase = { type: state.phase.returnPhase };
+      state.log.push({ key: "{player} turns a volcano into gold.", parameters: { player: player.name } });
     })
     .with({ type: "skip-roads" }, () => {
       requireRule(state.phase.type === "road-building", "There are no free roads to finish placing.");

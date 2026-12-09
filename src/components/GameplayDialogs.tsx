@@ -13,6 +13,9 @@ export const DEVELOPMENT_NAMES = {
   "road-building": "Road building",
   "year-of-plenty": "Year of plenty",
   monopoly: "Monopoly",
+  blessing: "Blessing",
+  "calm-storm": "Calm the storm",
+  "gild-volcano": "Golden alchemy",
 } as const satisfies Record<DevelopmentKind, string>;
 export const DEVELOPMENT_DESCRIPTIONS = {
   knight:
@@ -25,6 +28,12 @@ export const DEVELOPMENT_DESCRIPTIONS = {
     "Choose two resources from the bank, or all that remain if fewer than two are available.",
   monopoly:
     "Name a resource. Every other player gives you all of that resource from their hand.",
+  blessing:
+    "Grants permanent immunity against volcano eruptions and tornadoes for the rest of the game.",
+  "calm-storm":
+    "Permanently removes the tornado from the board for the rest of the game.",
+  "gild-volcano":
+    "Choose a revealed volcano hex on the board and permanently transform it into a gold hex.",
 } as const satisfies Record<DevelopmentKind, string>;
 
 export function getDevelopmentNames(language: Language): Record<DevelopmentKind, string> {
@@ -55,6 +64,8 @@ export function DevelopmentDialog({
   turnNumber,
   phaseType,
   developmentPlayed,
+  tornadoActive = true,
+  hasRevealedVolcano = true,
   active,
   disabled = false,
   initialCardId = null,
@@ -70,6 +81,8 @@ export function DevelopmentDialog({
   turnNumber: number;
   phaseType: GamePhase["type"];
   developmentPlayed: boolean;
+  tornadoActive?: boolean;
+  hasRevealedVolcano?: boolean;
   active: boolean;
   disabled?: boolean;
   initialCardId?: string | null;
@@ -104,14 +117,17 @@ export function DevelopmentDialog({
   const yearOfPlentyRequired = Math.min(2, resourceTotal(bank));
   const yearOfPlentyRemaining = Math.max(0, yearOfPlentyRequired - resourceTotal(chosenResources));
   const blockedReason = !selectedGroup || selectedGroup.kind === "victory-point" ? null
-    : !active ? translateText("Available on your turn.")
-      : !["roll", "actions"].includes(phaseType) ? translateText("Finish the current step before playing a development card.")
-        : developmentPlayed ? translateText("You already played an action card this turn.")
-          : selectedGroup.readyCount === 0 ? translateText("Wait until your next turn to play this card.")
-            : selectedGroup.kind === "year-of-plenty" && resourceTotal(bank) === 0 ? translateText("The bank has no resources left.")
-              : selectedGroup.kind === "year-of-plenty" && yearOfPlentyRemaining > 0
-                ? translateText(yearOfPlentyRemaining === 1 ? "Choose {count} more resource from the bank." : "Choose {count} more resources from the bank.", { count: yearOfPlentyRemaining })
-                : null;
+    : selectedGroup.kind === "blessing" && player.blessed ? translateText("You are already blessed.")
+      : selectedGroup.kind === "calm-storm" && !tornadoActive ? translateText("The tornado has already been removed.")
+        : selectedGroup.kind === "gild-volcano" && !hasRevealedVolcano ? translateText("No revealed volcano hex is on the board.")
+          : !active ? translateText("Available on your turn.")
+            : !["roll", "actions"].includes(phaseType) ? translateText("Finish the current step before playing a development card.")
+              : developmentPlayed ? translateText("You already played an action card this turn.")
+                : selectedGroup.readyCount === 0 ? translateText("Wait until your next turn to play this card.")
+                  : selectedGroup.kind === "year-of-plenty" && resourceTotal(bank) === 0 ? translateText("The bank has no resources left.")
+                    : selectedGroup.kind === "year-of-plenty" && yearOfPlentyRemaining > 0
+                      ? translateText(yearOfPlentyRemaining === 1 ? "Choose {count} more resource from the bank." : "Choose {count} more resources from the bank.", { count: yearOfPlentyRemaining })
+                      : null;
   const confirmDisabled = !selectedGroup || !developmentCard || disabled || Boolean(blockedReason) ||
     (selectedGroup.kind === "year-of-plenty" && (
       resourceTotal(chosenResources) !== yearOfPlentyRequired ||
@@ -153,6 +169,18 @@ export function DevelopmentDialog({
                     {group.cards.length === 1
                       ? translateText("+1 hidden point")
                       : translateText("+{count} hidden points", { count: group.cards.length })}
+                  </span>
+                ) : group.kind === "blessing" && player.blessed ? (
+                  <span className="rounded-md bg-[#2f6653]/15 px-2 py-0.5 text-[10px] font-semibold text-[#2f6653]">
+                    {translateText("Blessed")}
+                  </span>
+                ) : group.kind === "calm-storm" && !tornadoActive ? (
+                  <span className="rounded-md bg-moss px-2 py-0.5 text-[10px] font-semibold text-muted">
+                    {translateText("Removed")}
+                  </span>
+                ) : group.kind === "gild-volcano" && !hasRevealedVolcano ? (
+                  <span className="rounded-md bg-moss px-2 py-0.5 text-[10px] font-semibold text-muted">
+                    {translateText("No volcano")}
                   </span>
                 ) : group.readyCount === 0 ? (
                   <span className="rounded-md bg-clay/15 px-2 py-0.5 text-[10px] font-semibold text-clay">

@@ -189,6 +189,35 @@ export function DevelopmentCardIcon({ kind }: { kind: DevelopmentKind }) {
             <circle cx="16" cy="15.2" r="2" fill="white" />
           </>
         ))
+        .with("blessing", () => (
+          <>
+            <path d="M6.5 26C6.5 14.8 10.8 10.5 16 10.5S25.5 14.8 25.5 26A9.5 2.8 0 0 1 6.5 26Z" fill="currentColor" fillOpacity="0.18" stroke="currentColor" strokeWidth="2.2" strokeLinejoin="round" />
+            <path d="M9.6 19.5c.8-3.6 2.3-5.6 4.1-6.4" stroke="currentColor" strokeOpacity="0.55" strokeWidth="1.6" strokeLinecap="round" />
+            <path d="M13.6 9.5C11 7.6 7.8 6.8 5.5 8.1c1.7 1.5 3.8 2.2 7.8 2.4Z" fill="currentColor" />
+            <path d="M18.4 9.5C21 7.6 24.2 6.8 26.5 8.1c-1.7 1.5-3.8 2.2-7.8 2.4Z" fill="currentColor" />
+            <path d="m16 3.5 1.4 3.6 3.6 1.4-3.6 1.4-1.4 3.6-1.4-3.6-3.6-1.4 3.6-1.4Z" fill="currentColor" />
+            <circle cx="12" cy="18.5" r="1.2" fill="currentColor" opacity="0.7" />
+            <circle cx="20" cy="19.5" r="1.1" fill="currentColor" opacity="0.7" />
+          </>
+        ))
+        .with("calm-storm", () => (
+          <>
+            <path d="M5.5 11.5C9 7.5 14 6 19.5 6.8c3.6.5 6.5 2.5 7.5 5.2" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" />
+            <path d="M8 16.5c4-2.5 9.5-2.5 14 0M11 21c3-1.6 6.8-1.6 10 0" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" opacity=".7" />
+            <path d="M13 25.5h6" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" opacity=".45" />
+            <circle cx="24.5" cy="9.5" r="3.2" fill="currentColor" />
+            <path d="M24.5 4.2v1.4M24.5 13.4v1.4M19.2 9.5h1.4M28.4 9.5h1.4" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+          </>
+        ))
+        .with("gild-volcano", () => (
+          <>
+            <path d="m4 26 7.5-13.5 4.5 3 4.5-3L28 26Z" fill="currentColor" />
+            <path d="M11.5 12.5 16 15.5l4.5-3-2-3.5h-5Z" fill="currentColor" opacity=".7" />
+            <circle cx="16" cy="7.5" r="3.5" fill="currentColor" />
+            <circle cx="16" cy="7.5" r="1.4" fill="white" />
+            <path d="M16 17.8 17.1 20.6 20 21.7 17.1 22.8 16 25.6 14.9 22.8 12 21.7 14.9 20.6Z" fill="white" />
+          </>
+        ))
         .exhaustive()}
     </svg>
   );

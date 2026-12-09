@@ -150,7 +150,10 @@ test("serves Universal Links and Android App Links association files as JSON", a
   expect(assetLinks[0]?.relation).toContain("delegate_permission/common.handle_all_urls");
   expect(assetLinks[0]?.target.namespace).toBe("android_app");
   expect(assetLinks[0]?.target.package_name).toBe("co.timx.catania");
-  expect(assetLinks[0]?.target.sha256_cert_fingerprints).toContain(
+  expect(assetLinks[0]?.target.sha256_cert_fingerprints).toEqual([
     "8A:BF:FF:E7:6F:2C:D3:23:CB:05:F1:5B:E3:79:FE:57:57:4E:D7:75:D1:59:19:BB:CC:04:70:20:A3:39:6B:0D",
-  );
+    "8A:7A:A1:E5:8E:6D:03:BB:52:9C:5D:65:7E:31:30:D3:29:D3:54:D1:D0:9C:E2:BD:D5:2F:19:B9:23:B2:BB:B4",
+    "03:F3:16:99:46:22:78:89:88:73:BC:33:BE:25:95:38:44:18:3F:51:B5:36:8C:EF:D2:64:FA:97:CD:90:B3:89",
+    "20:6D:F0:A9:1E:86:CB:8C:46:AB:FC:07:A8:92:F9:FC:52:E7:C8:07:55:92:BE:17:58:8C:27:41:D4:5F:F9:57",
+  ]);
 });

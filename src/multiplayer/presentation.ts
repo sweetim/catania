@@ -7,7 +7,7 @@ import type { SabotageNoticeEvent, TradeOutcomeEvent } from "../components/Priva
 import type { PublicGame } from "./types";
 
 export type SharedPublicEvent =
-  | { id: number; kind: "award"; award: "longest-road" | "largest-army" | "master-saboteur" | "islands"; playerName: string; playerColor: string; previousHolderName?: string }
+  | { id: number; kind: "award"; award: "longest-road" | "largest-army" | "master-saboteur" | "disaster-survivor" | "islands"; playerName: string; playerColor: string; previousHolderName?: string }
   | { id: number; kind: "development"; cardKind: DevelopmentKind; playerName: string; playerColor: string }
   | { id: number; kind: "robbery"; thiefName: string; victimName: string; emptyHand: boolean; playerColor: string }
   | { id: number; kind: "shortage"; resources: Resource[] }
@@ -93,7 +93,7 @@ function newLogEntries(previous: PublicGame, next: PublicGame): PublicGame["log"
 }
 
 function isDevelopmentKind(value: unknown): value is DevelopmentKind {
-  return value === "knight" || value === "victory-point" || value === "road-building" || value === "year-of-plenty" || value === "monopoly";
+  return value === "knight" || value === "victory-point" || value === "road-building" || value === "year-of-plenty" || value === "monopoly" || value === "blessing" || value === "calm-storm" || value === "gild-volcano";
 }
 
 export function detectSharedPublicEvents(
@@ -148,6 +148,23 @@ export function detectSharedPublicEvents(
         id: allocateId(),
         kind: "award",
         award: "master-saboteur",
+        playerName: winner.name,
+        playerColor: winner.color,
+        ...(previousHolder ? { previousHolderName: previousHolder.name } : {}),
+      });
+    }
+  }
+
+  if (next.awards.disasterSurvivor && next.awards.disasterSurvivor !== previous.awards.disasterSurvivor) {
+    const winner = next.players.find(player => player.id === next.awards.disasterSurvivor);
+    const previousHolder = previous.awards.disasterSurvivor
+      ? next.players.find(player => player.id === previous.awards.disasterSurvivor)
+      : undefined;
+    if (winner) {
+      events.push({
+        id: allocateId(),
+        kind: "award",
+        award: "disaster-survivor",
         playerName: winner.name,
         playerColor: winner.color,
         ...(previousHolder ? { previousHolderName: previousHolder.name } : {}),

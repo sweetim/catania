@@ -63,12 +63,19 @@ export const gameMessages = {
   "Volcano eruption destroys {victim}'s settlement.": "火山の噴火により、{victim}の開拓地が破壊されました。",
   "Volcano eruption spares {victim}'s last settlement.": "火山の噴火から、{victim}の最後の開拓地は守られました。",
   "Volcano eruption destroys {victim}'s road.": "火山の噴火により、{victim}の街道が破壊されました。",
+  "Blessing protects {victim}'s city from the volcano eruption.": "祝福の加護により、{victim}の都市は火山の噴火から守られました。",
+  "Blessing protects {victim}'s settlement from the volcano eruption.": "祝福の加護により、{victim}の開拓地は火山の噴火から守られました。",
+  "Blessing protects {victim}'s road from the volcano eruption.": "祝福の加護により、{victim}の街道は火山の噴火から守られました。",
   "A tornado touches down harmlessly.": "竜巻が上陸しましたが、被害はありませんでした。",
   "The tornado reduces {victim}'s city to a settlement.": "竜巻により、{victim}の都市が開拓地に格下げされました。",
   "The tornado destroys {victim}'s settlement.": "竜巻により、{victim}の開拓地が破壊されました。",
   "The tornado spares {victim}'s last settlement.": "竜巻から、{victim}の最後の開拓地は守られました。",
   "The tornado destroys {victim}'s road.": "竜巻により、{victim}の街道が破壊されました。",
   "The tornado destroys {victim}'s ship.": "竜巻により、{victim}の船が破壊されました。",
+  "Blessing protects {victim}'s city from the tornado.": "祝福の加護により、{victim}の都市は竜巻から守られました。",
+  "Blessing protects {victim}'s settlement from the tornado.": "祝福の加護により、{victim}の開拓地は竜巻から守られました。",
+  "Blessing protects {victim}'s road from the tornado.": "祝福の加護により、{victim}の街道は竜巻から守られました。",
+  "Blessing protects {victim}'s ship from the tornado.": "祝福の加護により、{victim}の船は竜巻から守られました。",
   "The robber cannot be placed on a volcano.": "盗賊は火山タイルには配置できません。",
   "{player} begins a turn.": "{player}のターンが始まります。",
   "Specify a nonnegative whole number for each of the five resources.": "5種類の資源それぞれに0以上の整数を指定してください。",
@@ -123,6 +130,15 @@ export const gameMessages = {
   "Choose exactly {count} available resource cards for Year of Plenty.": "収穫で受け取る資源を銀行からちょうど{count}枚選んでください。",
   "Choose resources that are available in the bank.": "銀行にある資源を選んでください。",
   "Choose the resource to collect with Monopoly.": "独占で集める資源を選んでください。",
+  "You are already blessed against volcanoes and tornadoes.": "すでに火山と竜巻に対する祝福を受けています。",
+  "The tornado has already been removed.": "竜巻はすでに消滅しています。",
+  "No revealed volcano hex is on the board.": "盤面に公開済みの火山タイルがありません。",
+  "{player} calms the storm, permanently removing the tornado.": "{player}が暴風を鎮め、竜巻を完全に消滅させました。",
+  "Choose a revealed volcano hex to turn into gold.": "金鉱に変える公開済みの火山タイルを選んでください。",
+  "Turn a volcano into gold only after playing Golden Alchemy.": "火山を金鉱に変えられるのは火山黄金化カードを使ったときだけです。",
+  "{player} turns a volcano into gold.": "{player}が火山を金鉱に変えました。",
+  "There is no Golden Alchemy to cancel before choosing a volcano.": "火山を選ぶ前に取り消せる火山黄金化はありません。",
+  "{player} cancels Golden Alchemy.": "{player}が火山黄金化の使用を取り消しました。",
   "There are no free roads to finish placing.": "配置する無料の街道はありません。",
   "Place the remaining free roads while legal locations and road pieces are available.": "配置できる場所と街道のコマがある間は、残りの無料の街道を配置してください。",
   "Random source must return a number from 0 (inclusive) to 1 (exclusive).": "乱数生成元は0以上1未満の数値を返す必要があります。",
@@ -211,9 +227,9 @@ export const gameMessages = {
 export type GameMessage = { key: keyof typeof gameMessages; parameters?: TranslationParameters };
 
 const developmentNames: Record<DevelopmentKind, string> = {
-  knight: "騎士", "victory-point": "勝利点", "road-building": "街道建設", "year-of-plenty": "収穫", monopoly: "独占",
+  knight: "騎士", "victory-point": "勝利点", "road-building": "街道建設", "year-of-plenty": "収穫", monopoly: "独占", blessing: "祝福", "calm-storm": "竜巻鎮静", "gild-volcano": "火山黄金化",
 };
-const awardNames = { "Longest Road": "最長交易路", "Longest Route": "最長交易路", "Largest Army": "最大騎士力", "Master Saboteur": "破壊工作王" } as const;
+const awardNames = { "Longest Road": "最長交易路", "Longest Route": "最長交易路", "Largest Army": "最大騎士力", "Master Saboteur": "破壊工作王", "Disaster Survivor": "災難の生存者" } as const;
 const resourceNames: Resource[] = ["wood", "brick", "wool", "grain", "ore"];
 
 export function formatGameMessage(language: Language, message: GameMessage): string {

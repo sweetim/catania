@@ -1,4 +1,20 @@
+import { createBoard, seededRandom } from "../../src/game/board";
+import { applyAction, createGame, legalRoadEdges, legalSettlementVertices } from "../../src/game/engine";
 import { expect, test } from "./fixtures";
+
+const VOLCANO_PROFILES = [
+  { name: "Alex", color: "#b85d47", control: "human" as const },
+  { name: "Sam", color: "#477c91", control: "human" as const },
+  { name: "Jordan", color: "#c1953d", control: "human" as const },
+];
+
+function lcgFromSeed(initialSeed: number) {
+  let seed = initialSeed >>> 0;
+  return () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 0x100000000;
+  };
+}
 
 test.describe("Volcano Islands and Custom World Volcanoes", () => {
   test("selects Volcano Islands, renders volcano hexes, and displays help in English and Japanese", async ({ page }) => {
@@ -19,12 +35,18 @@ test.describe("Volcano Islands and Custom World Volcanoes", () => {
     }
     await expect(page.locator(".volcano-artwork")).toHaveCount(3);
 
-    // Open Help and confirm Volcano Islands rules note robber exclusion, multi-corner strikes, and road destruction.
+    // Open Help and confirm Volcano Islands rules note robber exclusion, multi-corner strikes, road destruction, Blessing, and Disaster Survivor.
     await page.getByRole("button", { name: "Game", exact: true }).click();
     await page.getByRole("button", { name: "Help", exact: true }).click();
     await expect(page.getByText(/The robber cannot be placed on a volcano/).first()).toBeVisible();
     await expect(page.getByText(/strikes 1 to 3 random corners/).first()).toBeVisible();
     await expect(page.getByText(/destroying roads connected to struck corners/).first()).toBeVisible();
+    await expect(page.getByText(/There are 30 cards/).first()).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Blessing", exact: true })).toBeVisible();
+    await expect(page.getByText(/2 in starting deck/).first()).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Golden alchemy", exact: true })).toBeVisible();
+    await expect(page.getByText(/3 in starting deck/).first()).toBeVisible();
+    await expect(page.getByText(/Disaster Survivor\./).first()).toBeVisible();
     await page.getByRole("button", { name: "Close dialog" }).click();
 
     // Switch to Japanese and verify translated help.
@@ -34,6 +56,12 @@ test.describe("Volcano Islands and Custom World Volcanoes", () => {
     await expect(page.getByText(/盗賊は火山タイルには配置できません/).first()).toBeVisible();
     await expect(page.getByText(/ランダムな1〜3つの交差点に溶岩が流れます/).first()).toBeVisible();
     await expect(page.getByText(/当たった交差点につながる街道も破壊されます/).first()).toBeVisible();
+    await expect(page.getByText(/全30枚/).first()).toBeVisible();
+    await expect(page.getByRole("heading", { name: "祝福", exact: true })).toBeVisible();
+    await expect(page.getByText(/開始時の山札に2枚/).first()).toBeVisible();
+    await expect(page.getByRole("heading", { name: "火山黄金化", exact: true })).toBeVisible();
+    await expect(page.getByText(/開始時の山札に3枚/).first()).toBeVisible();
+    await expect(page.getByText(/災難の生存者/).first()).toBeVisible();
   });
 
   test("configures Volcano tiles in Custom World and omits Wonders from the variant selector", async ({ page }) => {
@@ -162,5 +190,118 @@ test.describe("Volcano Islands and Custom World Volcanoes", () => {
     );
     expect(lavaOpacities).toEqual([0, 0]);
     expect(poolOpacities).toEqual([0, 0]);
+  });
+
+  test("buying and playing Golden alchemy turns a chosen volcano hex into gold and supports cancellation", { tag: "@desktop-only" }, async ({ page }) => {
+    const VOLCANO_SEED = 6;
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.goto("/?map=23456789&variant=volcano-islands");
+    await page.getByRole("combobox", { name: "Human players", exact: true }).selectOption("3");
+
+    const board = createBoard(seededRandom("23456789"), "volcano-islands");
+    let state = createGame(VOLCANO_PROFILES, lcgFromSeed(VOLCANO_SEED), board, "volcano-islands", 12);
+
+    await page.evaluate(startSeed => {
+      let seed = startSeed >>> 0;
+      Object.defineProperty(crypto, "getRandomValues", {
+        configurable: true,
+        value: (target: Uint32Array) => {
+          for (let position = 0; position < target.length; position++) {
+            seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+            target[position] = seed;
+          }
+          return target;
+        },
+      });
+    }, VOLCANO_SEED);
+    await page.getByRole("button", { name: "Let's settle in", exact: true }).click();
+
+    const revealHand = async () => {
+      const button = page.getByRole("button", { name: /^I'm .+\. Reveal my hand$/ });
+      if (await button.isVisible()) await button.click();
+    };
+    const chooseDice = async (dice: [number, number]) => {
+      await page.evaluate(values => {
+        let index = 0;
+        Object.defineProperty(crypto, "getRandomValues", {
+          configurable: true,
+          value: (target: Uint32Array) => {
+            for (let position = 0; position < target.length; position++) {
+              target[position] = Math.floor(((values[index++ % 2]! - 0.5) / 6) * 0x100000000);
+            }
+            return target;
+          },
+        });
+      }, dice);
+    };
+
+    const reservedTarget = new Set([
+      "vertex-27",
+      ...board.edges.filter(edge => edge.vertexIds.includes("vertex-27")).flatMap(edge => edge.vertexIds),
+    ]);
+    let p3Round = 0;
+    while (state.phase.type.startsWith("setup")) {
+      await revealHand();
+      const actor = state.activePlayerId;
+      const legalVertices = legalSettlementVertices(state, actor);
+      const vertexId = actor === "player-3" && p3Round++ === 1
+        ? "vertex-27"
+        : legalVertices.find(id => !reservedTarget.has(id))!;
+      await page.getByRole("button", { name: `Place settlement at ${vertexId}`, exact: true }).click();
+      await page.getByRole("button", { name: "Confirm placement", exact: true }).click();
+      state = applyAction(state, actor, { type: "place-settlement", vertexId });
+
+      const legalRoads = legalRoadEdges(state, actor);
+      const edgeId = legalRoads[0]!;
+      await page.getByRole("button", { name: `Build road at ${edgeId}`, exact: true }).click();
+      const roadChoice = page.getByRole("button", { name: "Build road", exact: true });
+      if (await roadChoice.isVisible()) await roadChoice.click();
+      else await page.getByRole("button", { name: "Confirm placement", exact: true }).click();
+      state = applyAction(state, actor, { type: "place-road", edgeId });
+    }
+
+    // Turn 1 Jordan (player-3): starts with 1 wool + 1 grain + 1 ore from vertex-27, rolls harmless 3, buys Golden alchemy.
+    await revealHand();
+    await chooseDice([1, 2]);
+    await page.getByRole("button", { name: "Roll the dice", exact: true }).click();
+    const buildSection = page.getByRole("region", { name: "Build a little bigger", exact: true });
+    const buildToggle = buildSection.getByRole("button", { name: "Build a little bigger", exact: true });
+    if (await buildToggle.count() > 0 && (await buildToggle.getAttribute("aria-expanded")) === "false") {
+      await buildToggle.click();
+    }
+    await buildSection.getByRole("button", { name: /^Buy a card\b/ }).click();
+    await page.getByRole("dialog", { name: "Buy a development card?", exact: true }).getByRole("button", { name: "Buy", exact: true }).click();
+
+    const handList = page.getByRole("region", { name: "Your development cards", exact: true });
+    await expect(handList).toContainText("Golden alchemy");
+    await page.getByRole("button", { name: /^End turn/ }).click();
+
+    for (let step = 0; step < 2; step++) {
+      await revealHand();
+      await chooseDice([1, 2]);
+      await page.getByRole("button", { name: "Roll the dice", exact: true }).click();
+      await page.getByRole("button", { name: /^End turn/ }).click();
+    }
+
+    // Turn 2 Jordan: play Golden alchemy, test cancellation, then transform volcano 5 into gold.
+    await revealHand();
+    await handList.getByRole("button", { name: /Golden alchemy/ }).click();
+    const developmentDialog = page.getByRole("dialog", { name: "A card up your sleeve", exact: true });
+    await expect(developmentDialog).toContainText("Choose a revealed volcano hex on the board and permanently transform it into a gold hex.");
+    await developmentDialog.getByRole("button", { name: "Confirm Golden alchemy", exact: true }).click();
+
+    await expect(page.getByRole("button", { name: "Cancel Golden alchemy", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Cancel Golden alchemy", exact: true }).click();
+    await expect(handList).toContainText("Golden alchemy");
+
+    await handList.getByRole("button", { name: /Golden alchemy/ }).click();
+    await page.getByRole("dialog", { name: "A card up your sleeve", exact: true }).getByRole("button", { name: "Confirm Golden alchemy", exact: true }).click();
+    await expect(page.locator(".volcano-artwork")).toHaveCount(3);
+    await page.getByRole("button", { name: "Turn volcano 5 into gold", exact: true }).click();
+    await page.getByRole("button", { name: "Confirm placement", exact: true }).click();
+
+    await expect(page.locator(".volcano-artwork")).toHaveCount(2);
+    await expect(page.locator('.board-surface [aria-label*="Gold, gold, roll 5"]')).toHaveCount(1);
+    await expect(handList).toHaveCount(0);
   });
 });
