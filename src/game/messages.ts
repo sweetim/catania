@@ -269,10 +269,20 @@ function validParameter(name: string, value: unknown): boolean {
   }
 }
 
+const templateParameterNamesCache = new Map<string, readonly string[]>();
+
+function getTemplateParameterNames(template: string): readonly string[] {
+  const cached = templateParameterNamesCache.get(template);
+  if (cached) return cached;
+  const names = [...template.matchAll(/\{(\w+)\}/g)].map(match => match[1]!);
+  templateParameterNamesCache.set(template, names);
+  return names;
+}
+
 export function isGameMessage(value: unknown): value is GameMessage {
   if (!record(value) || !Object.hasOwn(value, "key") || typeof value.key !== "string" || !Object.hasOwn(gameMessages, value.key) ||
     Object.keys(value).some(key => key !== "key" && key !== "parameters")) return false;
-  const names = [...value.key.matchAll(/\{(\w+)\}/g)].map(match => match[1]!);
+  const names = getTemplateParameterNames(value.key);
   if (!Object.hasOwn(value, "parameters")) return names.length === 0;
   const parameters = value.parameters;
   return record(parameters) && Object.keys(parameters).length === names.length &&

@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { memo, useCallback, useMemo, useState, type ReactNode, type SetStateAction } from "react";
 import { useTranslation } from "../localization";
 import { boardTranslations } from "../translations/board";
 import { Dialog } from "./GameUi";
@@ -9,21 +9,21 @@ const FILL_BOARD_WITH_WATER_STORAGE_KEY = "catania.fillBoardWithWater";
 const VIBRATE_ON_YOUR_TURN_STORAGE_KEY = "catania.vibrateOnYourTurn";
 
 export function useBoardSettings() {
-  const [showBlockedSettlementLocations, setShowBlockedSettlementLocations] = useState(() => {
+  const [showBlockedSettlementLocations, updateShowBlockedSettlementLocations] = useState(() => {
     try {
       return window.localStorage.getItem(BLOCKED_SETTLEMENT_LOCATIONS_STORAGE_KEY) !== "false";
     } catch {
       return true;
     }
   });
-  const [fillBoardWithWater, setFillBoardWithWater] = useState(() => {
+  const [fillBoardWithWater, updateFillBoardWithWater] = useState(() => {
     try {
       return window.localStorage.getItem(FILL_BOARD_WITH_WATER_STORAGE_KEY) === "true";
     } catch {
       return false;
     }
   });
-  const [vibrateOnYourTurn, setVibrateOnYourTurn] = useState(() => {
+  const [vibrateOnYourTurn, updateVibrateOnYourTurn] = useState(() => {
     try {
       return window.localStorage.getItem(VIBRATE_ON_YOUR_TURN_STORAGE_KEY) !== "false";
     } catch {
@@ -31,38 +31,57 @@ export function useBoardSettings() {
     }
   });
 
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(BLOCKED_SETTLEMENT_LOCATIONS_STORAGE_KEY, String(showBlockedSettlementLocations));
-    } catch {
-      // Keep the toggle usable when browser storage is unavailable.
-    }
-  }, [showBlockedSettlementLocations]);
+  const setShowBlockedSettlementLocations = useCallback((value: SetStateAction<boolean>) => {
+    updateShowBlockedSettlementLocations(current => {
+      const next = typeof value === "function" ? value(current) : value;
+      try {
+        window.localStorage.setItem(BLOCKED_SETTLEMENT_LOCATIONS_STORAGE_KEY, String(next));
+      } catch {
+        // Keep the toggle usable when browser storage is unavailable.
+      }
+      return next;
+    });
+  }, []);
 
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(FILL_BOARD_WITH_WATER_STORAGE_KEY, String(fillBoardWithWater));
-    } catch {
-      // Keep the toggle usable when browser storage is unavailable.
-    }
-  }, [fillBoardWithWater]);
+  const setFillBoardWithWater = useCallback((value: SetStateAction<boolean>) => {
+    updateFillBoardWithWater(current => {
+      const next = typeof value === "function" ? value(current) : value;
+      try {
+        window.localStorage.setItem(FILL_BOARD_WITH_WATER_STORAGE_KEY, String(next));
+      } catch {
+        // Keep the toggle usable when browser storage is unavailable.
+      }
+      return next;
+    });
+  }, []);
 
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(VIBRATE_ON_YOUR_TURN_STORAGE_KEY, String(vibrateOnYourTurn));
-    } catch {
-      // Keep the toggle usable when browser storage is unavailable.
-    }
-  }, [vibrateOnYourTurn]);
+  const setVibrateOnYourTurn = useCallback((value: SetStateAction<boolean>) => {
+    updateVibrateOnYourTurn(current => {
+      const next = typeof value === "function" ? value(current) : value;
+      try {
+        window.localStorage.setItem(VIBRATE_ON_YOUR_TURN_STORAGE_KEY, String(next));
+      } catch {
+        // Keep the toggle usable when browser storage is unavailable.
+      }
+      return next;
+    });
+  }, []);
 
-  return {
+  return useMemo(() => ({
     showBlockedSettlementLocations,
     setShowBlockedSettlementLocations,
     fillBoardWithWater,
     setFillBoardWithWater,
     vibrateOnYourTurn,
     setVibrateOnYourTurn,
-  };
+  }), [
+    showBlockedSettlementLocations,
+    setShowBlockedSettlementLocations,
+    fillBoardWithWater,
+    setFillBoardWithWater,
+    vibrateOnYourTurn,
+    setVibrateOnYourTurn,
+  ]);
 }
 
 function SettingRow({
@@ -110,7 +129,7 @@ function SettingRow({
   );
 }
 
-export function BoardSettingsDialog({
+export const BoardSettingsDialog = memo(function BoardSettingsDialog({
   onClose,
   showBlockedSettlementLocations,
   setShowBlockedSettlementLocations,
@@ -155,4 +174,4 @@ export function BoardSettingsDialog({
       <p className="mt-5 border-t border-line pt-3 text-xs text-muted">{translateText("Saved in this browser. Games are not saved.")}</p>
     </Dialog>
   );
-}
+});

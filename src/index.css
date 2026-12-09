@@ -163,8 +163,7 @@
   padding-block: 6px;
   padding-inline: max(12px, env(safe-area-inset-left)) max(12px, env(safe-area-inset-right));
   border-bottom-color: rgba(37, 59, 54, 0.1);
-  background: rgba(246, 243, 235, 0.72);
-  backdrop-filter: blur(10px);
+  background: rgba(246, 243, 235, 0.94);
 }
 
 .home-shell>header>button {
@@ -1091,8 +1090,7 @@
   .home-island .board-theme-button,
   .home-island .board-customize-button {
     border-color: rgba(37, 59, 54, 0.16);
-    background: rgba(255, 253, 247, 0.88);
-    backdrop-filter: blur(8px);
+    background: rgba(255, 253, 247, 0.95);
     box-shadow: 0 4px 14px -6px rgba(37, 59, 54, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.9);
   }
 
@@ -1108,8 +1106,7 @@
     padding: 2px;
     border: 1px solid rgba(37, 59, 54, 0.16);
     border-radius: 13px;
-    background: rgba(255, 253, 247, 0.88);
-    backdrop-filter: blur(8px);
+    background: rgba(255, 253, 247, 0.95);
     box-shadow: 0 4px 14px -6px rgba(37, 59, 54, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.9);
   }
 
@@ -3280,12 +3277,10 @@
 
   45% {
     transform: translateY(-5px) scale(1.16);
-    filter: drop-shadow(0 0 6px #e7ba43);
   }
 
   100% {
     transform: translateY(0) scale(1);
-    filter: none;
   }
 }
 
@@ -4112,6 +4107,22 @@
 
 .board-tornado-wisp-late {
   animation-delay: -1.1s;
+}
+
+.board-tornado-token[data-tornado-intensity="calm"] :is(.board-tornado-streak, .board-tornado-cap-curl) {
+  animation-play-state: paused;
+}
+
+[inert] .board-tornado-token[data-tornado-intensity="calm"] :is(
+  .board-tornado-sway,
+  .board-tornado-cap,
+  .board-tornado-orbit,
+  .board-tornado-dust,
+  .board-tornado-halo,
+  .board-tornado-wisp
+),
+[inert] .legal-target-pulse {
+  animation-play-state: paused;
 }
 
 .board-tornado-travel {
@@ -5160,12 +5171,44 @@
 }
 
 .game-shell,
-.game-shell * {
+.board-viewport,
+.table-hand,
+.hand-content,
+.hand-task,
+.table-players,
+.table-seats.shared-table-seats,
+.turn-title,
+.turn-description,
+.roll-summary-content,
+.private-dashboard,
+.private-hand,
+.private-hand.hand-content,
+.handoff-card,
+.placement-confirmation,
+.game-shell #game-menu,
+.game-shell dialog,
+.game-shell [role="dialog"] {
   scrollbar-width: none;
 }
 
 .game-shell::-webkit-scrollbar,
-.game-shell *::-webkit-scrollbar {
+.board-viewport::-webkit-scrollbar,
+.table-hand::-webkit-scrollbar,
+.hand-content::-webkit-scrollbar,
+.hand-task::-webkit-scrollbar,
+.table-players::-webkit-scrollbar,
+.table-seats.shared-table-seats::-webkit-scrollbar,
+.turn-title::-webkit-scrollbar,
+.turn-description::-webkit-scrollbar,
+.roll-summary-content::-webkit-scrollbar,
+.private-dashboard::-webkit-scrollbar,
+.private-hand::-webkit-scrollbar,
+.private-hand.hand-content::-webkit-scrollbar,
+.handoff-card::-webkit-scrollbar,
+.placement-confirmation::-webkit-scrollbar,
+.game-shell #game-menu::-webkit-scrollbar,
+.game-shell dialog::-webkit-scrollbar,
+.game-shell [role="dialog"]::-webkit-scrollbar {
   width: 0;
 }
 
@@ -5176,7 +5219,6 @@
 
   45% {
     opacity: 1;
-    filter: drop-shadow(0 0 5px #e7ba43);
   }
 
   100% {
@@ -5292,6 +5334,8 @@
 
 /* Hands above seven resource cards lose half to a rolled seven; warn while at risk. */
 .card-count-at-risk {
+  background-color: var(--color-clay);
+  color: #fffdf6;
   animation: card-count-risk-flash 1300ms ease-in-out infinite;
 }
 
@@ -5373,13 +5417,11 @@
 
   0%,
   100% {
-    background-color: #eed9d0;
-    color: var(--color-ink);
+    opacity: 0.72;
   }
 
   50% {
-    background-color: var(--color-clay);
-    color: #fffdf6;
+    opacity: 1;
   }
 }
 
@@ -5756,7 +5798,6 @@
   line-height: 1.3;
   color: var(--color-ink);
   box-shadow: 0 8px 20px -10px #253b364d, inset 0 1px 0 #fffdf6cc;
-  backdrop-filter: blur(6px);
   animation: shared-overlay-enter 240ms cubic-bezier(0.2, 0.85, 0.25, 1) both;
 }
 

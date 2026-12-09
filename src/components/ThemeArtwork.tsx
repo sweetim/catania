@@ -1,8 +1,9 @@
+import { memo } from "react";
 import { match } from "ts-pattern";
 import type { Resource, Terrain } from "../game/types";
 import type { BoardTheme } from "../themes";
 
-export function ResourceArtwork({
+export const ResourceArtwork = memo(function ResourceArtwork({
   resource,
   theme,
   compact = false,
@@ -180,7 +181,7 @@ export function ResourceArtwork({
         .exhaustive()}
     </g>
   );
-}
+});
 
 export const HEX_ARTWORK_CLIP_PATH = "M0-56.5 48.9-28.25v56.5L0 56.5-48.9 28.25v-56.5Z";
 
@@ -239,7 +240,7 @@ function IllustratedWheatCluster({ horizontal, vertical, mirror = false }: {
   );
 }
 
-export function TerrainArtwork({ terrain, theme, clipPathId }: {
+export const TerrainArtwork = memo(function TerrainArtwork({ terrain, theme, clipPathId }: {
   terrain: Terrain;
   theme: BoardTheme;
   clipPathId?: string;
@@ -350,12 +351,12 @@ export function TerrainArtwork({ terrain, theme, clipPathId }: {
   if (terrain === "sea") {
     const illustrated = theme.id === "illustrated";
     if (illustrated) {
-      return <g aria-hidden="true" pointerEvents="none" clipPath={clipPath} fill="none" strokeLinecap="round">
+      return <g aria-hidden="true" pointerEvents="none" fill="none" strokeLinecap="round">
         <path d="M-34-20q8-5 16 0t16 0M6-14q8-5 16 0t16 0M-38 2q9-6 18 0t18 0M4 10q8-5 16 0t16 0M-24 24q9-6 18 0t18 0" stroke="#eff8f5" strokeOpacity=".42" strokeWidth="2" />
         <path d="M-32-18q8-5 16 0t16 0M8-12q8-5 16 0t16 0M-36 4q9-6 18 0t18 0M6 12q8-5 16 0t16 0M-22 26q9-6 18 0t18 0" stroke="#5f9185" strokeOpacity=".72" strokeWidth="1.45" />
       </g>;
     }
-    return <g aria-hidden="true" pointerEvents="none" clipPath={clipPath} fill="none" stroke={ink} strokeWidth="2" strokeLinecap="round">
+    return <g aria-hidden="true" pointerEvents="none" fill="none" stroke={ink} strokeWidth="2" strokeLinecap="round">
       <path d="M-36-14q9-8 18 0t18 0t18 0t18 0M-36 4q9-8 18 0t18 0t18 0t18 0M-26 22q9-8 18 0t18 0t18 0" />
     </g>;
   }
@@ -569,4 +570,4 @@ export function TerrainArtwork({ terrain, theme, clipPathId }: {
         .exhaustive()}
     </g>
   );
-}
+});

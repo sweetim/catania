@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useEffectEvent, useId, useRef, useState, type CSSProperties } from "react";
+import { Fragment, useCallback, useEffect, useEffectEvent, useId, useMemo, useRef, useState, type CSSProperties } from "react";
 import { match } from "ts-pattern";
 import { DiceIcon, EndTurnIcon } from "./components/ActionIcons";
 import {
@@ -73,7 +73,7 @@ import {
   ResourceInventory,
 } from "./components/GameUi";
 import { createBoard, generateMapSeed, normalizeMapSeed, pirateStartTileId, seededRandom } from "./game/board";
-import { chooseComputerAction, getComputerActionDelay, getController } from "./game/computer";
+import { chooseComputerAction, getController, planComputerTurn } from "./game/computer";
 import {
   applyAction,
   COSTS,
@@ -104,6 +104,7 @@ import {
   isCustomTornadoEnabled,
   isGameVariant,
   isSeafarers,
+  sameCustomMapBoardShape,
 } from "./game/types";
 import type {
   CustomMapConfig,
@@ -127,6 +128,8 @@ type RollPresentation = {
 
 const PLAYER_COLORS = ["#b85d47", "#477c91", "#c1953d", "#76608c"];
 const BOARD_THEME_STORAGE_KEY = "catania.boardTheme";
+const EMPTY_PLAYERS: Pick<Player, "id" | "name" | "color" | "control">[] = [];
+const EMPTY_STRING_LIST: string[] = [];
 
 function phaseTitle(state: GameState, language: Language) {
   return getPhaseInstructions({
@@ -206,7 +209,7 @@ export function App() {
   const [profileGateOpen, setProfileGateOpen] = useState(false);
   const [names, setNames] = useState(() => {
     // The selected profile's name prefills the first human seat; the rest keep their placeholders.
-    const profile = activeProfile(readProfileState());
+    const profile = activeProfile(profileState);
     return profile ? [profile.name, "Sam", "Jordan", "Robin"] : ["Alex", "Sam", "Jordan", "Robin"];
   });
   const [playerCount, setPlayerCount] = useState(3);
@@ -283,10 +286,10 @@ export function App() {
       : undefined;
 
   const takeComputerTurn = useEffectEvent(
-    (expectedGame: GameState, playerId: string) => {
+    (expectedGame: GameState, playerId: string, plannedAction?: GameAction) => {
       if (game !== expectedGame || rollBusy) return;
       try {
-        const action = chooseComputerAction(game, playerId);
+        const action = plannedAction ?? chooseComputerAction(game, playerId);
         if (action) presentAction(applyAction(game, playerId, action), action, true);
       } catch (failure) {
         setError(gameErrorMessage(failure, "The computer could not finish its move."));
@@ -296,11 +299,11 @@ export function App() {
 
   useEffect(() => {
     if (!game || !computerPlayer || rollBusy || gamePaused) return;
-    const delay = getComputerActionDelay(game);
-    if (delay === null) return;
+    const plan = planComputerTurn(game);
+    if (!plan) return;
     const timeout = window.setTimeout(
-      () => takeComputerTurn(game, computerPlayer.id),
-      delay,
+      () => takeComputerTurn(game, plan.playerId ?? computerPlayer.id, plan.action),
+      plan.delay,
     );
     return () => window.clearTimeout(timeout);
   }, [game, computerPlayer?.id, rollBusy, gamePaused]);
@@ -581,8 +584,10 @@ export function App() {
   useVibrateOnYourTurn(isActive, boardSettings.vibrateOnYourTurn);
   const normalActions = isActive && !rollBusy && game?.phase.type === "actions";
   const canCancelKnight = isActive && !rollBusy && game?.phase.type === "robber" && Boolean(game.phase.pendingKnight);
-  const producingTileIds = rollPresentation && rollPresentation.stage !== "rolling"
-    ? rollPresentation.outcome.producingTileIds : [];
+  const producingTileIds = useMemo(
+    () => rollPresentation && rollPresentation.stage !== "rolling" ? rollPresentation.outcome.producingTileIds : EMPTY_STRING_LIST,
+    [rollPresentation],
+  );
   const rolledNumber = rollPresentation && rollPresentation.stage !== "rolling"
     ? rollPresentation.outcome.dice[0] + rollPresentation.outcome.dice[1] : undefined;
   const receivedResources = resourceReceipt?.playerId === viewerId ? resourceReceipt?.gains : undefined;
@@ -614,89 +619,189 @@ export function App() {
         (resource) => viewer.resources[resource] >= cost[resource],
       ),
     );
-  const settlementUnavailable = game && viewer &&
-    game.board.vertices.filter(vertex => vertex.building?.playerId === viewer.id && vertex.building.kind === "settlement").length >= 5
-    ? translateText("All 5 settlements are on the board. Upgrade one to a city to free a settlement piece.")
-    : null;
-  const cityUnavailable = game && viewer
-    ? game.board.vertices.filter(vertex => vertex.building?.playerId === viewer.id && vertex.building.kind === "city").length >= 4
-      ? translateText("All 4 cities are on the board.")
-      : canAfford(COSTS.city) && !game.board.vertices.some(vertex => vertex.building?.playerId === viewer.id && vertex.building.kind === "settlement")
-        ? translateText("You have no settlements to upgrade. Build a settlement first.")
-        : null
-    : null;
-  const roadUnavailable = game && viewer
-    ? game.board.edges.filter(edge => edge.playerId === viewer.id && (edge.kind ?? "road") === "road").length >= 15
-      ? translateText("All 15 roads are on the board.")
-      : normalActions && canAfford(COSTS.road) && legalRoadEdges(game, viewer.id).length === 0
-        ? translateText("No legal position. Roads must connect to your roads, settlements, or cities.")
-        : null
-    : null;
-  const shipUnavailable = game && viewer
-    ? game.board.edges.filter(edge => edge.playerId === viewer.id && edge.kind === "ship").length >= 15
-      ? translateText("All 15 ships are on the board.")
-      : normalActions && canAfford(COSTS.ship) && legalShipEdges(game, viewer.id).length === 0
-        ? translateText("No legal position. Ships must connect to your ships, settlements, or cities.")
-        : null
-    : null;
-  const legalVertices =
-    game && viewer && isActive && !rollBusy
-      ? buildMode === "sabotage"
-        ? legalSabotageVertices(game, viewer.id)
-        : game.phase.type === "setup-settlement" || game.phase.type === "setup-reveal" || buildMode === "settlement"
-          ? legalSettlementVertices(game, viewer.id)
-          : buildMode === "city"
-            ? legalCityVertices(game, viewer.id)
-            : []
-      : [];
-  const legalEdges =
-    game &&
-      viewer &&
-      isActive &&
-      !rollBusy &&
-      (game.phase.type === "setup-road" ||
-        game.phase.type === "road-building" ||
+  const { settlementUnavailable, cityUnavailable, roadUnavailable, shipUnavailable } = useMemo(() => {
+    if (!game || !viewer) {
+      return { settlementUnavailable: null, cityUnavailable: null, roadUnavailable: null, shipUnavailable: null };
+    }
+    let settlementCount = 0;
+    let cityCount = 0;
+    for (const vertex of game.board.vertices) {
+      if (vertex.building?.playerId !== viewer.id) continue;
+      if (vertex.building.kind === "city") cityCount++;
+      else settlementCount++;
+    }
+    let roadCount = 0;
+    let shipCount = 0;
+    for (const edge of game.board.edges) {
+      if (edge.playerId !== viewer.id) continue;
+      if (edge.kind === "ship") shipCount++;
+      else roadCount++;
+    }
+    const canAffordCity = RESOURCES.every(resource => viewer.resources[resource] >= COSTS.city[resource]);
+    const canAffordRoad = RESOURCES.every(resource => viewer.resources[resource] >= COSTS.road[resource]);
+    const canAffordShip = RESOURCES.every(resource => viewer.resources[resource] >= COSTS.ship[resource]);
+    return {
+      settlementUnavailable: settlementCount >= 5
+        ? translateText("All 5 settlements are on the board. Upgrade one to a city to free a settlement piece.")
+        : null,
+      cityUnavailable: cityCount >= 4
+        ? translateText("All 4 cities are on the board.")
+        : canAffordCity && settlementCount === 0
+          ? translateText("You have no settlements to upgrade. Build a settlement first.")
+          : null,
+      roadUnavailable: roadCount >= 15
+        ? translateText("All 15 roads are on the board.")
+        : normalActions && canAffordRoad && legalRoadEdges(game, viewer.id).length === 0
+          ? translateText("No legal position. Roads must connect to your roads, settlements, or cities.")
+          : null,
+      shipUnavailable: shipCount >= 15
+        ? translateText("All 15 ships are on the board.")
+        : normalActions && canAffordShip && legalShipEdges(game, viewer.id).length === 0
+          ? translateText("No legal position. Ships must connect to your ships, settlements, or cities.")
+          : null,
+    };
+  }, [game, viewer, normalActions, translateText]);
+  const legalVertices = useMemo(() => {
+    if (!game || !viewer || !isActive || rollBusy) return EMPTY_STRING_LIST;
+    if (buildMode === "sabotage") return legalSabotageVertices(game, viewer.id);
+    if (game.phase.type === "setup-settlement" || game.phase.type === "setup-reveal" || buildMode === "settlement") {
+      return legalSettlementVertices(game, viewer.id);
+    }
+    if (buildMode === "city") return legalCityVertices(game, viewer.id);
+    return EMPTY_STRING_LIST;
+  }, [game, viewer, isActive, rollBusy, buildMode]);
+  const legalEdges = useMemo(() => {
+    if (
+      !game || !viewer || !isActive || rollBusy ||
+      !(game.phase.type === "setup-road" || game.phase.type === "road-building" ||
         buildMode === "road" || buildMode === "ship" || buildMode === "move-ship" || buildMode === "sabotage")
-      ? buildMode === "sabotage"
-        ? legalSabotageEdges(game, viewer.id)
-        : buildMode === "move-ship"
-          ? movingShipId ? legalShipDestinations(game, viewer.id, movingShipId)
-            : movableShipEdges(game, viewer.id).filter(id => legalShipDestinations(game, viewer.id, id).length)
-          : buildMode === "ship" ? legalShipEdges(game, viewer.id)
-            : buildMode === "road" ? legalRoadEdges(game, viewer.id)
-              : [...legalRoadEdges(game, viewer.id), ...legalShipEdges(game, viewer.id)]
-      : [];
-  const legalTiles =
-    game && viewer && isActive && !rollBusy
-      ? game.phase.type === "setup-reveal"
-        ? legalSetupRevealTiles(game, viewer.id)
-        : game.phase.type === "robber"
-          ? legalRobberOrPirateTiles(game)
-          : []
-      : [];
-  const selectedAction: GameAction | null =
-    !selected || !game
-      ? null
-      : selected.kind === "tile"
-        ? { type: game.phase.type === "setup-reveal" ? "reveal-tile" : game.board.tiles.find(tile => tile.id === selected.id)?.terrain === "sea" ? "move-pirate" : "move-robber", tileId: selected.id }
-        : selected.kind === "edge"
-          ? buildMode === "sabotage"
-            ? { type: "sabotage-route", edgeId: selected.id }
-            : buildMode === "move-ship" && movingShipId
-              ? { type: "move-ship", edgeId: movingShipId, destinationEdgeId: selected.id }
-              : { type: buildMode === "ship" || !legalRoadEdges(game, game.activePlayerId).includes(selected.id) ? "place-ship" : "place-road", edgeId: selected.id }
-          : buildMode === "sabotage"
-            ? { type: "sabotage-building", vertexId: selected.id }
-            : {
-              type: buildMode === "city" ? "place-city" : "place-settlement",
-              vertexId: selected.id,
-            };
-  const routeChoicePending =
+    ) {
+      return EMPTY_STRING_LIST;
+    }
+    if (buildMode === "sabotage") return legalSabotageEdges(game, viewer.id);
+    if (buildMode === "move-ship") {
+      return movingShipId
+        ? legalShipDestinations(game, viewer.id, movingShipId)
+        : movableShipEdges(game, viewer.id).filter(id => legalShipDestinations(game, viewer.id, id).length);
+    }
+    if (buildMode === "ship") return legalShipEdges(game, viewer.id);
+    if (buildMode === "road") return legalRoadEdges(game, viewer.id);
+    return [...legalRoadEdges(game, viewer.id), ...legalShipEdges(game, viewer.id)];
+  }, [game, viewer, isActive, rollBusy, buildMode, movingShipId]);
+  const legalTiles = useMemo(() => {
+    if (!game || !viewer || !isActive || rollBusy) return EMPTY_STRING_LIST;
+    if (game.phase.type === "setup-reveal") return legalSetupRevealTiles(game, viewer.id);
+    if (game.phase.type === "robber") return legalRobberOrPirateTiles(game);
+    return EMPTY_STRING_LIST;
+  }, [game, viewer, isActive, rollBusy]);
+  const selectedAction: GameAction | null = useMemo(() => {
+    if (!selected || !game) return null;
+    if (selected.kind === "tile") {
+      return {
+        type: game.phase.type === "setup-reveal"
+          ? "reveal-tile"
+          : game.board.tiles.find(tile => tile.id === selected.id)?.terrain === "sea"
+            ? "move-pirate"
+            : "move-robber",
+        tileId: selected.id,
+      };
+    }
+    if (selected.kind === "edge") {
+      if (buildMode === "sabotage") return { type: "sabotage-route", edgeId: selected.id };
+      if (buildMode === "move-ship" && movingShipId) return { type: "move-ship", edgeId: movingShipId, destinationEdgeId: selected.id };
+      return {
+        type: buildMode === "ship" || !legalRoadEdges(game, game.activePlayerId).includes(selected.id) ? "place-ship" : "place-road",
+        edgeId: selected.id,
+      };
+    }
+    return buildMode === "sabotage"
+      ? { type: "sabotage-building", vertexId: selected.id }
+      : { type: buildMode === "city" ? "place-city" : "place-settlement", vertexId: selected.id };
+  }, [selected, game, buildMode, movingShipId]);
+  const routeChoicePending = Boolean(
     selected?.kind === "edge" &&
     selectedAction?.type === "place-road" &&
     game && isSeafarers(game.variant) &&
     (game.phase.type === "setup-road" || game.phase.type === "road-building") &&
-    legalShipEdges(game, game.activePlayerId).includes(selected.id);
+    legalShipEdges(game, game.activePlayerId).includes(selected.id),
+  );
+
+  const openThemeDialog = useCallback(() => setDialog("theme"), []);
+  const openCustomMapDialog = useCallback(() => setDialog("custom-map"), []);
+  const handleBoardSelect = useCallback((kind: "vertex" | "edge" | "tile", id: string) => {
+    if (kind === "edge" && buildMode === "move-ship" && !movingShipId) {
+      setMovingShipId(id);
+      setSelected(null);
+      return;
+    }
+    setSelected({ kind, id });
+    setError("");
+  }, [buildMode, movingShipId]);
+
+  const previewTokens = useMemo(() => ({
+    pirateTileId: pirateStartTileId(preview.board, seededRandom(preview.seed)),
+    robberTileId: preview.board.tiles.find((tile) => tile.terrain === "desert")?.id,
+  }), [preview.board, preview.seed]);
+  const previewHeaderControls = useMemo(() => (
+    <MapSeedControls
+      value={mapCode}
+      showCopy
+      error={mapCodeInvalid ? translateText("Enter a valid 8-character map code.") : undefined}
+      onChange={value => {
+        setMapCode(value);
+        setMapCodeInvalid(false);
+      }}
+      onLoad={code => {
+        const normalized = normalizeMapSeed(code);
+        if (!normalized) {
+          setMapCodeInvalid(true);
+          return;
+        }
+        setMapCodeInvalid(false);
+        setPreview({
+          seed: normalized,
+          board: createBoard(seededRandom(normalized), variant,
+            variant === "custom-world" ? playableCustomMapConfig() : undefined),
+        });
+      }}
+      onShuffle={() => {
+        const seed = generateMapSeed();
+        setPreview({
+          seed,
+          board: createBoard(seededRandom(seed), variant,
+            variant === "custom-world" ? playableCustomMapConfig() : undefined),
+        });
+      }}
+    />
+  ), [mapCode, mapCodeInvalid, translateText, variant, customMapConfig]);
+
+  const playerSeatData = useMemo(() => {
+    if (!game) return null;
+    const scores = game.players.map(player => getScore(game, player.id));
+    const highestPublicScore = Math.max(...scores.map(score => score.public));
+    const showPublicScoreLeaders = scores.some(score => score.public < highestPublicScore);
+    return game.players.map((player, index) => {
+      const score = scores[index]!;
+      return {
+        player: {
+          ...player,
+          resourceCount: resourceTotal(player.resources),
+          developmentCount: player.developmentCards.length,
+          longestRoad: getLongestRoadLength(game, player.id),
+          score: game.winnerId ? score.total : score.public,
+        },
+        number: index + 1,
+        active: game.activePlayerId === player.id,
+        leading: showPublicScoreLeaders && score.public === highestPublicScore,
+        largestArmy: game.awards.largestArmy === player.id,
+        longestRoadAward: game.awards.longestRoad === player.id,
+        masterSaboteur: game.awards.masterSaboteur === player.id,
+        sabotageEnabled: game.sabotageEnabled === true,
+        islandBonus: score.islands ?? 0,
+        privateScore: player.id === viewerId ? score.total : undefined,
+      };
+    });
+  }, [game, viewerId]);
 
   function returnToTable() {
     setGame(null);
@@ -712,21 +817,73 @@ export function App() {
   }
 
   function playerCards() {
-    if (!game) return null;
-    const scores = game.players.map(player => getScore(game, player.id));
-    const highestPublicScore = Math.max(...scores.map(score => score.public));
-    const showPublicScoreLeaders = scores.some(score => score.public < highestPublicScore);
-    return game.players.map((player, index) => {
-      const score = scores[index]!;
-      return <PlayerSeat key={player.id} variant={game.variant} number={index + 1}
-        player={{ ...player, resourceCount: resourceTotal(player.resources), developmentCount: player.developmentCards.length, longestRoad: getLongestRoadLength(game, player.id), score: game.winnerId ? score.total : score.public }}
-        active={game.activePlayerId === player.id} leading={showPublicScoreLeaders && score.public === highestPublicScore}
-        largestArmy={game.awards.largestArmy === player.id} longestRoadAward={game.awards.longestRoad === player.id}
-        masterSaboteur={game.awards.masterSaboteur === player.id} sabotageEnabled={game.sabotageEnabled === true}
-        islandBonus={score.islands ?? 0}
-        privateScore={player.id === viewerId ? score.total : undefined} />;
-    });
+    if (!game || !playerSeatData) return null;
+    return playerSeatData.map(seat => (
+      <PlayerSeat
+        key={seat.player.id}
+        variant={game.variant}
+        number={seat.number}
+        player={seat.player}
+        active={seat.active}
+        leading={seat.leading}
+        largestArmy={seat.largestArmy}
+        longestRoadAward={seat.longestRoadAward}
+        masterSaboteur={seat.masterSaboteur}
+        sabotageEnabled={seat.sabotageEnabled}
+        islandBonus={seat.islandBonus}
+        privateScore={seat.privateScore}
+      />
+    ));
   }
+
+  const performEvent = useEffectEvent((action: GameAction) => perform(action));
+  const cancelSelection = useCallback(() => setSelected(null), []);
+  const pirateIndicator = useMemo(() => (
+    game && isSeafarers(game.variant)
+      ? {
+        onBoard: game.pirateTileId !== null,
+        enabled: isActive && !rollBusy && game.phase.type === "robber",
+        onSelect: () => {
+          if (game.pirateTileId !== null) performEvent({ type: "move-pirate", tileId: null });
+          else setError("Move the robber or pirate.");
+        },
+      }
+      : undefined
+  ), [game, isActive, rollBusy]);
+  const boardConfirmation = useMemo(() => {
+    if (!game || !viewer || !selectedAction || !selected) return undefined;
+    const title = selectedAction.type === "sabotage-route"
+      ? (() => {
+        const edge = game.board.edges.find(candidate => candidate.id === selectedAction.edgeId);
+        const owner = game.players.find(candidate => candidate.id === edge?.playerId);
+        return translateText(edge?.kind === "ship" ? "Destroy {name}'s ship?" : "Destroy {name}'s road?", { name: owner?.name ?? "" });
+      })()
+      : selectedAction.type === "sabotage-building"
+        ? (() => {
+          const building = game.board.vertices.find(candidate => candidate.id === selectedAction.vertexId)?.building;
+          const owner = game.players.find(candidate => candidate.id === building?.playerId);
+          return translateText(building?.kind === "city" ? "Reduce {name}'s city to a settlement?" : "Destroy {name}'s settlement?", { name: owner?.name ?? "" });
+        })()
+        : selected.kind === "tile"
+          ? translateText(selectedAction.type === "reveal-tile" ? "Choose this starting cell?" : selectedAction.type === "move-pirate" ? "Move the pirate here?" : "Move the robber here?")
+          : selected.kind === "edge"
+            ? translateText(selectedAction.type === "move-ship" ? "Move the ship here?" : routeChoicePending ? "Road or ship here?" : selectedAction.type === "place-ship" ? "Build a ship here?" : "Build a road here?")
+            : buildMode === "city"
+              ? translateText("Upgrade to a city?")
+              : translateText("Settle here?");
+    return {
+      title,
+      player: { name: viewer.name, color: viewer.color },
+      onConfirm: () => performEvent(selectedAction),
+      onCancel: cancelSelection,
+      ...(routeChoicePending && selectedAction.type === "place-road" ? {
+        choices: [
+          { label: translateText("Build road"), icon: <PieceIcon piece="road" />, onConfirm: () => performEvent(selectedAction) },
+          { label: translateText("Build ship"), icon: <PieceIcon piece="ship" />, onConfirm: () => performEvent({ type: "place-ship", edgeId: selectedAction.edgeId }) },
+        ],
+      } : {}),
+    };
+  }, [game, viewer, selectedAction, selected, routeChoicePending, buildMode, translateText, cancelSelection]);
 
   const gameMenu = <GameMenu icon={Boolean(viewer)} actions={[
     { label: translateText("Help"), icon: "help", onSelect: () => { setDialog("help"); setError(""); } },
@@ -1075,47 +1232,18 @@ export function App() {
               <div className="home-island-stage min-h-0 flex-1">
                 <Board
                   board={preview.board}
-                  players={[]}
-                  pirateTileId={pirateStartTileId(preview.board, seededRandom(preview.seed))}
+                  players={EMPTY_PLAYERS}
+                  pirateTileId={previewTokens.pirateTileId}
                   fillBoardWithWater={fillBoardWithWater}
-                  robberTileId={
-                    preview.board.tiles.find((tile) => tile.terrain === "desert")?.id
-                  }
+                  robberTileId={previewTokens.robberTileId}
                   interactive={false}
                   compact
                   fit
                   victoryTarget={victoryTarget(variant)}
-                  onChangeTheme={() => setDialog("theme")}
-                  onCustomizeMap={variant === "custom-world" ? () => setDialog("custom-map") : undefined}
+                  onChangeTheme={openThemeDialog}
+                  onCustomizeMap={variant === "custom-world" ? openCustomMapDialog : undefined}
                   customizeMapNeedsAttention={variant === "custom-world" && !isCustomMapConfig(customMapConfig)}
-                  headerControls={<MapSeedControls
-                    value={mapCode}
-                    showCopy
-                    error={mapCodeInvalid ? translateText("Enter a valid 8-character map code.") : undefined}
-                    onChange={value => {
-                      setMapCode(value);
-                      setMapCodeInvalid(false);
-                    }}
-                    onLoad={code => {
-                      const normalized = normalizeMapSeed(code);
-                      if (!normalized) {
-                        setMapCodeInvalid(true);
-                        return;
-                      }
-                      setMapCodeInvalid(false);
-                      setPreview({
-                        seed: normalized, board: createBoard(seededRandom(normalized), variant,
-                          variant === "custom-world" ? playableCustomMapConfig() : undefined)
-                      });
-                    }}
-                    onShuffle={() => {
-                      const seed = generateMapSeed();
-                      setPreview({
-                        seed, board: createBoard(seededRandom(seed), variant,
-                          variant === "custom-world" ? playableCustomMapConfig() : undefined)
-                      });
-                    }}
-                  />}
+                  headerControls={previewHeaderControls}
                 />
               </div>
             </section>
@@ -1188,7 +1316,7 @@ export function App() {
                 showBlockedSettlementLocations={showBlockedSettlementLocations}
                 fillBoardWithWater={fillBoardWithWater}
                 interactive={false}
-                onChangeTheme={() => setDialog("theme")}
+                onChangeTheme={openThemeDialog}
                 compact
                 fit
                 victoryTarget={victoryTarget(game.variant)}
@@ -1286,19 +1414,12 @@ export function App() {
                     routeMode={buildMode === "ship" || buildMode === "move-ship" || buildMode === "road" ? buildMode : null}
                     sabotageMode={buildMode === "sabotage"}
                     lastEruption={game.lastEruption ?? null}
-                    pirateIndicator={isSeafarers(game.variant) ? {
-                      onBoard: game.pirateTileId !== null,
-                      enabled: isActive && !rollBusy && game.phase.type === "robber",
-                      onSelect: () => {
-                        if (game.pirateTileId !== null) perform({ type: "move-pirate", tileId: null });
-                        else setError("Move the robber or pirate.");
-                      },
-                    } : undefined}
+                    pirateIndicator={pirateIndicator}
                     showBlockedSettlementLocations={showBlockedSettlementLocations}
                     fillBoardWithWater={fillBoardWithWater}
                     producingTileIds={producingTileIds}
                     rolledNumber={rolledNumber}
-                    onChangeTheme={() => setDialog("theme")}
+                    onChangeTheme={openThemeDialog}
                     fit
                     victoryTarget={victoryTarget(game.variant)}
                     legalVertexIds={legalVertices}
@@ -1306,45 +1427,8 @@ export function App() {
                     legalTileIds={legalTiles}
                     tileSelectionMode={game.phase.type === "setup-reveal" ? "setup" : "robber"}
                     selectedId={selected?.id ?? movingShipId}
-                    confirmation={selectedAction && selected ? {
-                      title: selectedAction.type === "sabotage-route"
-                        ? (() => {
-                          const edge = game.board.edges.find(candidate => candidate.id === selectedAction.edgeId);
-                          const owner = game.players.find(candidate => candidate.id === edge?.playerId);
-                          return translateText(edge?.kind === "ship" ? "Destroy {name}'s ship?" : "Destroy {name}'s road?", { name: owner?.name ?? "" });
-                        })()
-                        : selectedAction.type === "sabotage-building"
-                          ? (() => {
-                            const building = game.board.vertices.find(candidate => candidate.id === selectedAction.vertexId)?.building;
-                            const owner = game.players.find(candidate => candidate.id === building?.playerId);
-                            return translateText(building?.kind === "city" ? "Reduce {name}'s city to a settlement?" : "Destroy {name}'s settlement?", { name: owner?.name ?? "" });
-                          })()
-                          : selected.kind === "tile"
-                            ? translateText(selectedAction.type === "reveal-tile" ? "Choose this starting cell?" : selectedAction.type === "move-pirate" ? "Move the pirate here?" : "Move the robber here?")
-                            : selected.kind === "edge"
-                              ? translateText(selectedAction.type === "move-ship" ? "Move the ship here?" : routeChoicePending ? "Road or ship here?" : selectedAction.type === "place-ship" ? "Build a ship here?" : "Build a road here?")
-                              : buildMode === "city"
-                                ? translateText("Upgrade to a city?")
-                                : translateText("Settle here?"),
-                      player: { name: viewer.name, color: viewer.color },
-                      onConfirm: () => perform(selectedAction),
-                      onCancel: () => setSelected(null),
-                      ...(routeChoicePending ? {
-                        choices: [
-                          { label: translateText("Build road"), icon: <PieceIcon piece="road" />, onConfirm: () => perform(selectedAction) },
-                          { label: translateText("Build ship"), icon: <PieceIcon piece="ship" />, onConfirm: () => perform({ ...selectedAction, type: "place-ship" }) },
-                        ],
-                      } : {}),
-                    } : undefined}
-                    onSelect={(kind, id) => {
-                      if (kind === "edge" && buildMode === "move-ship" && !movingShipId) {
-                        setMovingShipId(id);
-                        setSelected(null);
-                        return;
-                      }
-                      setSelected({ kind, id });
-                      setError("");
-                    }}
+                    confirmation={boardConfirmation}
+                    onSelect={handleBoardSelect}
                   />
                   {error && mobileView === "board" && (
                     <p
@@ -1771,7 +1855,7 @@ export function App() {
               <RollSummary seafarers={isSeafarers(game.variant)} outcome={rollPresentation?.outcome} stage={rollPresentation?.stage} />
               <BankSupply resources={game.bank} developmentCards={game.developmentDeck.length} />
             </div>
-            <Board board={game.board} fogRevealHistory={fogRevealHistory} boardMotionHistory={boardMotionHistory} players={game.players} robberTileId={game.robberTileId} pirateTileId={game.pirateTileId} tornadoTileId={game.tornadoTileId} lastEruption={game.lastEruption ?? null} showBlockedSettlementLocations={showBlockedSettlementLocations} fillBoardWithWater={fillBoardWithWater} producingTileIds={producingTileIds} rolledNumber={rolledNumber} onChangeTheme={() => setDialog("theme")} interactive={false} compact fit victoryTarget={victoryTarget(game.variant)} />
+            <Board board={game.board} fogRevealHistory={fogRevealHistory} boardMotionHistory={boardMotionHistory} players={game.players} robberTileId={game.robberTileId} pirateTileId={game.pirateTileId} tornadoTileId={game.tornadoTileId} lastEruption={game.lastEruption ?? null} showBlockedSettlementLocations={showBlockedSettlementLocations} fillBoardWithWater={fillBoardWithWater} producingTileIds={producingTileIds} rolledNumber={rolledNumber} onChangeTheme={openThemeDialog} interactive={false} compact fit victoryTarget={victoryTarget(game.variant)} />
             {error && <p role="alert" className="mt-4 text-sm text-clay">{errorText}</p>}
           </main>
         )}
@@ -1792,8 +1876,11 @@ export function App() {
             onChange={nextConfig => {
               setCustomMapConfig(nextConfig);
               if (isCustomMapConfig(nextConfig)) {
+                const previousConfig = lastValidCustomMapConfig.current;
                 lastValidCustomMapConfig.current = nextConfig;
-                setPreview(current => ({ seed: current.seed, board: createBoard(seededRandom(current.seed), "custom-world", nextConfig) }));
+                if (preview.board.variant !== "custom-world" || !sameCustomMapBoardShape(previousConfig, nextConfig)) {
+                  setPreview(current => ({ seed: current.seed, board: createBoard(seededRandom(current.seed), "custom-world", nextConfig) }));
+                }
               }
             }}
             onClose={() => setDialog(null)}

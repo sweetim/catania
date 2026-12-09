@@ -60,8 +60,18 @@ function tradeIdentity(value: unknown): value is TradeIdentity {
     (value.give === null || resources(value.give)) && resources(value.receive) &&
     (!Object.hasOwn(value, "partnerPrice") || resources(value.partnerPrice));
 }
+const IDENTIFIER_PATTERNS = {
+  player: /^player-[1-4]$/,
+  vertex: /^vertex-[0-9]{1,3}$/,
+  edge: /^edge-[0-9]{1,3}$/,
+  tile: /^tile-[0-9]{1,3}$/,
+  development: /^development-[0-9]{1,3}$/,
+} as const;
+const ISLAND_ID_PATTERN = /^(main|island-[1-9][0-9]{0,2})$/;
+const TEXT_ENCODER = new TextEncoder();
+
 function identifier(value: unknown, kind: "player" | "vertex" | "edge" | "tile" | "development"): value is string {
-  return typeof value === "string" && (kind === "player" ? /^player-[1-4]$/ : new RegExp(`^${kind}-[0-9]{1,3}$`)).test(value);
+  return typeof value === "string" && IDENTIFIER_PATTERNS[kind].test(value);
 }
 function buildMode(value: unknown): value is BuildMode {
   return value === null || value === "road" || value === "ship" || value === "move-ship" || value === "settlement" || value === "city" || value === "sabotage";
@@ -69,7 +79,7 @@ function buildMode(value: unknown): value is BuildMode {
 function messageRecord(value: unknown, maximum: number): RecordValue {
   if (!record(value)) throw new GameError("Invalid network message.");
   let size: number;
-  try { size = new TextEncoder().encode(JSON.stringify(value)).byteLength; }
+  try { size = TEXT_ENCODER.encode(JSON.stringify(value)).byteLength; }
   catch { throw new GameError("Invalid network message."); }
   if (size > maximum) throw new GameError("Network message is too large.");
   return value;
@@ -188,7 +198,7 @@ function board(value: unknown): boolean {
     (!Object.hasOwn(value, "variant") || isGameVariant(value.variant)) &&
     (!Object.hasOwn(value, "fogWorld") || typeof value.fogWorld === "boolean") &&
     array(value.tiles, 42, tile => record(tile) && fields(tile, ["id", "x", "y", "terrain", "number", "vertexIds"], ["islandId"]) && identifier(tile.id, "tile") && position(tile) &&
-      (!Object.hasOwn(tile, "islandId") || (typeof tile.islandId === "string" && /^(main|island-[1-9][0-9]{0,2})$/.test(tile.islandId))) &&
+      (!Object.hasOwn(tile, "islandId") || (typeof tile.islandId === "string" && ISLAND_ID_PATTERN.test(tile.islandId))) &&
       (resource(tile.terrain) || ["desert", "sea", "gold", "fog", "volcano"].includes(tile.terrain as string)) && (tile.number === null || integer(tile.number, 12)) && array(tile.vertexIds, 6, value => identifier(value, "vertex"))) &&
     array(value.vertices, 130, vertex => record(vertex) && fields(vertex, ["id", "x", "y", "tileIds", "edgeIds", "building"]) && identifier(vertex.id, "vertex") && position(vertex) &&
       array(vertex.tileIds, 3, value => identifier(value, "tile")) && array(vertex.edgeIds, 3, value => identifier(value, "edge")) &&

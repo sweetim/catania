@@ -1,7 +1,7 @@
 // Catania service worker: installable app shell with offline launch.
 // Bun copies this file into dist/ verbatim, so it stays plain JavaScript.
 // Bump VERSION to push refreshed shell assets and public/ files to clients.
-const VERSION = "catania-v2";
+const VERSION = "catania-v3";
 const PRECACHE_URLS = [
   "/",
   "/manifest.webmanifest",
@@ -31,16 +31,20 @@ self.addEventListener("activate", (event) => {
 });
 
 self.addEventListener("message", (event) => {
-  if (event.data?.type !== "CACHE_URLS") return;
+  if (event.data?.type !== "CACHE_URLS" || !Array.isArray(event.data.urls)) return;
+  const urls = [...new Set(event.data.urls)];
   event.waitUntil(
-    Promise.all(
-      event.data.urls.map((url) =>
-        fetch(url)
-          .then((response) => {
-            if (!response.ok) return;
-            return caches.open(VERSION).then((cache) => cache.put(url, response));
-          })
-          .catch(() => undefined),
+    caches.open(VERSION).then((cache) =>
+      Promise.all(
+        urls.map(async (url) => {
+          try {
+            if (await cache.match(url)) return;
+            const response = await fetch(url);
+            if (response.ok) await cache.put(url, response);
+          } catch {
+            // Ignore best-effort warm-up failures.
+          }
+        }),
       ),
     ),
   );
@@ -52,13 +56,14 @@ self.addEventListener("fetch", (event) => {
 
   if (event.request.mode === "navigate") {
     // Network-first keeps deployed updates prompt; the cached shell answers offline.
+    const navigationKey = new URL(url.pathname, self.location.origin);
     event.respondWith(
       fetch(event.request)
         .then((response) => {
-          cacheResponse(url, response.clone());
+          event.waitUntil(cacheResponse(navigationKey, response.clone()));
           return response;
         })
-        .catch(() => caches.match(url).then((cached) => cached ?? caches.match("/"))),
+        .catch(() => caches.match(navigationKey).then((cached) => cached ?? caches.match("/"))),
     );
     return;
   }
@@ -69,14 +74,14 @@ self.addEventListener("fetch", (event) => {
       (cached) =>
         cached ??
         fetch(event.request).then((response) => {
-          cacheResponse(url, response.clone());
+          event.waitUntil(cacheResponse(url, response.clone()));
           return response;
         }),
     ),
   );
 });
 
-function cacheResponse(url, response) {
-  if (!response.ok) return;
-  caches.open(VERSION).then((cache) => cache.put(url, response));
+function cacheResponse(key, response) {
+  if (!response.ok) return Promise.resolve();
+  return caches.open(VERSION).then((cache) => cache.put(key, response));
 }

@@ -18,14 +18,17 @@ export function detectLanguage(locales: readonly string[]): Language {
   return "en";
 }
 
+const PLACEHOLDER_PATTERN = /\{(\w+)\}/g;
+
 export function translate<Catalog extends TranslationCatalog>(
   language: Language,
   catalog: Catalog,
   message: keyof Catalog & string,
-  parameters: TranslationParameters = {},
+  parameters?: TranslationParameters,
 ): string {
   const template = language === "ja" ? catalog[message]! : message;
-  return template.replace(/\{(\w+)\}/g, (placeholder, name: string) =>
+  if (!parameters) return template;
+  return template.replace(PLACEHOLDER_PATTERN, (placeholder, name: string) =>
     Object.hasOwn(parameters, name) ? String(parameters[name]) : placeholder,
   );
 }

@@ -16,13 +16,16 @@ const server = serve({
       if (relative.includes("..")) return new Response(null, { status: 404 });
       const file = Bun.file(path.join(dist, relative));
       if (await file.exists()) {
-        const headers: Record<string, string> | undefined =
-          relative === "sw.js"
+        const headers: Record<string, string> =
+          relative === "sw.js" || relative === "index.html"
             ? { "Cache-Control": "no-cache" }
-            : relative === ".well-known/apple-app-site-association" || relative === ".well-known/assetlinks.json"
-              ? { "Content-Type": "application/json" }
-              : undefined;
-        return new Response(file, headers ? { headers } : undefined);
+            : /^chunk-.*\.(js|css|map)$/.test(relative)
+              ? { "Cache-Control": "public, max-age=31536000, immutable" }
+              : { "Cache-Control": "public, max-age=3600" };
+        if (relative === ".well-known/apple-app-site-association" || relative === ".well-known/assetlinks.json") {
+          headers["Content-Type"] = "application/json";
+        }
+        return new Response(file, { headers });
       }
       return new Response(Bun.file(path.join(dist, "index.html")), {
         headers: { "Cache-Control": "no-cache" },

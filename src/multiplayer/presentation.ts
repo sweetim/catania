@@ -1,7 +1,8 @@
 import { match } from "ts-pattern";
-import { isResource } from "../game/board";
+import { getBoardIndex, isResource } from "../game/board";
 import { emptyResources, RESOURCES, resourceTotal } from "../game/engine";
-import type { DevelopmentKind, Resource, Resources } from "../game/types";
+import type { GameMessage } from "../game/messages";
+import type { Board, DevelopmentKind, Resource, Resources } from "../game/types";
 import type { SabotageNoticeEvent, TradeOutcomeEvent } from "../components/PrivateNotices";
 import type { PublicGame } from "./types";
 
@@ -28,13 +29,14 @@ export function computeSharedRollProduction(previous: PublicGame, next: PublicGa
     paid[resource] = Math.max(0, previous.bank[resource] - next.bank[resource]);
   }
 
+  const { verticesById } = getBoardIndex(next.board as Board);
   const producingTileIds: string[] = [];
   for (const tile of next.board.tiles) {
     if (tile.number !== rolledNumber || tile.id === next.robberTileId || tile.id === next.tornadoTileId) continue;
     if (!isResource(tile.terrain) && tile.terrain !== "gold") continue;
     let hasAdjacentBuilding = false;
     for (const vertexId of tile.vertexIds) {
-      const vertex = next.board.vertices.find(candidate => candidate.id === vertexId);
+      const vertex = verticesById.get(vertexId);
       if (!vertex?.building) continue;
       hasAdjacentBuilding = true;
       if (isResource(tile.terrain)) {
@@ -51,19 +53,34 @@ export function computeSharedRollProduction(previous: PublicGame, next: PublicGa
   return { producingTileIds, shortages };
 }
 
+function sameGameMessage(first: GameMessage, second: GameMessage): boolean {
+  if (first === second) return true;
+  if (first.key !== second.key) return false;
+  const firstParameters = first.parameters;
+  const secondParameters = second.parameters;
+  if (firstParameters === secondParameters) return true;
+  if (!firstParameters || !secondParameters) return false;
+  const firstKeys = Object.keys(firstParameters);
+  if (firstKeys.length !== Object.keys(secondParameters).length) return false;
+  for (const key of firstKeys) {
+    if (!Object.hasOwn(secondParameters, key) || firstParameters[key] !== secondParameters[key]) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function newLogEntries(previous: PublicGame, next: PublicGame): PublicGame["log"] {
   if (previous.gameId !== next.gameId) return [];
   if (next.log.length > previous.log.length) {
     return next.log.slice(previous.log.length);
   }
   if (next.log.length === 0) return [];
-  const previousSerialized = previous.log.map(entry => JSON.stringify(entry));
-  const nextSerialized = next.log.map(entry => JSON.stringify(entry));
-  const maximumOverlap = Math.min(previousSerialized.length, nextSerialized.length);
+  const maximumOverlap = Math.min(previous.log.length, next.log.length);
   for (let overlap = maximumOverlap; overlap > 0; overlap--) {
     let matches = true;
     for (let index = 0; index < overlap; index++) {
-      if (previousSerialized[previousSerialized.length - overlap + index] !== nextSerialized[index]) {
+      if (!sameGameMessage(previous.log[previous.log.length - overlap + index]!, next.log[index]!)) {
         matches = false;
         break;
       }

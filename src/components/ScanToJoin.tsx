@@ -1,6 +1,10 @@
-import { useEffect, useRef, useState } from "react";
-import jsQR from "jsqr";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Dialog } from "./GameUi";
+
+const loadQrDecoder = async (): Promise<typeof import("jsqr")["default"]> => {
+  const module = await import("jsqr");
+  return module.default;
+};
 import { useLanguage, useTranslation } from "../localization";
 import { appTranslations } from "../translations/app";
 import { parseInvitationUrl } from "../multiplayer/invitation";
@@ -18,15 +22,16 @@ export function ScanToJoin({ onClose }: { onClose: () => void }) {
   const [notice, setNotice] = useState<ScanNotice>("scanning");
   const nativeMobileApp = isNativeMobileApp();
 
+  const handleClose = useEffectEvent(() => onClose());
+
   useEffect(() => {
     if (!nativeMobileApp) return;
-    const handleNativeClose = () => onClose();
-    window.addEventListener(NATIVE_SCAN_CLOSED_EVENT, handleNativeClose);
+    window.addEventListener(NATIVE_SCAN_CLOSED_EVENT, handleClose);
     requestNativeQrScan(language);
     return () => {
-      window.removeEventListener(NATIVE_SCAN_CLOSED_EVENT, handleNativeClose);
+      window.removeEventListener(NATIVE_SCAN_CLOSED_EVENT, handleClose);
     };
-  }, [language, nativeMobileApp, onClose]);
+  }, [language, nativeMobileApp]);
 
   useEffect(() => {
     if (nativeMobileApp) return;
@@ -37,27 +42,36 @@ export function ScanToJoin({ onClose }: { onClose: () => void }) {
     let cancelled = false;
     const canvas = document.createElement("canvas");
     const context = canvas.getContext("2d", { willReadFrequently: true });
-    const scan = () => {
-      if (!video.videoWidth || !context) return;
+    const scan = (decodeQr: typeof import("jsqr")["default"]): boolean => {
+      if (!video.videoWidth || !context) return true;
       const scale = Math.min(1, 480 / Math.max(video.videoWidth, video.videoHeight));
-      canvas.width = Math.round(video.videoWidth * scale);
-      canvas.height = Math.round(video.videoHeight * scale);
-      context.drawImage(video, 0, 0, canvas.width, canvas.height);
-      const image = context.getImageData(0, 0, canvas.width, canvas.height);
-      const code = jsQR(image.data, image.width, image.height, { inversionAttempts: "attemptBoth" });
-      if (!code) return;
+      const nextWidth = Math.round(video.videoWidth * scale);
+      const nextHeight = Math.round(video.videoHeight * scale);
+      if (canvas.width !== nextWidth) canvas.width = nextWidth;
+      if (canvas.height !== nextHeight) canvas.height = nextHeight;
+      context.drawImage(video, 0, 0, nextWidth, nextHeight);
+      const image = context.getImageData(0, 0, nextWidth, nextHeight);
+      const code = decodeQr(image.data, image.width, image.height, { inversionAttempts: "attemptBoth" });
+      if (!code) return true;
       const invitation = parseInvitationUrl(code.data);
       if (!invitation) {
         setNotice("invalid");
-        return;
+        return true;
       }
       if (invitation.url.origin !== window.location.origin) {
         setNotice("foreign");
-        return;
+        return true;
       }
       setNotice("joining");
-      window.clearInterval(timer);
       window.location.assign(invitation.url.href);
+      return false;
+    };
+    const scheduleScan = (decodeQr: typeof import("jsqr")["default"]) => {
+      if (cancelled) return;
+      timer = window.setTimeout(() => {
+        if (cancelled) return;
+        if (scan(decodeQr) && !cancelled) scheduleScan(decodeQr);
+      }, 250);
     };
     const start = async () => {
       if (!navigator.mediaDevices?.getUserMedia) {
@@ -83,18 +97,18 @@ export function ScanToJoin({ onClose }: { onClose: () => void }) {
         return;
       }
       video.srcObject = stream;
-      await video.play().catch(() => {});
-      if (cancelled) {
+      const [decodeQr] = await Promise.all([loadQrDecoder(), video.play().catch(() => {})]);
+      if (cancelled || !decodeQr) {
         stream.getTracks().forEach(track => track.stop());
         video.srcObject = null;
         return;
       }
-      timer = window.setInterval(scan, 250);
+      scheduleScan(decodeQr);
     };
     void start();
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      window.clearTimeout(timer);
       stream?.getTracks().forEach(track => track.stop());
       video.srcObject = null;
     };

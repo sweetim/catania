@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react";
+import { memo, type CSSProperties } from "react";
 
 type TornadoSurface = "land" | "sea";
 type StreakTone = "bright" | "warm" | "shadow";
@@ -59,7 +59,7 @@ function streakColor(tone: StreakTone, surface: TornadoSurface) {
   return surface === "sea" ? "#416e84" : "#5c7787";
 }
 
-export function TornadoTokenDefinitions({ idPrefix }: { idPrefix: string }) {
+export const TornadoTokenDefinitions = memo(function TornadoTokenDefinitions({ idPrefix }: { idPrefix: string }) {
   return (
     <>
       <linearGradient id={`${idPrefix}-funnel`} gradientUnits="userSpaceOnUse" x1="0" y1="-40" x2="0" y2="29">
@@ -131,9 +131,9 @@ export function TornadoTokenDefinitions({ idPrefix }: { idPrefix: string }) {
       <clipPath id={`${idPrefix}-cap-clip`}><path d={CAP_PATH} /></clipPath>
     </>
   );
-}
+});
 
-export function TornadoToken({
+export const TornadoToken = memo(function TornadoToken({
   idPrefix,
   surface = "land",
   leanAngle = 0,
@@ -269,4 +269,4 @@ export function TornadoToken({
       </g>
     </g>
   );
-}
+});

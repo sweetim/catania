@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { ChevronDownIcon, GlobeIcon } from "./components/Icons";
 import { detectLanguage, LANGUAGE_STORAGE_KEY, translate, type Language, type TranslationCatalog, type TranslationParameters } from "./i18n";
 
@@ -18,14 +18,14 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
     return detectLanguage(navigator.languages.length ? navigator.languages : [navigator.language]);
   });
 
-  function setLanguage(nextLanguage: Language) {
+  const setLanguage = useCallback((nextLanguage: Language) => {
     updateLanguage(nextLanguage);
     try {
       window.localStorage.setItem(LANGUAGE_STORAGE_KEY, nextLanguage);
     } catch {
       // A manual choice still works for this visit without browser storage.
     }
-  }
+  }, []);
 
   useEffect(() => {
     document.documentElement.lang = language;
@@ -35,7 +35,9 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
       : "Gather around Catania. A local, pass-and-play island-building board game for three or four players.");
   }, [language]);
 
-  return <LanguageContext value={{ language, setLanguage }}>{children}</LanguageContext>;
+  const contextValue = useMemo(() => ({ language, setLanguage }), [language, setLanguage]);
+
+  return <LanguageContext value={contextValue}>{children}</LanguageContext>;
 }
 
 export function useLanguage() {
@@ -44,8 +46,8 @@ export function useLanguage() {
 
 export function useTranslation<Catalog extends TranslationCatalog>(catalog: Catalog) {
   const { language } = useLanguage();
-  return (message: keyof Catalog & string, parameters?: TranslationParameters) =>
-    translate(language, catalog, message, parameters);
+  return useCallback((message: keyof Catalog & string, parameters?: TranslationParameters) =>
+    translate(language, catalog, message, parameters), [language, catalog]);
 }
 
 export function LanguageSelector() {

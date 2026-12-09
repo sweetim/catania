@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { createBoard, isResource } from "../../src/game/board";
+import { createBoard, isResource, seededRandom } from "../../src/game/board";
 import { formatGameMessage } from "../../src/game/messages";
 import {
   applyAction, blockedSettlementVertices, COSTS, createGame, emptyResources, getLongestRoadLength, getScore, getTradeRatio,
-  legalCityVertices, legalRoadEdges, legalSettlementVertices, RESOURCES, resourceTotal,
+  legalCityVertices, legalRoadEdges, legalSettlementVertices, legalSetupRevealTiles, legalShipEdges, RESOURCES, resourceTotal,
 } from "../../src/game/engine";
 import type { Building, DevelopmentKind, GameAction, GameState, Player, Resources, Vertex } from "../../src/game/types";
 
@@ -1431,4 +1431,174 @@ describe("victory, turns and atomic validation", () => {
       expect(actions.has(type)).toBe(true);
     }
   }, 30000);
+
+  test("getLongestRoadLength matches brute-force DFS across 240 randomized Seafarers graphs", () => {
+    function referenceLongestRoadLength(state: GameState, playerId: string): number {
+      const ownedEdges = state.board.edges.filter(edge => edge.playerId === playerId);
+      if (ownedEdges.length <= 1) return ownedEdges.length;
+      const verticesById = new Map(state.board.vertices.map(vertex => [vertex.id, vertex]));
+      const incidentByVertex = new Map<string, typeof ownedEdges>();
+      for (const edge of ownedEdges) {
+        for (const vertexId of edge.vertexIds) {
+          let list = incidentByVertex.get(vertexId);
+          if (!list) {
+            list = [];
+            incidentByVertex.set(vertexId, list);
+          }
+          list.push(edge);
+        }
+      }
+      const used = new Set<string>();
+      let best = 0;
+
+      function walk(currentVertexId: string, previousEdge: (typeof ownedEdges)[number] | null, length: number): void {
+        if (length > best) best = length;
+        const vertex = verticesById.get(currentVertexId)!;
+        if (previousEdge && vertex.building && vertex.building.playerId !== playerId) return;
+        for (const nextEdge of incidentByVertex.get(currentVertexId) ?? []) {
+          if (used.has(nextEdge.id)) continue;
+          if (previousEdge && (previousEdge.kind ?? "road") !== (nextEdge.kind ?? "road") && vertex.building?.playerId !== playerId) {
+            continue;
+          }
+          const nextVertexId = nextEdge.vertexIds[0] === currentVertexId ? nextEdge.vertexIds[1] : nextEdge.vertexIds[0];
+          used.add(nextEdge.id);
+          walk(nextVertexId, nextEdge, length + 1);
+          used.delete(nextEdge.id);
+        }
+      }
+
+      for (const startVertexId of incidentByVertex.keys()) {
+        walk(startVertexId, null, 0);
+      }
+      return best;
+    }
+
+    const baseBoard = createBoard(seededRandom("longest-road-property"), "seafarers");
+    for (let trial = 0; trial < 240; trial++) {
+      const random = seededRandom(`longest-road-trial-${trial}`);
+      const state = createGame(profiles.slice(0, 3), random, baseBoard, "seafarers");
+      const targetEdgeCount = 2 + Math.floor(random() * 11);
+      const chosenEdges: typeof state.board.edges = [];
+      const frontier = new Set<string>();
+      const seedEdge = state.board.edges[Math.floor(random() * state.board.edges.length)]!;
+      chosenEdges.push(seedEdge);
+      seedEdge.vertexIds.forEach(vertexId => frontier.add(vertexId));
+
+      while (chosenEdges.length < targetEdgeCount) {
+        const adjacentCandidates = state.board.edges.filter(
+          edge => !chosenEdges.includes(edge) && edge.vertexIds.some(vertexId => frontier.has(vertexId)),
+        );
+        const pool = adjacentCandidates.length > 0 && random() < 0.85 ? adjacentCandidates : state.board.edges.filter(edge => !chosenEdges.includes(edge));
+        if (pool.length === 0) break;
+        const picked = pool[Math.floor(random() * pool.length)]!;
+        chosenEdges.push(picked);
+        picked.vertexIds.forEach(vertexId => frontier.add(vertexId));
+      }
+
+      const vertexIds = new Set<string>();
+      for (const edge of chosenEdges) {
+        edge.playerId = firstPlayer;
+        edge.kind = random() < 0.45 ? "ship" : "road";
+        edge.vertexIds.forEach(vertexId => vertexIds.add(vertexId));
+      }
+
+      const touchedVertices = [...vertexIds]
+        .map(vertexId => state.board.vertices.find(vertex => vertex.id === vertexId)!)
+        .sort(() => random() - 0.5);
+      for (const vertex of touchedVertices) {
+        const roll = random();
+        if (roll < 0.22) {
+          vertex.building = { playerId: firstPlayer, kind: "settlement" };
+        } else if (roll < 0.34) {
+          vertex.building = { playerId: secondPlayer, kind: "settlement" };
+        }
+      }
+
+      expect(getLongestRoadLength(state, firstPlayer)).toBe(referenceLongestRoadLength(state, firstPlayer));
+    }
+  });
+
+  test("fog-world exploration and victory applyAction calls never mutate input state", () => {
+    const random = seededRandom("fog-immutability-victory");
+    const board = createBoard(random, "foggy-world");
+    let state = createGame(profiles.slice(0, 3), random, board, "foggy-world", 3);
+
+    while (state.phase.type !== "actions") {
+      if (state.phase.type === "setup-settlement") {
+        const vertexId = legalSettlementVertices(state, state.activePlayerId)[0]!;
+        const beforeSnapshot = JSON.stringify(state);
+        const nextState = applyAction(state, state.activePlayerId, { type: "place-settlement", vertexId }, random);
+        expect(JSON.stringify(state)).toBe(beforeSnapshot);
+        state = nextState;
+      } else if (state.phase.type === "setup-road") {
+        const roadId = legalRoadEdges(state, state.activePlayerId)[0];
+        const action: GameAction = roadId
+          ? { type: "place-road", edgeId: roadId }
+          : { type: "place-ship", edgeId: legalShipEdges(state, state.activePlayerId)[0]! };
+        const beforeSnapshot = JSON.stringify(state);
+        const nextState = applyAction(state, state.activePlayerId, action, random);
+        expect(JSON.stringify(state)).toBe(beforeSnapshot);
+        state = nextState;
+      } else if (state.phase.type === "setup-reveal") {
+        const tileId = legalSetupRevealTiles(state, state.activePlayerId)[0]!;
+        const beforeSnapshot = JSON.stringify(state);
+        const nextState = applyAction(state, state.activePlayerId, { type: "reveal-tile", tileId }, random);
+        expect(JSON.stringify(state)).toBe(beforeSnapshot);
+        state = nextState;
+      } else if (state.phase.type === "gold") {
+        const [recipientId, requiredCount] = Object.entries(state.phase.required).find(([, count]) => count > 0)!;
+        const chosen = emptyResources();
+        let remaining = requiredCount;
+        for (const resource of RESOURCES) {
+          const take = Math.min(state.bank[resource], remaining);
+          chosen[resource] = take;
+          remaining -= take;
+        }
+        const beforeSnapshot = JSON.stringify(state);
+        const nextState = applyAction(state, recipientId, { type: "choose-gold", resources: chosen }, random);
+        expect(JSON.stringify(state)).toBe(beforeSnapshot);
+        state = nextState;
+      } else if (state.phase.type === "roll") {
+        const beforeSnapshot = JSON.stringify(state);
+        const nextState = applyAction(state, state.activePlayerId, { type: "roll" }, () => 0.4);
+        expect(JSON.stringify(state)).toBe(beforeSnapshot);
+        state = nextState;
+      } else {
+        throw new Error(`Unexpected phase during setup: ${state.phase.type}`);
+      }
+    }
+
+    const activePlayer = state.players.find(player => player.id === state.activePlayerId)!;
+    activePlayer.resources = resources({ wood: 10, brick: 10, wool: 10, grain: 10, ore: 10 });
+    const shipEdge = legalShipEdges(state, activePlayer.id)[0];
+    if (shipEdge) {
+      const beforeShip = JSON.stringify(state);
+      const afterShip = applyAction(state, activePlayer.id, { type: "place-ship", edgeId: shipEdge }, random);
+      expect(JSON.stringify(state)).toBe(beforeShip);
+      state = afterShip;
+    } else {
+      const roadEdge = legalRoadEdges(state, activePlayer.id)[0]!;
+      const beforeRoad = JSON.stringify(state);
+      const afterRoad = applyAction(state, activePlayer.id, { type: "place-road", edgeId: roadEdge }, random);
+      expect(JSON.stringify(state)).toBe(beforeRoad);
+      state = afterRoad;
+    }
+
+    const cityVertexId = legalCityVertices(state, activePlayer.id)[0]!;
+    const beforeWinningAction = JSON.stringify(state);
+    const finishedState = applyAction(
+      state,
+      activePlayer.id,
+      { type: "place-city", vertexId: cityVertexId },
+      random,
+    );
+
+    expect(JSON.stringify(state)).toBe(beforeWinningAction);
+    expect(finishedState.phase).toEqual({ type: "finished" });
+    expect(finishedState.winnerId).toBe(activePlayer.id);
+    expect(state.board.tiles.some(tile => tile.terrain === "fog")).toBe(true);
+    expect(finishedState.board.tiles.some(tile => tile.terrain === "fog")).toBe(false);
+    expect(finishedState.board).not.toBe(state.board);
+    expect(finishedState.board.fogDiscoveryDeck).not.toBe(state.board.fogDiscoveryDeck);
+  });
 });

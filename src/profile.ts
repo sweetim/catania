@@ -38,18 +38,22 @@ function count(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
+const IDENTIFIER_PATTERN = /^[a-zA-Z0-9_-]{1,80}$/;
+const CONTROL_CHARACTER_PATTERN = /\p{C}/u;
+
 function historyFrom(value: unknown): ProfileGame | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const candidate = value as Record<string, unknown>;
-  if (typeof candidate.gameId !== "string" || !/^[a-zA-Z0-9_-]{1,80}$/.test(candidate.gameId) ||
-    typeof candidate.mapCode !== "string" || !normalizeMapSeed(candidate.mapCode) ||
+  const mapCode = typeof candidate.mapCode === "string" ? normalizeMapSeed(candidate.mapCode) : null;
+  if (typeof candidate.gameId !== "string" || !IDENTIFIER_PATTERN.test(candidate.gameId) ||
+    !mapCode ||
     !isGameVariant(candidate.variant) ||
     (Object.hasOwn(candidate, "customMapConfig") && !isCustomMapConfig(candidate.customMapConfig)) ||
     typeof candidate.won !== "boolean" || !count(candidate.points) || !count(candidate.turnCount) ||
     typeof candidate.completedAt !== "string" || !Number.isFinite(Date.parse(candidate.completedAt))) return null;
   return {
     gameId: candidate.gameId,
-    mapCode: normalizeMapSeed(candidate.mapCode)!,
+    mapCode,
     variant: candidate.variant,
     ...(isCustomMapConfig(candidate.customMapConfig) ? { customMapConfig: normalizeCustomMapConfig(candidate.customMapConfig) } : {}),
     won: candidate.won,
@@ -78,14 +82,15 @@ export function buildReplayMapUrl(game: Pick<ProfileGame, "mapCode" | "variant" 
 }
 
 export function validProfileName(value: unknown): value is string {
-  return typeof value === "string" && [...value.trim().normalize("NFC")].length >= 1 &&
-    [...value.trim().normalize("NFC")].length <= 20 && !/\p{C}/u.test(value);
+  if (typeof value !== "string" || CONTROL_CHARACTER_PATTERN.test(value)) return false;
+  const trimmedLength = [...value.trim().normalize("NFC")].length;
+  return trimmedLength >= 1 && trimmedLength <= 20;
 }
 
 function profileFrom(value: unknown): PlayerProfile | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const candidate = value as Record<string, unknown>;
-  if (typeof candidate.id !== "string" || !/^[a-zA-Z0-9_-]{1,80}$/.test(candidate.id)) return null;
+  if (typeof candidate.id !== "string" || !IDENTIFIER_PATTERN.test(candidate.id)) return null;
   if (!validProfileName(candidate.name)) return null;
   if (!count(candidate.games) || !count(candidate.wins) || !count(candidate.totalPoints)) return null;
   if (candidate.lastRecordedGameId !== null && typeof candidate.lastRecordedGameId !== "string") return null;

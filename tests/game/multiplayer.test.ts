@@ -2092,4 +2092,228 @@ describe("multiplayer board theme sync", () => {
     expect(() => room.setBoardTheme("unknown" as never)).toThrow("theme");
     expect(() => parseServerMessage({ type: "snapshot", snapshot: { ...synced, boardThemeId: "unknown" } })).toThrow();
   });
+
+  test("createBroadcastSnapshots matches snapshot() per recipient and keeps deep isolation", () => {
+    const { room } = started(4);
+    const ids = ["connection-1", "connection-2", "connection-3", "connection-4", "unseated-connection"];
+    const broadcast = room.createBroadcastSnapshots(ids);
+
+    expect(broadcast.host).toEqual(room.snapshot());
+    for (const connectionId of ids) {
+      expect(broadcast.peers.get(connectionId)).toEqual(room.snapshot(connectionId));
+    }
+
+    broadcast.host.boardTargets.edges.push("edge-999");
+    broadcast.host.players[0]!.name = "Corrupted";
+    broadcast.host.game!.log.push({ key: "The operation failed." });
+    broadcast.peers.get("connection-1")!.privatePlayer!.name = "Tampered";
+    broadcast.peers.get("connection-1")!.game!.board.tiles[0]!.terrain = "desert";
+
+    expect(broadcast.peers.get("connection-2")).toEqual(room.snapshot("connection-2"));
+    expect(room.snapshot("connection-1").privatePlayer!.name).not.toBe("Tampered");
+    expect(room.snapshot().players[0]!.name).not.toBe("Corrupted");
+    expect(room.snapshot().boardTargets.edges).not.toContain("edge-999");
+  });
+
+  test("session retries back off exponentially, recover within 4s ICE grace, and deduplicate profile requests", async () => {
+    const OriginalPeer = (await import("peerjs")).default;
+    class TestConnection extends EventEmitter {
+      open = false;
+      serialization = "binary";
+      peerConnection = { iceConnectionState: "connected", iceGatheringState: "complete", remoteDescription: null };
+      messages: unknown[] = [];
+      send = mock((message: unknown) => { this.messages.push(message); });
+      close() { this.open = false; }
+    }
+    const peers: TestPeer[] = [];
+    class TestPeer extends EventEmitter {
+      open = true;
+      destroyed = false;
+      disconnected = false;
+      connections: TestConnection[] = [];
+      constructor() { super(); peers.push(this); }
+      connect() { const connection = new TestConnection(); this.connections.push(connection); return connection; }
+      destroy() { this.destroyed = true; }
+    }
+    type Timer = ReturnType<typeof setTimeout>;
+    const timers = new Map<Timer, { callback: () => void; delay: number }>();
+    let timerNumber = 0;
+    const schedule = spyOn(globalThis, "setTimeout").mockImplementation(((callback: () => void, delay: number) => {
+      const timer = ++timerNumber as unknown as Timer;
+      timers.set(timer, { callback, delay });
+      return timer;
+    }) as typeof setTimeout);
+    const cancel = spyOn(globalThis, "clearTimeout").mockImplementation(timer => { timers.delete(timer as Timer); });
+    const previousLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
+    const previousStorage = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+    const storage = new Map<string, string>();
+    Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "https://catania.test", pathname: "/" } });
+    Object.defineProperty(globalThis, "sessionStorage", {
+      configurable: true,
+      value: {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => { storage.set(key, value); },
+        removeItem: (key: string) => { storage.delete(key); },
+      },
+    });
+    const hostViews: SessionView[] = [];
+    const guestViews: SessionView[] = [];
+    let host: MultiplayerSession | undefined;
+    let guest: MultiplayerSession | undefined;
+    mock.module("peerjs", () => ({ default: TestPeer }));
+    try {
+      const { hostSession, joinSession } = await import("../../src/multiplayer/session");
+      host = hostSession(view => hostViews.push(view));
+      const hostPeer = peers[0]!;
+      hostPeer.emit("open");
+      const invitation = parseInvitationUrl(hostViews.at(-1)!.invitationUrl!)!;
+
+      guest = joinSession(invitation, "Ada", view => guestViews.push(view));
+      const guestPeer = peers[1]!;
+      guestPeer.emit("open");
+
+      const retryDelays: number[] = [];
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const connection = guestPeer.connections.at(-1)!;
+        connection.emit("close");
+        const retryEntry = [...timers.entries()].find(([, timer]) => timer.delay >= 2000 && timer.delay !== 15000)!;
+        retryDelays.push(retryEntry[1].delay);
+        timers.delete(retryEntry[0]);
+        retryEntry[1].callback();
+      }
+      expect(retryDelays).toEqual([2000, 4000, 8000, 16000]);
+
+      const recoveredClient = guestPeer.connections.at(-1)!;
+      const serverConnection1 = new TestConnection();
+      serverConnection1.open = true;
+      hostPeer.emit("connection", serverConnection1);
+      recoveredClient.open = true;
+      recoveredClient.emit("open");
+      for (const message of recoveredClient.messages.splice(0)) serverConnection1.emit("data", message);
+      host.admit(hostViews.at(-1)!.snapshot!.pendingPlayers![0]!.connectionId);
+      for (const message of serverConnection1.messages.splice(0)) recoveredClient.emit("data", message);
+
+      // Receiving a snapshot resets exponential backoff to 2000ms.
+      recoveredClient.emit("iceStateChanged", "disconnected");
+      const guestGrace = [...timers.entries()].find(([, timer]) => timer.delay === 4000)!;
+      expect(guestViews.at(-1)!.status).toBe("connected");
+      recoveredClient.emit("iceStateChanged", "connected");
+      expect(timers.has(guestGrace[0])).toBe(false);
+
+      recoveredClient.emit("iceStateChanged", "disconnected");
+      const expiredGrace = [...timers.entries()].find(([, timer]) => timer.delay === 4000)!;
+      timers.delete(expiredGrace[0]);
+      expiredGrace[1].callback();
+      expect(guestViews.at(-1)!.status).toBe("disconnected");
+      const resetRetry = [...timers.entries()].find(([, timer]) => timer.delay === 2000);
+      expect(resetRetry).toBeDefined();
+
+      // Host connection ICE disconnect recovers within 4000ms without removing player, and drops after 4000ms.
+      serverConnection1.emit("iceStateChanged", "disconnected");
+      const hostGrace = [...timers.entries()].find(([, timer]) => timer.delay === 4000)!;
+      serverConnection1.emit("iceStateChanged", "completed");
+      expect(timers.has(hostGrace[0])).toBe(false);
+      expect(hostViews.at(-1)!.snapshot!.players[0]!.connected).toBe(true);
+
+      // Finish the game cleanly and verify "request-profile" is sent once per finished (gameId, connectionId).
+      guest.close();
+      host.setVictoryPointsToWin(3);
+      host.addComputer("en");
+      host.addComputer("en");
+      host.startGame();
+      let commandCounter = 0;
+      const sendAdaAction = (action: GameAction, version: number) => {
+        serverConnection1.emit("data", {
+          type: "action",
+          requestId: `test-request-${++commandCounter}`,
+          version,
+          action,
+        });
+      };
+      const latestPeerSnapshot = () => {
+        const snapshots = serverConnection1.messages
+          .map(message => parseServerMessage(message))
+          .filter((message): message is Extract<ReturnType<typeof parseServerMessage>, { type: "snapshot" }> => message.type === "snapshot");
+        return snapshots.at(-1)!.snapshot;
+      };
+      let stepGuard = 0;
+      while (hostViews.at(-1)!.snapshot!.game!.phase.type !== "finished" && stepGuard++ < 800) {
+        const snapshot = hostViews.at(-1)!.snapshot!;
+        const currentGame = snapshot.game!;
+        if (currentGame.trade && currentGame.trade.offeredBy !== "player-1" && currentGame.trade.responses["player-1"] === undefined) {
+          sendAdaAction({ type: "respond-trade", accept: false }, snapshot.version);
+          continue;
+        }
+        if (currentGame.phase.type === "discard") {
+          const requiredForAda = currentGame.phase.required["player-1"] ?? 0;
+          if (requiredForAda > 0) {
+            const adaResources = latestPeerSnapshot().privatePlayer!.resources;
+            const discard = emptyResources();
+            let remaining = requiredForAda;
+            for (const resource of ["wood", "brick", "wool", "grain", "ore"] as const) {
+              const take = Math.min(adaResources[resource], remaining);
+              discard[resource] = take;
+              remaining -= take;
+            }
+            sendAdaAction({ type: "discard", resources: discard }, snapshot.version);
+            continue;
+          }
+          const computerTimer = [...timers.entries()].find(([, timer]) => timer.delay !== 15000);
+          expect(computerTimer).toBeDefined();
+          timers.delete(computerTimer![0]);
+          computerTimer![1].callback();
+          continue;
+        }
+        const turnPlayer = currentGame.players.find(player => player.id === currentGame.activePlayerId)!;
+        if (turnPlayer.control === "computer") {
+          const computerTimer = [...timers.entries()].find(([, timer]) => timer.delay !== 15000);
+          expect(computerTimer).toBeDefined();
+          timers.delete(computerTimer![0]);
+          computerTimer![1].callback();
+          continue;
+        }
+        if (currentGame.phase.type === "setup-settlement") {
+          host.perform({ type: "place-settlement", vertexId: snapshot.boardTargets.vertices[0]! }, snapshot.version);
+        } else if (currentGame.phase.type === "setup-road") {
+          host.perform({ type: "place-road", edgeId: snapshot.boardTargets.edges[0]! }, snapshot.version);
+        } else if (currentGame.phase.type === "roll") {
+          sendAdaAction({ type: "roll" }, snapshot.version);
+        } else if (currentGame.phase.type === "robber") {
+          host.perform({ type: "move-robber", tileId: snapshot.boardTargets.tiles[0]! }, snapshot.version);
+        } else if (currentGame.phase.type === "steal") {
+          sendAdaAction({ type: "steal", playerId: currentGame.phase.victimIds[0]! }, snapshot.version);
+        } else {
+          sendAdaAction({ type: "end-turn" }, snapshot.version);
+        }
+      }
+      expect(hostViews.at(-1)!.snapshot!.game!.phase.type).toBe("finished");
+      const requestProfileCountFirst = serverConnection1.messages
+        .map(message => parseServerMessage(message))
+        .filter(message => message.type === "request-profile").length;
+      expect(requestProfileCountFirst).toBe(1);
+
+      // An unrelated host operation / reconnect / grace expiry must not re-send request-profile on the same connectionId.
+      const serverConnection2 = new TestConnection();
+      serverConnection2.open = true;
+      hostPeer.emit("connection", serverConnection2);
+      serverConnection2.emit("close");
+      const requestProfileCountAfter = serverConnection1.messages
+        .map(message => parseServerMessage(message))
+        .filter(message => message.type === "request-profile").length;
+      expect(requestProfileCountAfter).toBe(1);
+
+      host.close();
+      expect(timers.size).toBe(0);
+    } finally {
+      guest?.close();
+      host?.close();
+      schedule.mockRestore();
+      cancel.mockRestore();
+      if (previousLocation) Object.defineProperty(globalThis, "location", previousLocation);
+      else Reflect.deleteProperty(globalThis, "location");
+      if (previousStorage) Object.defineProperty(globalThis, "sessionStorage", previousStorage);
+      else Reflect.deleteProperty(globalThis, "sessionStorage");
+      mock.module("peerjs", () => ({ default: OriginalPeer }));
+    }
+  });
 });
