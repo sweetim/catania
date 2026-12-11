@@ -50,6 +50,16 @@ const server = serve({
         headers: { "Content-Type": "text/html; charset=utf-8" },
       }),
 
+    "/robots.txt": () =>
+      new Response(publicFile("robots.txt"), {
+        headers: { "Content-Type": "text/plain; charset=utf-8" },
+      }),
+
+    "/sitemap.xml": () =>
+      new Response(publicFile("sitemap.xml"), {
+        headers: { "Content-Type": "application/xml; charset=utf-8" },
+      }),
+
     "/icons/*": (request) => {
       const name = decodeURIComponent(new URL(request.url).pathname.replace(/^\/icons\//, ""));
       if (!name || name.includes("/") || name.includes("..")) return new Response(null, { status: 404 });

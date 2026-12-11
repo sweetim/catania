@@ -98,6 +98,7 @@ test("profile creation persists and starts a game without randomUUID", async ({ 
   });
   await page.reload();
   expect(await page.evaluate(() => typeof crypto.randomUUID)).toBe("undefined");
+  await page.getByRole("button", { name: "Play Now — Free in Browser", exact: true }).first().click();
   await page.getByLabel("Profile name", { exact: true }).fill("Nora");
   await page.getByRole("button", { name: "Create and continue", exact: true }).click();
   await expect(page.getByRole("textbox", { name: "Player 1 name", exact: true })).toHaveValue("Nora");
@@ -312,6 +313,7 @@ test("deleting the last profile allows creating a fresh profile", { tag: "@deskt
   await page.getByRole("dialog", { name: "Delete profile?", exact: true }).getByRole("button", { name: "Delete profile", exact: true }).click();
   await expect(page.getByRole("list", { name: "Your player profile", exact: true })).toHaveCount(0);
   await page.reload();
+  await page.getByRole("button", { name: "Play Now — Free in Browser", exact: true }).first().click();
   await expect(page.getByRole("heading", { name: "Your player profile", exact: true })).toBeVisible();
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem("catania.profiles")!))).toEqual([]);
   await page.getByLabel("Profile name", { exact: true }).fill("Nora");
