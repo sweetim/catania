@@ -149,7 +149,9 @@ rather than falling back to a local `~/.expo` login), permission for
 `GITHUB_TOKEN` to push to the release branch, and non-interactive App Store
 Connect API key and Google Play Service Account credentials configured in EAS.
 `mobile/eas.json` (`appVersionSource: "remote"` and `autoIncrement: true`)
-automatically increments iOS `buildNumber` and Android `versionCode`.
+automatically increments iOS `buildNumber` and Android `versionCode`, and
+submits Android production builds directly to Google Play's closed testing
+(`alpha`) track with `releaseStatus: "completed"`.
 
 ## Verify
 
