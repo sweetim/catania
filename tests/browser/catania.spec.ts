@@ -4934,7 +4934,7 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
     await expect(raisedTiles).toHaveCount(matchingTiles.length);
     for (const raisedTile of await raisedTiles.all()) {
       await expect(raisedTile).toHaveCSS("transform", "matrix(1, 0, 0, 1, 0, -8)");
-      await expect(raisedTile).toHaveCSS("filter", /drop-shadow/);
+      await expect(raisedTile.locator(".terrain-hex-raised-shadow")).toHaveCount(1);
       await expect(raisedTile).toHaveCSS("pointer-events", "none");
       await expect(raisedTile.locator("polygon").first()).toHaveAttribute("transform", "translate(0 11)");
       await expect(raisedTile.locator(".number-token-highlight")).toHaveText(String(tile.number));

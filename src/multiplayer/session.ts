@@ -2,11 +2,12 @@ import Peer from "peerjs";
 import type { DataConnection } from "peerjs";
 import type { GameAction } from "../game/types";
 import { isCustomMapConfig } from "../game/types";
-import { planComputerTurn } from "../game/computer";
+import { getComputerTurnScheduleDelay, planComputerTurn } from "../game/computer";
 import { GameError, gameErrorMessage } from "../game/messages";
 import type { GameMessage } from "../game/messages";
-import { profileStats, recordGameResultForActive } from "../profile";import { parseClientMessage, parseServerMessage } from "./protocol";
-import type { Command, ServerMessage, TradeIdentity } from "./protocol";
+import { profileStats, recordGameResultForActive } from "../profile";
+import { parseClientMessage, parseServerMessage } from "./protocol";
+import type { Command, CommandResult, ServerMessage, TradeIdentity } from "./protocol";
 import { HostRoom } from "./state";
 import type { BuildMode, Invitation, MultiplayerSession, SessionView } from "./types";
 import { generateIdentifier } from "../identity";
@@ -183,12 +184,36 @@ export function hostSession(onChange: (view: SessionView) => void): MultiplayerS
   let publishQueued = false;
   let requestedProfileGameId: string | null = null;
   const requestedProfileConnections = new Set<string>();
+  const pendingReplies: { connectionId: string; connection: DataConnection; result: CommandResult }[] = [];
   const emitHostView = () => {
     if (closed) return;
     onChange({ ...view, error: view.error || signalingError });
   };
-  const publish = () => {
+  const scheduleComputerTimer = (expectedVersion: number, delay: number) => {
+    clearTimeout(computerTimer);
+    const timer = setTimeout(() => {
+      if (closed || computerTimer !== timer || room.version !== expectedVersion) return;
+      computerTimer = undefined;
+      try {
+        const plan = room.game ? planComputerTurn(room.game) : null;
+        if (plan === null) return;
+        if (!plan.playerId || !plan.action) {
+          scheduleComputerTimer(expectedVersion, Math.max(1, plan.delay));
+          return;
+        }
+        if (!room.performComputer(expectedVersion, plan)) return;
+        view = { ...view, error: null };
+        publish();
+      } catch (error) {
+        view = { ...view, error: gameErrorMessage(error, "The computer could not finish its move.") };
+        emitHostView();
+      }
+    }, delay);
+    computerTimer = timer;
+  };
+  const publish = (pendingReply?: { connectionId: string; connection: DataConnection; result: CommandResult }) => {
     if (closed) return;
+    if (pendingReply) pendingReplies.push(pendingReply);
     if (publishing) {
       publishQueued = true;
       return;
@@ -200,21 +225,9 @@ export function hostSession(onChange: (view: SessionView) => void): MultiplayerS
         clearTimeout(computerTimer);
         computerTimer = undefined;
         const expectedVersion = room.version;
-        const plan = room.game ? planComputerTurn(room.game) : null;
-        if (plan !== null) {
-          const timer = setTimeout(() => {
-            if (closed || computerTimer !== timer || room.version !== expectedVersion) return;
-            computerTimer = undefined;
-            try {
-              if (!room.performComputer(expectedVersion, plan)) return;
-              view = { ...view, error: null };
-              publish();
-            } catch (error) {
-              view = { ...view, error: gameErrorMessage(error, "The computer could not finish its move.") };
-              emitHostView();
-            }
-          }, plan.delay);
-          computerTimer = timer;
+        const computerDelay = room.game ? getComputerTurnScheduleDelay(room.game) : null;
+        if (computerDelay !== null) {
+          scheduleComputerTimer(expectedVersion, computerDelay);
         }
         const joinedIds: string[] = [];
         for (const [connectionId, entry] of connections) {
@@ -222,13 +235,19 @@ export function hostSession(onChange: (view: SessionView) => void): MultiplayerS
         }
         const { host, peers } = room.createBroadcastSnapshots(joinedIds);
         view = { ...view, snapshot: host };
-        emitHostView();
+        // Flush peer snapshots and command acknowledgements before triggering the shared-board React render.
         for (const connectionId of joinedIds) {
           const entry = connections.get(connectionId);
           const peerSnapshot = peers.get(connectionId);
           if (!entry?.joined || !peerSnapshot) continue;
           send(entry.connection, { type: "snapshot", snapshot: peerSnapshot }, () => remove(connectionId));
         }
+        for (const reply of pendingReplies.splice(0)) {
+          if (connections.get(reply.connectionId)?.connection === reply.connection) {
+            send(reply.connection, reply.result, () => remove(reply.connectionId));
+          }
+        }
+        emitHostView();
         // Ask phones without reported stats once per (gameId, connectionId) after the game finishes.
         const finishedGameId = host.game?.phase.type === "finished" ? host.game.gameId : null;
         if (finishedGameId) {
@@ -340,8 +359,7 @@ export function hostSession(onChange: (view: SessionView) => void): MultiplayerS
           } else {
             if (!entry.joined) throw new GameError("Join this room before sending commands.");
             const result = room.command(connectionId, message);
-            publish();
-            send(connection, result, () => remove(connectionId));
+            publish({ connectionId, connection, result });
           }
         } catch (error) {
           const message = gameErrorMessage(error, "Invalid network message.");

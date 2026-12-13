@@ -663,8 +663,11 @@ test("emerging from fog onto a revealed hex glides out of the fog cell and plays
   }
   await page.getByRole("button", { name: /^End turn/ }).click();
   state = applyAction(state, state.activePlayerId, { type: "end-turn" });
-  const nextCandidates = adjacentTiles(state.board, revealedDestination).filter(tile =>
+  const visitedAfterReveal = new Set(state.tornadoVisitedTileIds ?? []);
+  const allNextCandidates = adjacentTiles(state.board, revealedDestination).filter(tile =>
     underlyingTerrain(state.board, tile) !== "volcano" && tile.id !== state.robberTileId && tile.id !== state.pirateTileId);
+  const unvisitedNextCandidates = allNextCandidates.filter(tile => !visitedAfterReveal.has(tile.id));
+  const nextCandidates = unvisitedNextCandidates.length > 0 ? unvisitedNextCandidates : allNextCandidates;
   const fogReturnIndex = nextCandidates.findIndex(tile => tile.terrain === "fog");
   expect(fogReturnIndex).toBeGreaterThanOrEqual(0);
   await revealHand(page);
@@ -944,8 +947,11 @@ test("tornado switches to waterspout sea visuals and shudders a spared last sett
   state = applyAction(state, state.activePlayerId, { type: "move-pirate", tileId: null });
   await page.getByRole("button", { name: /^End turn/ }).click();
   state = applyAction(state, state.activePlayerId, { type: "end-turn" });
-  const seaFromLandCandidates = adjacentTiles(state.board, landTarget).filter(tile =>
+  const visitedOnLand = new Set(state.tornadoVisitedTileIds ?? []);
+  const allSeaFromLandCandidates = adjacentTiles(state.board, landTarget).filter(tile =>
     underlyingTerrain(state.board, tile) !== "volcano" && tile.id !== state.robberTileId && tile.id !== state.pirateTileId);
+  const unvisitedSeaFromLandCandidates = allSeaFromLandCandidates.filter(tile => !visitedOnLand.has(tile.id));
+  const seaFromLandCandidates = unvisitedSeaFromLandCandidates.length > 0 ? unvisitedSeaFromLandCandidates : allSeaFromLandCandidates;
   const nextSeaIndex = seaFromLandCandidates.findIndex(tile => tile.terrain === "sea");
   expect(nextSeaIndex).toBeGreaterThanOrEqual(0);
   await revealHand(page);

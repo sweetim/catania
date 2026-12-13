@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { chooseComputerAction, getComputerActionDelay, getController } from "../../src/game/computer";
+import { chooseComputerAction, getComputerActionDelay, getComputerTurnScheduleDelay, getController } from "../../src/game/computer";
 import {
   applyAction, COMPUTER_TRADE_RESPONSE_MILLISECONDS, createGame, emptyResources, getScore, getTradeRatio, RESOURCES, resourceTotal,
 } from "../../src/game/engine";
@@ -1074,6 +1074,47 @@ describe("computer-initiated player trades", () => {
     state.trade = null;
     state.computerTradeRequested = false;
     expect(chooseComputerAction(state, state.activePlayerId)?.type).toBe("request-trade");
+  });
+
+  test("getComputerTurnScheduleDelay matches pending computer phases in O(1)", () => {
+    let state = requestingGame(resources({ wood: 4, grain: 2, ore: 2 }));
+    state.board.ports = [];
+    const requesterId = state.activePlayerId;
+    const human = state.players.find(player => player.id !== requesterId)!;
+    const otherHuman = state.players.find(player => player.id !== requesterId && player.id !== human.id)!;
+
+    // Active computer actions turn schedules 450ms; finished returns null.
+    expect(getComputerTurnScheduleDelay(state, 1000)).toBe(450);
+    state = request(state);
+    expect(getComputerTurnScheduleDelay(state, 1000)).toBe(15_000);
+
+    // Human proposal triggers 450ms evaluation; declined response waiting on unanswered human keeps remaining deadline.
+    state = applyAction(state, human.id, { type: "respond-trade", accept: false });
+    expect(getComputerTurnScheduleDelay(state, 6000)).toBe(10_000);
+    state.trade!.responses[human.id] = resources({ wood: 1 });
+    expect(getComputerTurnScheduleDelay(state, 6000)).toBe(450);
+
+    // Discard and gold schedule 450ms only when a computer is obligated or controls the gold choice.
+    state.phase = { type: "discard", required: { [human.id]: 4 } };
+    expect(getComputerTurnScheduleDelay(state, 6000)).toBeNull();
+    state.phase = { type: "discard", required: { [human.id]: 4, [requesterId]: 4 } };
+    expect(getComputerTurnScheduleDelay(state, 6000)).toBe(450);
+
+    state.phase = { type: "gold", required: { [human.id]: 1, [requesterId]: 1 } };
+    expect(getComputerTurnScheduleDelay(state, 6000)).toBeNull();
+    state.phase = { type: "gold", required: { [requesterId]: 1, [otherHuman.id]: 1 } };
+    expect(getComputerTurnScheduleDelay(state, 6000)).toBe(450);
+
+    // Human turn schedules 450ms only when a computer still owes a trade response.
+    state.activePlayerId = human.id;
+    state.phase = { type: "actions" };
+    state.trade = { offeredBy: human.id, give: resources({ wood: 1 }), receive: resources({ brick: 1 }), responses: {} };
+    expect(getComputerTurnScheduleDelay(state, 6000)).toBe(450);
+    state.trade.responses[requesterId] = false;
+    expect(getComputerTurnScheduleDelay(state, 6000)).toBeNull();
+
+    state.phase = { type: "finished" };
+    expect(getComputerTurnScheduleDelay(state, 6000)).toBeNull();
   });
 });
 

@@ -1549,4 +1549,94 @@ describe("Custom World Tornado", () => {
     const aiAction = chooseComputerAction(aiState, aiId);
     expect(aiAction).toEqual({ type: "play-development", cardId: "development-calm-ai" });
   });
+
+  test("explores unvisited hexes without backtracking, navigates out of visited pockets, and resets only after the entire board is explored", () => {
+    let state = finishTornadoSetup(31);
+    clearPieces(state);
+    const startTileId = state.tornadoTileId!;
+    expect(state.tornadoVisitedTileIds).toEqual([startTileId]);
+
+    // Visited history stays internal on authority state and never leaks into public snapshots.
+    const seats = state.players.map(player => ({ id: player.id, name: player.name, color: player.color, control: player.control, connected: true }));
+    expect("tornadoVisitedTileIds" in publicGame(state, seats, "game-tornado-privacy")).toBe(false);
+    const room = new HostRoom("tornado-visited-secret");
+    room.setVariant("custom-world");
+    room.setCustomMapConfig(tornadoConfig);
+    room.join("phone-1", { type: "join", secret: "tornado-visited-secret", name: "Alex" });
+    room.admit("phone-1");
+    room.addComputer();
+    room.addComputer();
+    room.start();
+    expect("tornadoVisitedTileIds" in room.snapshot("phone-1").game!).toBe(false);
+
+    // Adjacent walk avoids already-visited tiles (never immediately backtracks).
+    const startCandidates = tornadoCandidates(state, tileOf(state, startTileId));
+    expect(startCandidates.length).toBeGreaterThan(1);
+    state.phase = { type: "roll" };
+    state = applyAction(state, state.activePlayerId, { type: "roll" }, rollRandom(7, 0));
+    state = moveRobberAside(state);
+    const secondTileId = state.tornadoTileId!;
+    expect(secondTileId).not.toBe(startTileId);
+    expect(state.tornadoVisitedTileIds).toEqual([startTileId, secondTileId]);
+    state.phase = { type: "roll" };
+    state = applyAction(state, state.activePlayerId, { type: "roll" }, rollRandom(7, 0));
+    state = moveRobberAside(state);
+    const thirdTileId = state.tornadoTileId!;
+    expect(thirdTileId).not.toBe(startTileId);
+    expect(thirdTileId).not.toBe(secondTileId);
+    expect(state.tornadoVisitedTileIds).toEqual([startTileId, secondTileId, thirdTileId]);
+
+    // When surrounded by already-visited neighbors while another reachable hex on the board is still unexplored,
+    // it walks toward the unexplored hex instead of resetting early.
+    const allNonVolcanoTileIds = state.board.tiles
+      .filter(tile => underlyingTerrain(state.board, tile) !== "volcano")
+      .map(tile => tile.id);
+    const currentTile = tileOf(state, state.tornadoTileId);
+    const neighborIds = new Set(tornadoCandidates(state, currentTile).map(tile => tile.id));
+    const distantTarget = state.board.tiles.find(tile =>
+      tile.id !== currentTile.id &&
+      !neighborIds.has(tile.id) &&
+      underlyingTerrain(state.board, tile) !== "volcano" &&
+      tile.id !== state.robberTileId &&
+      tile.id !== state.pirateTileId &&
+      tornadoCandidates(state, tile).some(neighbor => neighborIds.has(neighbor.id)),
+    )!;
+    expect(distantTarget).toBeDefined();
+    state.tornadoVisitedTileIds = allNonVolcanoTileIds.filter(id => id !== distantTarget.id);
+    const countBeforeEscape = state.tornadoVisitedTileIds.length;
+
+    state.phase = { type: "roll" };
+    state = applyAction(state, state.activePlayerId, { type: "roll" }, rollRandom(7, 0));
+    state = moveRobberAside(state);
+    expect(state.tornadoVisitedTileIds).toHaveLength(countBeforeEscape);
+    expect(neighborIds.has(state.tornadoTileId!)).toBe(true);
+    expect(tornadoCandidates(state, tileOf(state, state.tornadoTileId)).some(tile => tile.id === distantTarget.id)).toBe(true);
+
+    // Next step reaches and explores the distant unexplored hex.
+    state.phase = { type: "roll" };
+    state = applyAction(state, state.activePlayerId, { type: "roll" }, rollRandom(7, 0));
+    state = moveRobberAside(state);
+    expect(state.tornadoTileId).toBe(distantTarget.id);
+    expect(state.tornadoVisitedTileIds).toContain(distantTarget.id);
+    expect(state.tornadoVisitedTileIds).toHaveLength(countBeforeEscape + 1);
+
+    // Once every reachable legal hex across the entire board is explored, the next 7 resets the visited cycle.
+    const exhaustedNeighbors = tornadoCandidates(state, tileOf(state, state.tornadoTileId));
+    expect(exhaustedNeighbors.length).toBeGreaterThan(1);
+    state.tornadoVisitedTileIds = allNonVolcanoTileIds;
+    const tileBeforeReset = state.tornadoTileId!;
+    state.phase = { type: "roll" };
+    state = applyAction(state, state.activePlayerId, { type: "roll" }, rollRandom(7, 0));
+    state = moveRobberAside(state);
+    const firstResetDestination = state.tornadoTileId!;
+    expect(exhaustedNeighbors.map(tile => tile.id)).toContain(firstResetDestination);
+    expect(state.tornadoVisitedTileIds).toEqual([tileBeforeReset, firstResetDestination]);
+
+    // In the fresh cycle, the tornado continues exploring rather than immediately bouncing back to tileBeforeReset.
+    state.phase = { type: "roll" };
+    state = applyAction(state, state.activePlayerId, { type: "roll" }, rollRandom(7, 0));
+    expect(state.tornadoTileId).not.toBe(tileBeforeReset);
+    expect(state.tornadoTileId).not.toBe(firstResetDestination);
+    expect(state.tornadoVisitedTileIds).toEqual([tileBeforeReset, firstResetDestination, state.tornadoTileId!]);
+  });
 });

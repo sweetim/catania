@@ -1,5 +1,5 @@
 import { match } from "ts-pattern";
-import { adjacentTiles, createBoard, edgeTiles, getBoardIndex, isLand, isPortRevealed, isResource, pirateStartTileId, randomInteger, relocateFoggyWorldPorts, secureRandom, shuffle, tornadoStartTileId, underlyingTerrain } from "./board";
+import { adjacentTiles, createBoard, edgeTiles, getBoardIndex, getVerticesById, isLand, isPortRevealed, isResource, pirateStartTileId, randomInteger, relocateFoggyWorldPorts, secureRandom, shuffle, tornadoStartTileId, underlyingTerrain } from "./board";
 import { hasDisasterHazards, isCustomMapConfig, isCustomRevealTornadoEnabled, isCustomSabotageEnabled, isCustomTornadoEnabled, isFogBoard, isGameVariant, isSeafarers, isVictoryPointsToWin, normalizeCustomMapConfig } from "./types";
 import { GameError } from "./messages";
 import type { GameMessage } from "./messages";
@@ -203,6 +203,7 @@ function cloneGameState(original: GameState): GameState {
     ...(original.startingVolcanoCount !== undefined ? { startingVolcanoCount: original.startingVolcanoCount } : {}),
     ...(original.revealTornadoLocation !== undefined ? { revealTornadoLocation: original.revealTornadoLocation } : {}),
     ...(original.tornadoTileId !== undefined ? { tornadoTileId: original.tornadoTileId } : {}),
+    ...(original.tornadoVisitedTileIds !== undefined ? { tornadoVisitedTileIds: [...original.tornadoVisitedTileIds] } : {}),
     board: cloneBoard(original.board),
     players: original.players.map(player => ({
       ...player,
@@ -279,14 +280,21 @@ export function createGame(profiles: Pick<Player, "name" | "color" | "control">[
     ...(tornadoEnabled ? ["calm-storm" as const] : []),
     ...Array<DevelopmentKind>(volcanoCount).fill("gild-volcano"),
   ], random);
+  const pirateStartingTileId = pirateStartTileId(board, random);
+  const tornadoStartingTileId = tornadoEnabled ? tornadoStartTileId(board, random) : null;
   return {
     variant, victoryPointsToWin, ...(sabotageEnabled ? { sabotageEnabled: true } : {}), board, players, bank: { wood: 19, brick: 19, wool: 19, grain: 19, ore: 19 }, developmentDeck,
     activePlayerId: players[0]!.id, phase: isFogBoard(board) ? { type: "setup-reveal" } : { type: "setup-settlement" }, setupIndex: 0,
     setupOrder: [...players.map(player => player.id), ...players.map(player => player.id).reverse()],
     ...(variant === "four-islands" ? { startingIslandIds: Object.fromEntries(players.map(player => [player.id, []])) } : {}),
     turnNumber: 0, dice: null, diceRollTotals: Array.from({ length: 11 }, () => 0), robberTileId: board.tiles.find(tile => tile.terrain === "desert")?.id ?? "",
-    pirateTileId: pirateStartTileId(board, random),
-    ...(tornadoEnabled ? { tornadoEnabled: true, tornadoTileId: tornadoStartTileId(board, random), ...(revealTornadoLocation ? { revealTornadoLocation: true } : {}) } : {}),
+    pirateTileId: pirateStartingTileId,
+    ...(tornadoEnabled ? {
+      tornadoEnabled: true,
+      tornadoTileId: tornadoStartingTileId,
+      ...(tornadoStartingTileId ? { tornadoVisitedTileIds: [tornadoStartingTileId] } : {}),
+      ...(revealTornadoLocation ? { revealTornadoLocation: true } : {}),
+    } : {}),
     ...(volcanoCount > 0 ? { startingVolcanoCount: volcanoCount } : {}),
     shipMoved: false, shipsBuiltThisTurn: [],
     awards: { longestRoad: null, largestArmy: null, ...(sabotageEnabled ? { masterSaboteur: null } : {}), ...(disastersEnabled ? { disasterSurvivor: null } : {}) }, winnerId: null,
@@ -588,7 +596,7 @@ export function getLongestRoadLength(state: Pick<GameState, "board">, playerId: 
   const edgeCount = playerEdges.length;
   if (edgeCount <= 1) return edgeCount;
 
-  const verticesById = getBoardIndex(state.board).verticesById;
+  const verticesById = getVerticesById(state.board.vertices);
   const vertexIdToIndex = new Map<string, number>();
   const vertexBlocksThrough: number[] = [];
   const vertexAllowsSwitch: number[] = [];
@@ -1173,17 +1181,82 @@ function exploreFog(state: GameState, playerId: string, edgeId: string): void {
   resolveExplorationGold(state, playerId, discoverFogTiles(state, playerFor(state, playerId), tiles));
 }
 
+function isLegalTornadoDestination(state: GameState, tile: Tile): boolean {
+  const terrain = underlyingTerrain(state.board, tile);
+  return terrain !== undefined && terrain !== "volcano" && tile.id !== state.robberTileId && tile.id !== state.pirateTileId;
+}
+
+function chooseTornadoDestination(state: GameState, current: Tile, candidates: Tile[], random: () => number): Tile {
+  const visitedList = state.tornadoVisitedTileIds ? [...state.tornadoVisitedTileIds] : [];
+  if (!visitedList.includes(current.id)) visitedList.push(current.id);
+  const visitedSet = new Set(visitedList);
+
+  const unvisitedAdjacent = candidates.filter(tile => !visitedSet.has(tile.id));
+  if (unvisitedAdjacent.length > 0) {
+    const destination = unvisitedAdjacent[randomInteger(unvisitedAdjacent.length, random)]!;
+    visitedList.push(destination.id);
+    state.tornadoVisitedTileIds = visitedList;
+    return destination;
+  }
+
+  // Walk along a shortest legal path toward any unexplored hex before resetting history.
+  const distanceByTileId = new Map<string, number>([[current.id, 0]]);
+  const firstStepIdsByTileId = new Map<string, Set<string>>();
+  const breadthFirstQueue: Tile[] = [];
+  for (const candidate of candidates) {
+    distanceByTileId.set(candidate.id, 1);
+    firstStepIdsByTileId.set(candidate.id, new Set([candidate.id]));
+    breadthFirstQueue.push(candidate);
+  }
+
+  let nearestUnvisitedDistance = Infinity;
+  const nearestFirstStepIds = new Set<string>();
+  for (let queueIndex = 0; queueIndex < breadthFirstQueue.length; queueIndex++) {
+    const tile = breadthFirstQueue[queueIndex]!;
+    const distance = distanceByTileId.get(tile.id)!;
+    if (distance > nearestUnvisitedDistance) break;
+    const firstStepIds = firstStepIdsByTileId.get(tile.id)!;
+    if (!visitedSet.has(tile.id)) {
+      nearestUnvisitedDistance = distance;
+      for (const stepId of firstStepIds) nearestFirstStepIds.add(stepId);
+      continue;
+    }
+    if (distance === nearestUnvisitedDistance) continue;
+    for (const neighbor of adjacentTiles(state.board, tile)) {
+      if (!isLegalTornadoDestination(state, neighbor)) continue;
+      const existingDistance = distanceByTileId.get(neighbor.id);
+      if (existingDistance === undefined) {
+        distanceByTileId.set(neighbor.id, distance + 1);
+        firstStepIdsByTileId.set(neighbor.id, new Set(firstStepIds));
+        breadthFirstQueue.push(neighbor);
+      } else if (existingDistance === distance + 1) {
+        const neighborFirstSteps = firstStepIdsByTileId.get(neighbor.id)!;
+        for (const stepId of firstStepIds) neighborFirstSteps.add(stepId);
+      }
+    }
+  }
+
+  if (nearestFirstStepIds.size > 0) {
+    const escapeCandidates = candidates.filter(tile => nearestFirstStepIds.has(tile.id));
+    const destination = escapeCandidates[randomInteger(escapeCandidates.length, random)]!;
+    state.tornadoVisitedTileIds = visitedList;
+    return destination;
+  }
+
+  // Every reachable legal hex on the entire board has been explored; reset and start anew.
+  const destination = candidates[randomInteger(candidates.length, random)]!;
+  state.tornadoVisitedTileIds = [current.id, destination.id];
+  return destination;
+}
+
 function moveTornado(state: GameState, random: () => number): void {
   if (state.tornadoRemoved || !state.tornadoTileId) return;
   const index = getBoardIndex(state.board);
   const current = index.tilesById.get(state.tornadoTileId);
   if (!current) return;
-  const candidates = adjacentTiles(state.board, current).filter(tile => {
-    const terrain = underlyingTerrain(state.board, tile);
-    return terrain !== undefined && terrain !== "volcano" && tile.id !== state.robberTileId && tile.id !== state.pirateTileId;
-  });
+  const candidates = adjacentTiles(state.board, current).filter(tile => isLegalTornadoDestination(state, tile));
   if (candidates.length === 0) return;
-  const destination = candidates[randomInteger(candidates.length, random)]!;
+  const destination = chooseTornadoDestination(state, current, candidates, random);
   state.tornadoTileId = destination.id;
   if (destination.terrain === "fog") return;
   let affected = false;

@@ -2649,3 +2649,32 @@ export function planComputerTurn(state: GameState, now = Date.now()): PlannedCom
 export function getComputerActionDelay(state: GameState, now = Date.now()): number | null {
   return planComputerTurn(state, now)?.delay ?? null;
 }
+
+/**
+ * Checks whether a computer turn or timed wait needs scheduling in O(1) time without running full AI search.
+ */
+export function getComputerTurnScheduleDelay(state: GameState, now = Date.now()): number | null {
+  if (state.phase.type === "finished") return null;
+  for (const player of state.players) {
+    if (player.control !== "computer") continue;
+    const responding = state.phase.type === "actions" &&
+      state.trade !== null &&
+      state.trade.offeredBy !== player.id &&
+      !Object.hasOwn(state.trade.responses, player.id);
+    const discarding = state.phase.type === "discard" && (state.phase.required[player.id] ?? 0) > 0;
+    const choosingGold = state.phase.type === "gold" && getController(state) === player.id;
+    if (responding || discarding || choosingGold) return 450;
+  }
+  if (state.phase.type === "gold" || state.phase.type === "discard") return null;
+  const activePlayer = state.players.find(candidate => candidate.id === state.activePlayerId);
+  if (!activePlayer || activePlayer.control !== "computer") return null;
+  if (state.phase.type === "actions" && state.trade?.offeredBy === activePlayer.id) {
+    const unanswered = state.players.some(other =>
+      other.id !== activePlayer.id && !Object.hasOwn(state.trade!.responses, other.id),
+    );
+    if (!unanswered || state.trade.expiresAt === undefined || now >= state.trade.expiresAt) return 450;
+    if (Object.values(state.trade.responses).some(response => Boolean(response))) return 450;
+    return Math.max(0, state.trade.expiresAt - now);
+  }
+  return 450;
+}

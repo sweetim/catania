@@ -35,6 +35,18 @@ type EdgeIndex = {
 
 const tileVertexIndexCache = new WeakMap<Tile[], TileVertexIndex>();
 const edgeIndexCache = new WeakMap<Edge[], EdgeIndex>();
+const verticesByIdCache = new WeakMap<readonly Vertex[], Map<string, Vertex>>();
+
+export function getVerticesById(vertices: readonly Vertex[]): Map<string, Vertex> {
+  const cached = verticesByIdCache.get(vertices);
+  if (cached) return cached;
+  const verticesById = new Map<string, Vertex>();
+  for (const vertex of vertices) {
+    verticesById.set(vertex.id, vertex);
+  }
+  verticesByIdCache.set(vertices, verticesById);
+  return verticesById;
+}
 
 function getTileVertexIndex(board: Board): TileVertexIndex {
   const cached = tileVertexIndexCache.get(board.tiles);
@@ -55,10 +67,7 @@ function getTileVertexIndex(board: Board): TileVertexIndex {
     tileOrderById.set(tile.id, index);
   }
 
-  const verticesById = new Map<string, Vertex>();
-  for (const vertex of board.vertices) {
-    verticesById.set(vertex.id, vertex);
-  }
+  const verticesById = getVerticesById(board.vertices);
 
   const adjacentTilesByTileId = new Map<string, Tile[]>();
   const sharedVertexCounts = new Map<string, number>();
