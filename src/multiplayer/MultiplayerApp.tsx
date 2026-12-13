@@ -1180,6 +1180,7 @@ export function MultiplayerApp() {
   const readyToStart = missingPlayers === 0 && disconnectedPlayers.length === 0;
   const openSeatColors = PLAYER_COLORS.filter(color => !(snapshot?.players ?? []).some(player => player.color === color));
   const sessionError = view?.error ? formatGameMessage(language, view.error) : "";
+  const hostSignalingLost = Boolean(host && view?.signalingDisconnected && view?.status !== "closed");
   const victoryWinner = game?.winnerId ? game.players.find(player => player.id === game.winnerId) : undefined;
   const sharedRollIdentity = host && game?.dice
     ? `${game.gameId}:${game.turnNumber}:${game.activePlayerId}:${game.dice[0]}:${game.dice[1]}`
@@ -1429,6 +1430,10 @@ export function MultiplayerApp() {
 
   const openThemeDialog = useCallback(() => setDialog("theme"), []);
   const openCustomMapDialog = useCallback(() => setDialog("custom-map"), []);
+  const openInvitationDialog = useCallback(() => {
+    session.current?.refreshSignaling?.();
+    setDialog("invitation");
+  }, []);
   const lobbyPreviewTokens = useMemo(() => snapshot?.previewBoard ? ({
     robberTileId: snapshot.previewBoard.tiles.find(tile => tile.terrain === "desert")?.id,
     pirateTileId: snapshot.previewBoard.tiles.find(tile => tile.terrain === "sea")?.id,
@@ -1574,7 +1579,7 @@ export function MultiplayerApp() {
           ...(host ? [{ label: translateText("Settings"), icon: "settings" as const, onSelect: () => setDialog("settings") }] : []),
           ...(host && game ? [{ label: translateText("Reset game"), icon: "reset" as const, disabled, onSelect: () => setDialog("reset") }] : []),
           ...(host && game ? [{ label: translateText("Return to lobby"), icon: "lobby" as const, disabled, onSelect: () => setDialog("lobby") }] : []),
-          ...(host && game ? [{ label: translateText("Show invitation"), icon: "qr" as const, onSelect: () => setDialog("invitation") }] : []),
+          ...(host && game ? [{ label: translateText("Show invitation"), icon: "qr" as const, onSelect: openInvitationDialog }] : []),
         ]} exitAction={{ label: translateText("Leave room"), icon: "leave", onSelect: () => setDialog("leave") }} /> : <GameMenu
           triggerLabel={translateText("Menu")}
           groupLabel={translateText("Main menu")}
@@ -1600,12 +1605,12 @@ export function MultiplayerApp() {
           <p className="mt-5 text-xs leading-6 text-muted">{translateText("PeerJS Cloud provides signaling, and STUN helps discover reachable addresses. Gameplay runs in the board browser over direct, encrypted connections, without a relay fallback. Ethernet and Wi-Fi can work together; guest Wi-Fi isolation can prevent connections.")}</p>
         </section>}
 
-        {view && (!(privateGame || sharedGame || hostLobby) || view.status !== "connected") && <div className={privateGame ? "private-connection-notice" : "mb-4 flex flex-wrap items-center justify-between gap-2 text-xs"} role="status">
+        {view && (!(privateGame || sharedGame || hostLobby) || view.status !== "connected" || hostSignalingLost) && <div className={privateGame ? "private-connection-notice" : "mb-4 flex flex-wrap items-center justify-between gap-2 text-xs"} role="status">
           <span>{translateText(view.pending ? "{screen} / {status} / Waiting for the host" : "{screen} / {status}", {
             screen: translateText(host ? "Shared board" : "Private player screen"),
-            status: translateText(view.status === "connected" ? "Connected" : view.status === "connecting" ? host ? "Connecting through PeerJS Cloud..." : "Connecting to the host..." : view.status === "closed" ? "Room closed" : "Connection lost"),
+            status: translateText(hostSignalingLost ? "Connection lost" : view.status === "connected" ? "Connected" : view.status === "connecting" ? host ? "Connecting through PeerJS Cloud..." : "Connecting to the host..." : view.status === "closed" ? "Room closed" : "Connection lost"),
           })}</span>
-          {view.status === "disconnected" && <button className="button-secondary" onClick={() => session.current?.reconnect()}><LinkConnectIcon />{translateText("Reconnect")}</button>}
+          {(view.status === "disconnected" || hostSignalingLost) && <button className="button-secondary" onClick={() => session.current?.reconnect()}><LinkConnectIcon />{translateText("Reconnect")}</button>}
           {view.status === "closed" && <a className="underline underline-offset-4" href="/?multiplayer=1">{translateText("Start another room")}</a>}
         </div>}
         {(localError || sessionError) && <p role="alert" className={privateGame ? "private-game-error" : "mx-auto mb-5 max-w-4xl rounded-xl border border-clay/40 bg-white p-4 text-sm text-clay"}>{[localError ? translateText(localError) : "", sessionError].filter(Boolean).join(" ")}</p>}
@@ -1782,7 +1787,7 @@ export function MultiplayerApp() {
                 disconnected={player.control === "human" && !player.connected} />
             </li>)}
           </ul>
-          <SharedTableStatus game={game} highlightedRolledNumber={settledSharedRolledNumber} onShowInvitation={() => setDialog("invitation")} />
+          <SharedTableStatus game={game} highlightedRolledNumber={settledSharedRolledNumber} onShowInvitation={openInvitationDialog} />
           <section aria-label={translateText("Shared game board")} className="table-board flex min-w-0 flex-1">
             <div className="board-tablemat relative">
               <div className="shared-board-overlays">
@@ -1889,6 +1894,15 @@ export function MultiplayerApp() {
       )}
       {dialog === "invitation" && host && <Dialog title={translateText("Room invitation")} onClose={() => setDialog(null)}>
         <p className="mb-5 text-sm leading-6">{translateText("Share this code or link to let a disconnected player rejoin their seat with the same profile or name.")}</p>
+        {hostSignalingLost && (
+          <div role="alert" className="mb-4 rounded-xl border border-clay/40 bg-white p-3 text-xs leading-5 text-clay">
+            {sessionError && <p>{sessionError}</p>}
+            <button type="button" className="button-secondary mt-3 w-full" onClick={() => session.current?.reconnect()}>
+              <LinkConnectIcon />
+              {translateText("Reconnect")}
+            </button>
+          </div>
+        )}
         <div className="flex flex-col items-center">
           {invitationQr}
           {invitationLink}

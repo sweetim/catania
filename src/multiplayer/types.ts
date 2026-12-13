@@ -86,6 +86,7 @@ export type Invitation = { hostId: string; secret: string };
 export type SessionView = {
   role: "host" | "player";
   status: "connecting" | "connected" | "disconnected" | "closed";
+  signalingDisconnected?: boolean;
   invitationUrl: string | null;
   snapshot: RoomSnapshot | null;
   error: GameMessage | null;
@@ -110,6 +111,7 @@ export type MultiplayerSession = {
   perform: (action: GameAction, expectedVersion?: number, trade?: TradeIdentity) => void;
   selectBuild: (piece: BuildMode, expectedVersion?: number) => void;
   reconnect: () => void;
+  refreshSignaling?: () => void;
   announceClose?: () => void;
   close: () => void;
 };

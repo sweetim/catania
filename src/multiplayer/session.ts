@@ -17,6 +17,32 @@ const RETRY_DELAY = 2000;
 const MAXIMUM_RETRY_BACKOFF_EXPONENT = 4;
 const CONNECTION_TIMEOUT = 15000;
 const ICE_DISCONNECT_GRACE = 4000;
+const SIGNALING_REATTACH_POLL_INTERVAL = 500;
+const SIGNALING_REATTACH_SETTLE_DELAY = 1500;
+const SIGNALING_REFRESH_THROTTLE = 5000;
+
+type PeerSocketShape = {
+  _wsOpen?: () => boolean;
+  _socket?: { readyState?: number } | null;
+};
+
+function inspectSignalingSocket(peer: Peer): { hasSocket: boolean; open: boolean } {
+  const socket = (peer as unknown as { socket?: PeerSocketShape }).socket;
+  if (socket && typeof socket._wsOpen === "function") {
+    return { hasSocket: true, open: Boolean(socket._wsOpen()) };
+  }
+  if (socket && "_socket" in socket) {
+    return { hasSocket: true, open: socket._socket?.readyState === 1 };
+  }
+  return { hasSocket: false, open: Boolean(peer.open) };
+}
+
+function isSignalingHealthy(peer: Peer, signalingReady: boolean): boolean {
+  if (peer.destroyed || peer.disconnected) return false;
+  const inspected = inspectSignalingSocket(peer);
+  if (inspected.hasSocket) return inspected.open && (peer.open || signalingReady);
+  return Boolean(peer.open || signalingReady);
+}
 
 function nextRetryDelay(attempt: number): number {
   return RETRY_DELAY * 2 ** Math.min(attempt, MAXIMUM_RETRY_BACKOFF_EXPONENT);
@@ -56,14 +82,39 @@ function signaling(id: string, callbacks: {
   ready: () => void;
   failed: (message: GameMessage) => void;
   connection: (connection: DataConnection) => void;
+  refreshOnResume?: boolean;
 }) {
+  // Reuse one stable PeerServer token so reconnecting or recreating the Peer reclaims the same ID instead of hitting ID-TAKEN.
+  const token = generateIdentifier();
   let peer: Peer;
   let closed = false;
   let retry: Timer | undefined;
   let timeout: Timer | undefined;
+  let reattachTimer: Timer | undefined;
   let retryAttempt = 0;
   let pendingRetry = false;
   let timeoutHandledDisconnect = false;
+  let signalingReady = false;
+  let reattachOpenDuration = 0;
+  let suppressDisconnect = false;
+  let lastRefreshAt = 0;
+  let wasInactive = isPageOfflineOrHidden();
+  function clearReattach() {
+    clearTimeout(reattachTimer);
+    reattachTimer = undefined;
+    reattachOpenDuration = 0;
+  }
+  function markReady() {
+    if (closed) return;
+    clearTimeout(retry); retry = undefined;
+    clearTimeout(timeout); timeout = undefined;
+    clearReattach();
+    retryAttempt = 0;
+    pendingRetry = false;
+    timeoutHandledDisconnect = false;
+    signalingReady = true;
+    callbacks.ready();
+  }
   function schedule() {
     if (closed || retry) return;
     if (isPageOfflineOrHidden()) {
@@ -74,33 +125,58 @@ function signaling(id: string, callbacks: {
     const delay = nextRetryDelay(retryAttempt++);
     retry = setTimeout(() => { retry = undefined; attemptReconnect(); }, delay);
   }
-  function watch() {
+  function watch(expectSilentReattach = false) {
     clearTimeout(timeout);
+    clearReattach();
     timeoutHandledDisconnect = false;
     timeout = setTimeout(() => {
-      if (closed || peer.open) return;
+      timeout = undefined;
+      if (closed || isSignalingHealthy(peer, signalingReady)) return;
       timeoutHandledDisconnect = true;
+      signalingReady = false;
+      clearReattach();
       callbacks.failed({ key: "PeerJS signaling timed out. Check internet access; reconnecting automatically." });
-      peer.disconnect();
+      if (typeof peer.disconnect === "function") peer.disconnect();
       schedule();
     }, CONNECTION_TIMEOUT);
+    // PeerServer omits the OPEN message when a client reattaches with the same ID and token; confirm the open WebSocket settles cleanly.
+    if (expectSilentReattach && inspectSignalingSocket(peer).hasSocket) {
+      const pollReattach = () => {
+        reattachTimer = undefined;
+        if (closed || signalingReady || peer.destroyed || peer.disconnected) {
+          reattachOpenDuration = 0;
+          return;
+        }
+        if (inspectSignalingSocket(peer).open) {
+          reattachOpenDuration += SIGNALING_REATTACH_POLL_INTERVAL;
+          if (reattachOpenDuration >= SIGNALING_REATTACH_SETTLE_DELAY) {
+            markReady();
+            return;
+          }
+        } else {
+          reattachOpenDuration = 0;
+        }
+        reattachTimer = setTimeout(pollReattach, SIGNALING_REATTACH_POLL_INTERVAL);
+      };
+      reattachTimer = setTimeout(pollReattach, SIGNALING_REATTACH_POLL_INTERVAL);
+    }
   }
-  function create() {
+  function create(expectSilentReattach = false) {
     peer?.removeAllListeners();
+    clearReattach();
+    signalingReady = false;
     timeoutHandledDisconnect = false;
-    peer = new Peer(id, { config: { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] } });
+    peer = new Peer(id, { token, config: { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] } });
     peer.on("open", () => {
-      clearTimeout(retry); retry = undefined;
-      clearTimeout(timeout); timeout = undefined;
-      retryAttempt = 0;
-      pendingRetry = false;
-      timeoutHandledDisconnect = false;
-      callbacks.ready();
+      markReady();
     });
     peer.on("connection", callbacks.connection);
     peer.on("call", connection => connection.close());
     peer.on("disconnected", () => {
       if (closed) return;
+      signalingReady = false;
+      clearReattach();
+      if (suppressDisconnect) return;
       if (timeoutHandledDisconnect) {
         timeoutHandledDisconnect = false;
         schedule();
@@ -111,30 +187,57 @@ function signaling(id: string, callbacks: {
     });
     peer.on("error", error => {
       if (closed) return;
+      if (error.type !== "peer-unavailable") {
+        signalingReady = false;
+        clearReattach();
+      }
       callbacks.failed(error.type === "peer-unavailable"
         ? { key: "The target device is unavailable through PeerJS signaling. Keep both pages open and use the host's latest invitation." }
         : { key: "PeerJS connection failed ({failureType}). Check internet access and keep both pages open.", parameters: { failureType: error.type } });
-      if (!peer.open) schedule();
+      if (!isSignalingHealthy(peer, signalingReady)) schedule();
     });
     peer.on("close", () => {
       if (closed) return;
+      signalingReady = false;
+      clearReattach();
       callbacks.failed({ key: "PeerJS signaling closed unexpectedly. Reconnecting automatically." });
       schedule();
     });
-    watch();
+    watch(expectSilentReattach);
   }
-  function attemptReconnect() {
+  function attemptReconnect(forceRefresh = false) {
     if (closed) return;
     clearTimeout(retry); retry = undefined;
     pendingRetry = false;
     try {
-      if (peer.destroyed) create();
-      else if (peer.disconnected) { peer.reconnect(); watch(); }
-      else if (peer.open) callbacks.ready();
-      else {
+      if (peer.destroyed) create(true);
+      else if (peer.disconnected) {
+        signalingReady = false;
+        peer.reconnect();
+        watch(true);
+      } else if (!forceRefresh && isSignalingHealthy(peer, signalingReady)) {
+        callbacks.ready();
+      } else if (typeof peer.disconnect === "function" && typeof peer.reconnect === "function") {
+        // Recycle only the signaling WebSocket so active WebRTC data channels remain undisturbed.
+        clearTimeout(timeout); timeout = undefined;
+        clearReattach();
+        signalingReady = false;
+        suppressDisconnect = true;
+        try { peer.disconnect(); } finally { suppressDisconnect = false; }
+        if (closed) return;
+        if (peer.destroyed) create(true);
+        else if (peer.disconnected) {
+          peer.reconnect();
+          watch(true);
+        } else if (isSignalingHealthy(peer, signalingReady)) {
+          callbacks.ready();
+        }
+      } else if (peer.open) {
+        callbacks.ready();
+      } else {
         peer.removeAllListeners();
         peer.destroy();
-        create();
+        create(true);
       }
     } catch {
       callbacks.failed({ key: "Unable to reconnect to PeerJS signaling. Check internet access." });
@@ -143,11 +246,20 @@ function signaling(id: string, callbacks: {
   }
   const unsubscribeVisibility = subscribeActiveVisibility(
     () => {
-      if (closed || !pendingRetry) return;
-      attemptReconnect();
+      if (closed) return;
+      const returningFromInactive = wasInactive;
+      wasInactive = false;
+      if (pendingRetry) {
+        attemptReconnect(false);
+      } else if (returningFromInactive && (callbacks.refreshOnResume || !isSignalingHealthy(peer, signalingReady))) {
+        retryAttempt = 0;
+        attemptReconnect(true);
+      }
     },
     () => {
-      if (closed || !retry) return;
+      if (closed) return;
+      wasInactive = true;
+      if (!retry) return;
       clearTimeout(retry);
       retry = undefined;
       pendingRetry = true;
@@ -156,15 +268,29 @@ function signaling(id: string, callbacks: {
   create();
   return {
     get peer() { return peer; },
-    reconnect: (resetBackoff = true) => {
+    isHealthy: () => !closed && isSignalingHealthy(peer, signalingReady),
+    reconnect: (resetBackoff = true, forceRefresh = false) => {
+      if (closed) return;
       if (resetBackoff) retryAttempt = 0;
-      attemptReconnect();
+      attemptReconnect(forceRefresh);
+    },
+    refresh: () => {
+      if (closed) return;
+      const now = Date.now();
+      const healthy = isSignalingHealthy(peer, signalingReady);
+      if (!peer.destroyed && !peer.disconnected && now - lastRefreshAt < SIGNALING_REFRESH_THROTTLE && (healthy || timeout !== undefined)) {
+        return;
+      }
+      lastRefreshAt = now;
+      retryAttempt = 0;
+      attemptReconnect(true);
     },
     close() {
       closed = true;
       unsubscribeVisibility();
       clearTimeout(retry); retry = undefined;
       clearTimeout(timeout); timeout = undefined;
+      clearReattach();
       peer.removeAllListeners();
       peer.destroy();
     },
@@ -187,7 +313,11 @@ export function hostSession(onChange: (view: SessionView) => void): MultiplayerS
   const pendingReplies: { connectionId: string; connection: DataConnection; result: CommandResult }[] = [];
   const emitHostView = () => {
     if (closed) return;
-    onChange({ ...view, error: view.error || signalingError });
+    onChange({
+      ...view,
+      error: view.error || signalingError,
+      signalingDisconnected: Boolean(signalingError),
+    });
   };
   const scheduleComputerTimer = (expectedVersion: number, delay: number) => {
     clearTimeout(computerTimer);
@@ -286,6 +416,9 @@ export function hostSession(onChange: (view: SessionView) => void): MultiplayerS
     if (!closed && (hadJoined || room.version !== previousVersion)) {
       publish();
     }
+    if (!closed && hadJoined && (signalingError !== null || !link.isHealthy())) {
+      link.reconnect(true, false);
+    }
   }
   function deny(connectionId: string, error: GameMessage) {
     const entry = connections.get(connectionId);
@@ -300,6 +433,7 @@ export function hostSession(onChange: (view: SessionView) => void): MultiplayerS
     entry.timeout = setTimeout(() => remove(connectionId), 250);
   }
   const link = signaling(hostId, {
+    refreshOnResume: true,
     ready: () => {
       signalingError = null;
       view = { ...view, status: "connected", error: null, invitationUrl: `${location.origin}${location.pathname}?multiplayer=1#host=${hostId}&secret=${secret}` };
@@ -411,7 +545,8 @@ export function hostSession(onChange: (view: SessionView) => void): MultiplayerS
     renameComputer: (playerId, name) => perform(() => room.renameComputer(playerId, name)),
     perform: (action, expectedVersion) => perform(() => room.performBoard(action, expectedVersion)),
     selectBuild: (piece, expectedVersion) => perform(() => room.selectBuild(piece, undefined, expectedVersion)),
-    reconnect: () => { if (!closed) link.reconnect(); },
+    reconnect: () => { if (!closed) link.reconnect(true, true); },
+    refreshSignaling: () => { if (!closed) link.refresh(); },
     announceClose: () => {
       if (closed) return;
       for (const entry of connections.values()) {
@@ -448,6 +583,7 @@ export function joinSession(invitation: Invitation, name: string, onChange: (vie
   let retryAttempt = 0;
   let pendingRetry = false;
   let requestId: string | null = null;
+  let guestWasInactive = isPageOfflineOrHidden();
   let view: SessionView = { role: "player", status: "connecting", invitationUrl: null, snapshot: null, error: null, pending: false };
   function publish() { onChange({ ...view, error: view.error || signalingError || storageError }); }
   function clearIceGrace() {
@@ -485,12 +621,20 @@ export function joinSession(invitation: Invitation, name: string, onChange: (vie
   }
   function connect() {
     if (closed || stopped || connection) return;
+    if (link.peer.destroyed || link.peer.disconnected) {
+      link.reconnect(false);
+      return;
+    }
     clearTimeout(retry); retry = undefined;
     pendingRetry = false;
     clearIceGrace();
     view = { ...view, status: "connecting", error: null };
     publish();
     const current = link.peer.connect(invitation.hostId, { reliable: true, serialization: "binary" });
+    if (!current) {
+      disconnect({ key: "PeerJS signaling disconnected. Existing local connections may continue; reconnecting automatically." });
+      return;
+    }
     connection = current;
     const failed = (reason:
       | "Connection to the host was lost. Keep both pages open."
@@ -625,7 +769,7 @@ export function joinSession(invitation: Invitation, name: string, onChange: (vie
     failed: error => {
       signalingError = error;
       if (connection?.open) publish();
-      else disconnect(error);
+      else disconnect(error, link.isHealthy());
     },
     connection: connection => connection.close(),
   });
@@ -646,12 +790,21 @@ export function joinSession(invitation: Invitation, name: string, onChange: (vie
   }
   const unsubscribeGuestVisibility = subscribeActiveVisibility(
     () => {
-      if (closed || stopped || !pendingRetry) return;
-      pendingRetry = false;
-      link.reconnect(false);
+      if (closed) return;
+      const returningFromInactive = guestWasInactive;
+      guestWasInactive = false;
+      if (stopped || connection?.open) return;
+      if (pendingRetry) {
+        pendingRetry = false;
+        link.reconnect(false, !link.isHealthy());
+      } else if (returningFromInactive && !retry) {
+        link.reconnect(false, !link.isHealthy());
+      }
     },
     () => {
-      if (closed || !retry) return;
+      if (closed) return;
+      guestWasInactive = true;
+      if (!retry) return;
       clearTimeout(retry);
       retry = undefined;
       pendingRetry = true;
@@ -671,7 +824,7 @@ export function joinSession(invitation: Invitation, name: string, onChange: (vie
       clearIceGrace();
       clearTimeout(retry); retry = undefined;
       if (!connection?.open) disconnect({ key: "Reconnecting to the host." }, false);
-      link.reconnect();
+      link.reconnect(true, !link.isHealthy());
     },
     close: () => {
       if (closed) return;
