@@ -20,12 +20,14 @@ type ObservedWindow = Window & {
 type MultiplayerHarness = {
   newPage: (name: string, phone?: boolean, locale?: string) => Promise<Page>;
   disconnectSignaling: (page: Page) => void;
+  setSignalingBlocked: (page: Page, blocked: boolean) => void;
 };
 
 const test = base.extend<{ multiplayer: MultiplayerHarness }>({
   multiplayer: async ({ browser, baseURL, viewport, isMobile, hasTouch }, use, testInfo) => {
     const contexts: BrowserContext[] = [];
     const sockets = new Map<BrowserContext, WebSocket[]>();
+    const blockedSignalingContexts = new Set<BrowserContext>();
     const errors: string[] = [];
     const consoleMessages: string[] = [];
     const navigationSocketClosures: string[] = [];
@@ -60,6 +62,11 @@ const test = base.extend<{ multiplayer: MultiplayerHarness }>({
         }
         expect(source.pathname).toBe("/peerjs");
         expect(source.searchParams.get("id")).toBeTruthy();
+        if (blockedSignalingContexts.has(context)) {
+          connectionInterrupted = true;
+          void route.close();
+          return;
+        }
         // Playwright 1.64 connectToServer has no URL override. Forward unchanged
         // signaling to a real PeerServer; browser RTCDataChannels remain native.
         const socket = new WebSocket(`ws://127.0.0.1:${signalingPort}${source.pathname}${source.search}`);
@@ -134,6 +141,14 @@ const test = base.extend<{ multiplayer: MultiplayerHarness }>({
           const connections = sockets.get(page.context())!.filter(socket => socket.readyState === WebSocket.OPEN);
           expect(connections.length).toBeGreaterThan(0);
           for (const socket of connections) socket.close(1000, "Intentional signaling outage");
+        },
+        setSignalingBlocked(page, blocked) {
+          if (blocked) {
+            connectionInterrupted = true;
+            blockedSignalingContexts.add(page.context());
+          } else {
+            blockedSignalingContexts.delete(page.context());
+          }
         },
       });
     } finally {
@@ -4623,3 +4638,89 @@ test("host and phone keep multiplayer parity for Reveal tornado location, Blessi
   await expect(drawnDialog).toContainText("Playable starting on your next turn.");
   await drawnDialog.getByRole("button", { name: "Got it", exact: true }).click();
 });
+
+for (const locale of ["en-US", "ja-JP"] as const) {
+  test(`host recovers dropped signaling on Show invitation and lets disconnected phones rejoin mid-game in ${locale}`, async ({ multiplayer }, testInfo) => {
+    const isJapanese = locale === "ja-JP";
+    const host = await multiplayer.newPage(`Host-${locale}`);
+    const invitation = await hostGame(host);
+    const alex = await multiplayer.newPage(`Alex-${locale}`, true);
+    await requestSeat(alex, invitation, "Alex");
+    await host.getByRole("button", { name: "Admit Alex", exact: true }).click();
+    const sam = await multiplayer.newPage(`Sam-${locale}`, true);
+    await requestSeat(sam, invitation, "Sam");
+    await host.getByRole("button", { name: "Admit Sam", exact: true }).click();
+    await host.getByRole("button", { name: "Add computer", exact: true }).click();
+    await host.getByRole("button", { name: "Start game", exact: true }).click();
+    await expect(alex.getByTestId("game-phase")).toBeVisible();
+    await expect(sam.getByTestId("game-phase")).toBeVisible();
+    const originalSeat = (await latestSnapshot(alex)).playerId;
+
+    if (isJapanese) {
+      await selectMenuLanguage(host, "en", "ja");
+    }
+
+    // Drop host PeerJS signaling mid-game while blocking automatic retries briefly.
+    multiplayer.setSignalingBlocked(host, true);
+    multiplayer.disconnectSignaling(host);
+
+    const statusText = isJapanese ? "共有ボード / 接続が切れました" : "Shared board / Connection lost";
+    const reconnectLabel = isJapanese ? "再接続" : "Reconnect";
+    const showInvitationLabel = isJapanese ? "招待を表示" : "Show invitation";
+    const invitationTitle = isJapanese ? "ルームへの招待" : "Room invitation";
+    const tableStatusLabel = isJapanese ? "ゲームの状況" : "Table status";
+    const gameMenuTrigger = isJapanese ? "ゲーム" : "Game";
+    const gameMenuGroup = isJapanese ? "ゲームメニュー" : "Game menu";
+
+    await expect(host.getByText(statusText, { exact: true })).toBeVisible();
+    await expect(host.getByRole("button", { name: reconnectLabel, exact: true })).toBeVisible();
+    await expect(host.getByRole("alert")).toBeVisible();
+
+    // Connected phones remain playable over direct WebRTC while host signaling is down.
+    expect(await sam.evaluate(() => (window as unknown as ObservedWindow).multiplayerProbe.channels.some(channel => channel.readyState === "open"))).toBe(true);
+    await expect(sam.getByLabel("Your hand and actions", { exact: true })).toBeVisible();
+
+    // Alex closes/leaves the app completely; Sam observes the disconnection immediately on the table.
+    await chooseGameOption(alex, "Leave room");
+    await alex.getByRole("dialog", { name: "Leave this room?", exact: true }).getByRole("button", { name: "Leave room", exact: true }).click();
+    await expect(alex.getByRole("link", { name: "Play across devices", exact: true })).toBeVisible();
+    await expect(host.getByRole("region", { name: tableStatusLabel, exact: true }).locator(".shared-table-disconnected")).toBeVisible();
+
+    // Check host signaling-lost status bar and Room invitation dialog at 320px narrow width.
+    const originalViewport = host.viewportSize()!;
+    await host.setViewportSize({ width: 320, height: 568 });
+    await noHorizontalOverflow(host);
+    await host.getByRole("button", { name: gameMenuTrigger, exact: true }).click();
+    await host.getByRole("group", { name: gameMenuGroup, exact: true }).getByRole("button", { name: showInvitationLabel, exact: true }).click();
+    const invitationDialog = host.getByRole("dialog", { name: invitationTitle, exact: true });
+    await expect(invitationDialog).toBeVisible();
+    await expect(invitationDialog.getByRole("alert")).toBeVisible();
+    await expect(invitationDialog.getByRole("button", { name: reconnectLabel, exact: true })).toBeVisible();
+    await noHorizontalOverflow(host);
+    await screenshot(host, testInfo, `host-signaling-lost-invitation-${locale}`);
+    await host.keyboard.press("Escape");
+    await expect(invitationDialog).toHaveCount(0);
+    await host.setViewportSize(originalViewport);
+
+    // Unblock signaling and open Show invitation from the disconnected status bar: signaling recovers automatically.
+    multiplayer.setSignalingBlocked(host, false);
+    await host.getByRole("region", { name: tableStatusLabel, exact: true }).getByRole("button", { name: showInvitationLabel, exact: true }).click();
+    await expect(invitationDialog).toBeVisible();
+    await expect(invitationDialog.getByRole("alert")).toHaveCount(0, { timeout: 10_000 });
+    const reinvitation = await invitationDialog.getByLabel(isJapanese ? "ゲームへの招待" : "Game invitation", { exact: true }).inputValue();
+    expect(reinvitation).toBe(invitation);
+    await screenshot(host, testInfo, `host-signaling-recovered-invitation-${locale}`);
+    await host.keyboard.press("Escape");
+    await expect(invitationDialog).toHaveCount(0);
+    await expect(host.getByText(statusText, { exact: true })).toHaveCount(0);
+    await expect(host.getByRole("alert")).toHaveCount(0);
+
+    // Reopening the invitation on a fresh phone immediately reclaims Alex's seat without host admission.
+    const rejoin = await multiplayer.newPage(`Rejoin-${locale}`, true);
+    await requestSeat(rejoin, reinvitation, "Alex");
+    await expect(rejoin.getByLabel("Your hand and actions", { exact: true })).toBeVisible();
+    expect((await latestSnapshot(rejoin)).playerId).toBe(originalSeat);
+    await expect(host.getByRole("region", { name: tableStatusLabel, exact: true }).locator(".shared-table-disconnected")).toHaveCount(0);
+    await expect(sam.getByLabel("Your hand and actions", { exact: true })).toBeVisible();
+  });
+}

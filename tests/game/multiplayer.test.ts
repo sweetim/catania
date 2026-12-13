@@ -2633,3 +2633,370 @@ describe("multiplayer board theme sync", () => {
     }
   });
 });
+
+describe("PeerJS signaling recovery and liveness", () => {
+  function setupSignalingHarness() {
+    type Timer = ReturnType<typeof setTimeout>;
+    const timers = new Map<Timer, { callback: () => void; delay: number }>();
+    let timerNumber = 0;
+    const schedule = spyOn(globalThis, "setTimeout").mockImplementation(((callback: () => void, delay: number) => {
+      const timer = ++timerNumber as unknown as Timer;
+      timers.set(timer, { callback, delay });
+      return timer;
+    }) as typeof setTimeout);
+    const cancel = spyOn(globalThis, "clearTimeout").mockImplementation(timer => { timers.delete(timer as Timer); });
+    let nowValue = 1_000_000;
+    const nowSpy = spyOn(Date, "now").mockImplementation(() => nowValue);
+
+    class TestConnection extends EventEmitter {
+      open = true;
+      serialization = "binary";
+      peerConnection = { iceConnectionState: "connected", iceGatheringState: "complete", remoteDescription: null };
+      messages: unknown[] = [];
+      send = mock((message: unknown) => { this.messages.push(message); });
+      close() { this.open = false; }
+    }
+
+    const peers: SignalingTestPeer[] = [];
+    class SignalingTestPeer extends EventEmitter {
+      open = false;
+      destroyed = false;
+      disconnected = false;
+      socketOpen = true;
+      disconnectCalls = 0;
+      reconnectCalls = 0;
+      destroyCalls = 0;
+      connections: TestConnection[] = [];
+      socket = {
+        _wsOpen: () => this.socketOpen,
+      };
+      constructor(readonly id: string, readonly options: { token?: string; config: RTCConfiguration }) {
+        super();
+        peers.push(this);
+      }
+      connect() {
+        const connection = new TestConnection();
+        this.connections.push(connection);
+        return connection;
+      }
+      disconnect() {
+        this.disconnectCalls++;
+        if (this.disconnected) return;
+        this.disconnected = true;
+        this.open = false;
+        this.socketOpen = false;
+        this.emit("disconnected");
+      }
+      reconnect() {
+        this.reconnectCalls++;
+        if (this.disconnected && !this.destroyed) {
+          this.disconnected = false;
+          this.socketOpen = true;
+        }
+      }
+      destroy() {
+        this.destroyCalls++;
+        this.destroyed = true;
+        this.disconnected = true;
+        this.open = false;
+        this.socketOpen = false;
+      }
+    }
+
+    const previousLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
+    const previousStorage = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+    const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+    const previousDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+    const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    const storage = new Map<string, string>();
+    const windowTarget = new EventTarget();
+    const documentTarget = new EventTarget() as EventTarget & { visibilityState: string };
+    documentTarget.visibilityState = "visible";
+    let online = true;
+
+    Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "https://catania.test", pathname: "/" } });
+    Object.defineProperty(globalThis, "sessionStorage", {
+      configurable: true,
+      value: {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => { storage.set(key, value); },
+        removeItem: (key: string) => { storage.delete(key); },
+      },
+    });
+    Object.defineProperty(globalThis, "window", { configurable: true, value: windowTarget });
+    Object.defineProperty(globalThis, "document", { configurable: true, value: documentTarget });
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: { get onLine() { return online; } } });
+
+    return {
+      SignalingTestPeer,
+      peers,
+      timers,
+      TestConnection,
+      advanceNow: (milliseconds: number) => { nowValue += milliseconds; },
+      setHidden: (hidden: boolean) => {
+        documentTarget.visibilityState = hidden ? "hidden" : "visible";
+        documentTarget.dispatchEvent(new Event("visibilitychange"));
+      },
+      setOnline: (value: boolean) => {
+        online = value;
+        windowTarget.dispatchEvent(new Event(value ? "online" : "offline"));
+      },
+      runTimer: (delay: number) => {
+        const entry = [...timers.entries()].find(([, candidate]) => candidate.delay === delay);
+        expect(entry).toBeDefined();
+        timers.delete(entry![0]);
+        entry![1].callback();
+      },
+      cleanup: (OriginalPeer: unknown) => {
+        schedule.mockRestore();
+        cancel.mockRestore();
+        nowSpy.mockRestore();
+        if (previousLocation) Object.defineProperty(globalThis, "location", previousLocation);
+        else Reflect.deleteProperty(globalThis, "location");
+        if (previousStorage) Object.defineProperty(globalThis, "sessionStorage", previousStorage);
+        else Reflect.deleteProperty(globalThis, "sessionStorage");
+        if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow);
+        else Reflect.deleteProperty(globalThis, "window");
+        if (previousDocument) Object.defineProperty(globalThis, "document", previousDocument);
+        else Reflect.deleteProperty(globalThis, "document");
+        if (previousNavigator) Object.defineProperty(globalThis, "navigator", previousNavigator);
+        else Reflect.deleteProperty(globalThis, "navigator");
+        mock.module("peerjs", () => ({ default: OriginalPeer }));
+      },
+    };
+  }
+
+  test("OPEN-less same-token reconnect settles after 1.5s without calling destroy or timing out", async () => {
+    const OriginalPeer = (await import("peerjs")).default;
+    const harness = setupSignalingHarness();
+    const hostViews: SessionView[] = [];
+    let host: MultiplayerSession | undefined;
+    mock.module("peerjs", () => ({ default: harness.SignalingTestPeer }));
+    try {
+      const { hostSession } = await import("../../src/multiplayer/session");
+      host = hostSession(view => hostViews.push(view));
+      const hostPeer = harness.peers[0]!;
+      hostPeer.open = true;
+      hostPeer.emit("open");
+      expect(hostViews.at(-1)).toMatchObject({ status: "connected", signalingDisconnected: false, error: null });
+
+      hostPeer.disconnect();
+      expect(hostViews.at(-1)).toMatchObject({ status: "connected", signalingDisconnected: true });
+      expect(hostViews.at(-1)!.error?.key).toContain("disconnected");
+
+      // Reconnect fires without PeerServer sending another OPEN message; socket stays open.
+      harness.runTimer(2000);
+      expect(hostPeer.reconnectCalls).toBe(1);
+      expect(hostPeer.destroyCalls).toBe(0);
+      expect(harness.peers).toHaveLength(1);
+      expect(hostPeer.open).toBe(false);
+      expect(hostPeer.socketOpen).toBe(true);
+
+      // Three 500ms settle polls (1500ms total) mark signaling ready and clear the 15s watch timer.
+      harness.runTimer(500);
+      expect(hostViews.at(-1)!.signalingDisconnected).toBe(true);
+      harness.runTimer(500);
+      expect(hostViews.at(-1)!.signalingDisconnected).toBe(true);
+      harness.runTimer(500);
+      expect(hostViews.at(-1)).toMatchObject({ status: "connected", signalingDisconnected: false, error: null });
+      expect([...harness.timers.values()].some(timer => timer.delay === 15000)).toBe(false);
+
+      host.close();
+      expect(harness.timers.size).toBe(0);
+    } finally {
+      host?.close();
+      harness.cleanup(OriginalPeer);
+    }
+  });
+
+  test("reuses one stable PeerJS token, recycles signaling non-destructively, and throttles refreshSignaling", async () => {
+    const OriginalPeer = (await import("peerjs")).default;
+    const harness = setupSignalingHarness();
+    const hostViews: SessionView[] = [];
+    let host: MultiplayerSession | undefined;
+    mock.module("peerjs", () => ({ default: harness.SignalingTestPeer }));
+    try {
+      const { hostSession } = await import("../../src/multiplayer/session");
+      host = hostSession(view => hostViews.push(view));
+      const hostPeer = harness.peers[0]!;
+      const initialToken = hostPeer.options.token;
+      expect(initialToken).toMatch(/^[a-zA-Z0-9_-]{1,80}$/);
+      hostPeer.open = true;
+      hostPeer.emit("open");
+
+      const invitation = parseInvitationUrl(hostViews.at(-1)!.invitationUrl!)!;
+      const activePhone = new harness.TestConnection();
+      hostPeer.emit("connection", activePhone);
+      activePhone.emit("data", { type: "join", secret: invitation.secret, name: "Ada", userId: "profile-ada" });
+      host.admit(hostViews.at(-1)!.snapshot!.pendingPlayers![0]!.connectionId);
+      const viewCountBeforeRefresh = hostViews.length;
+
+      // refreshSignaling recycles only the signaling socket via disconnect+reconnect without destroying Peer or closing active channels.
+      host.refreshSignaling?.();
+      expect(hostPeer.disconnectCalls).toBe(1);
+      expect(hostPeer.reconnectCalls).toBe(1);
+      expect(hostPeer.destroyCalls).toBe(0);
+      expect(harness.peers).toHaveLength(1);
+      expect(activePhone.open).toBe(true);
+      expect(hostViews.slice(viewCountBeforeRefresh).some(view => view.signalingDisconnected)).toBe(false);
+
+      // Immediate second refreshSignaling within 5s is throttled while healthy/in-flight.
+      harness.advanceNow(1000);
+      host.refreshSignaling?.();
+      expect(hostPeer.reconnectCalls).toBe(1);
+
+      // Settle OPEN-less reattach, then verify host.reconnect() also recycles non-destructively and >5s refresh runs again.
+      for (let step = 0; step < 3; step++) harness.runTimer(500);
+      expect(hostViews.at(-1)!.signalingDisconnected).toBe(false);
+
+      harness.advanceNow(5000);
+      host.refreshSignaling?.();
+      expect(hostPeer.reconnectCalls).toBe(2);
+      hostPeer.open = true;
+      hostPeer.emit("open");
+
+      host.reconnect();
+      expect(hostPeer.reconnectCalls).toBe(3);
+      expect(hostPeer.destroyCalls).toBe(0);
+      expect(activePhone.open).toBe(true);
+
+      // If the Peer is ever destroyed externally, recreation preserves the exact same id and token.
+      hostPeer.destroy();
+      host.reconnect();
+      expect(harness.peers).toHaveLength(2);
+      const recreatedPeer = harness.peers[1]!;
+      expect(recreatedPeer.id).toBe(hostPeer.id);
+      expect(recreatedPeer.options.token).toBe(initialToken);
+      recreatedPeer.open = true;
+      recreatedPeer.emit("open");
+
+      host.close();
+      expect(harness.timers.size).toBe(0);
+    } finally {
+      host?.close();
+      harness.cleanup(OriginalPeer);
+    }
+  });
+
+  test("silent dead socket is detected by refreshSignaling and on visibility or online resume", async () => {
+    const OriginalPeer = (await import("peerjs")).default;
+    const harness = setupSignalingHarness();
+    const hostViews: SessionView[] = [];
+    let host: MultiplayerSession | undefined;
+    mock.module("peerjs", () => ({ default: harness.SignalingTestPeer }));
+    try {
+      const { hostSession } = await import("../../src/multiplayer/session");
+      host = hostSession(view => hostViews.push(view));
+      const hostPeer = harness.peers[0]!;
+      hostPeer.open = true;
+      hostPeer.emit("open");
+
+      // Socket died silently (readyState closed even though peer.open stayed true).
+      hostPeer.socketOpen = false;
+      host.refreshSignaling?.();
+      expect(hostPeer.disconnectCalls).toBe(1);
+      expect(hostPeer.reconnectCalls).toBe(1);
+      hostPeer.open = true;
+      hostPeer.emit("open");
+
+      // Going hidden/offline and returning refreshes host signaling even if peer.open looked true.
+      harness.setHidden(true);
+      hostPeer.socketOpen = false;
+      harness.setHidden(false);
+      expect(hostPeer.reconnectCalls).toBe(2);
+      hostPeer.open = true;
+      hostPeer.emit("open");
+
+      harness.setOnline(false);
+      hostPeer.socketOpen = false;
+      harness.setOnline(true);
+      expect(hostPeer.reconnectCalls).toBe(3);
+      hostPeer.open = true;
+      hostPeer.emit("open");
+
+      host.close();
+      expect(harness.timers.size).toBe(0);
+    } finally {
+      host?.close();
+      harness.cleanup(OriginalPeer);
+    }
+  });
+
+  test("human player disconnect while host signaling is errored triggers immediate signaling reconnect", async () => {
+    const OriginalPeer = (await import("peerjs")).default;
+    const harness = setupSignalingHarness();
+    const hostViews: SessionView[] = [];
+    let host: MultiplayerSession | undefined;
+    mock.module("peerjs", () => ({ default: harness.SignalingTestPeer }));
+    try {
+      const { hostSession } = await import("../../src/multiplayer/session");
+      host = hostSession(view => hostViews.push(view));
+      const hostPeer = harness.peers[0]!;
+      hostPeer.open = true;
+      hostPeer.emit("open");
+
+      const invitation = parseInvitationUrl(hostViews.at(-1)!.invitationUrl!)!;
+      const phoneConnection = new harness.TestConnection();
+      hostPeer.emit("connection", phoneConnection);
+      phoneConnection.emit("data", { type: "join", secret: invitation.secret, name: "Ada", userId: "profile-ada" });
+      host.admit(hostViews.at(-1)!.snapshot!.pendingPlayers![0]!.connectionId);
+
+      // Signaling disconnects and schedules backoff retry; before retry fires, the human disconnects.
+      hostPeer.disconnect();
+      expect(hostViews.at(-1)!.signalingDisconnected).toBe(true);
+      expect(hostPeer.reconnectCalls).toBe(0);
+      expect([...harness.timers.values()].some(timer => timer.delay === 2000)).toBe(true);
+
+      phoneConnection.emit("close");
+      expect(hostPeer.reconnectCalls).toBe(1);
+      hostPeer.open = true;
+      hostPeer.emit("open");
+      expect(hostViews.at(-1)!.signalingDisconnected).toBe(false);
+
+      host.close();
+      expect(harness.timers.size).toBe(0);
+    } finally {
+      host?.close();
+      harness.cleanup(OriginalPeer);
+    }
+  });
+
+  test("guest joinSession avoids connect when peer is disconnected and coalesces signaling retry timers", async () => {
+    const OriginalPeer = (await import("peerjs")).default;
+    const harness = setupSignalingHarness();
+    const guestViews: SessionView[] = [];
+    let guest: MultiplayerSession | undefined;
+    mock.module("peerjs", () => ({ default: harness.SignalingTestPeer }));
+    try {
+      const { joinSession } = await import("../../src/multiplayer/session");
+      guest = joinSession({ hostId: "host-1", secret }, "Ada", view => guestViews.push(view));
+      const guestPeer = harness.peers[0]!;
+      guestPeer.open = true;
+      guestPeer.emit("open");
+      expect(guestPeer.connections).toHaveLength(1);
+
+      // Dropping connection and signaling concurrently schedules signaling retry without adding a duplicate guest retry timer.
+      guestPeer.connections[0]!.emit("close");
+      harness.timers.clear();
+      guestPeer.disconnect();
+      const retryTimers = [...harness.timers.values()].filter(timer => timer.delay >= 2000 && timer.delay !== 15000);
+      expect(retryTimers).toHaveLength(1);
+      expect(guestViews.at(-1)!.status).toBe("disconnected");
+
+      // Reconnecting while peer is disconnected attempts signaling reconnect rather than calling peer.connect().
+      guest.reconnect();
+      expect(guestPeer.reconnectCalls).toBe(1);
+      expect(guestPeer.connections).toHaveLength(1);
+
+      guestPeer.open = true;
+      guestPeer.emit("open");
+      expect(guestPeer.connections).toHaveLength(2);
+
+      guest.close();
+      expect(harness.timers.size).toBe(0);
+    } finally {
+      guest?.close();
+      harness.cleanup(OriginalPeer);
+    }
+  });
+});
