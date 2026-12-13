@@ -276,7 +276,10 @@ the mix is complete.
   players.
 - **Tornado:** when enabled, a tornado starts on a random resource or gold hex.
   On every rolled 7 it moves to one random adjacent hex — never a volcano and
-  never a hex holding the robber or pirate — and stays there. Where it lands,
+  never a hex holding the robber or pirate — always prioritizing unexplored hexes
+  on the board (walking toward the nearest unexplored hex if surrounded by
+  visited ones) and resetting its visited history only after every reachable
+  hex on the entire board has been explored, then stays there. Where it lands,
   every city on that hex's corners becomes a settlement, and every settlement,
   road, and ship on that hex is destroyed (a player's last building is spared).
   A landing on a sea hex hits the coastal buildings and routes on that hex. The

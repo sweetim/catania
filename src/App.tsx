@@ -73,7 +73,7 @@ import {
   ResourceInventory,
 } from "./components/GameUi";
 import { createBoard, generateMapSeed, normalizeMapSeed, pirateStartTileId, seededRandom } from "./game/board";
-import { chooseComputerAction, getController, planComputerTurn } from "./game/computer";
+import { chooseComputerAction, getComputerTurnScheduleDelay, getController, planComputerTurn } from "./game/computer";
 import {
   applyAction,
   COSTS,
@@ -304,13 +304,27 @@ export function App() {
 
   useEffect(() => {
     if (!game || !computerPlayer || rollBusy || gamePaused) return;
-    const plan = planComputerTurn(game);
-    if (!plan) return;
-    const timeout = window.setTimeout(
-      () => takeComputerTurn(game, plan.playerId ?? computerPlayer.id, plan.action),
-      plan.delay,
-    );
-    return () => window.clearTimeout(timeout);
+    const delay = getComputerTurnScheduleDelay(game);
+    if (delay === null) return;
+    let disposed = false;
+    let timeout = 0;
+    const scheduleTimer = (waitMilliseconds: number) => {
+      timeout = window.setTimeout(() => {
+        if (disposed) return;
+        const plan = planComputerTurn(game);
+        if (!plan) return;
+        if (!plan.action) {
+          scheduleTimer(Math.max(1, plan.delay));
+          return;
+        }
+        takeComputerTurn(game, plan.playerId ?? computerPlayer.id, plan.action);
+      }, waitMilliseconds);
+    };
+    scheduleTimer(delay);
+    return () => {
+      disposed = true;
+      window.clearTimeout(timeout);
+    };
   }, [game, computerPlayer?.id, rollBusy, gamePaused]);
 
   useEffect(() => {

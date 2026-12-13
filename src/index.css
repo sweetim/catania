@@ -1567,6 +1567,7 @@
   background: #fffaf0;
   box-shadow: 0 5px 20px #253b3633;
   overflow: auto;
+  will-change: transform, opacity;
   animation: board-confirmation-fade 140ms ease-out both;
 }
 
@@ -2100,17 +2101,27 @@
 .player-seat-active {
   position: relative;
   isolation: isolate;
+  contain: layout style paint;
+  transform: translateZ(0);
 }
 
 .player-seat-active::before {
   content: "";
   position: absolute;
   inset: 0;
-  z-index: -1;
+  z-index: 0;
+  pointer-events: none;
   border-radius: inherit;
   background: var(--seat-pulse-color, #548b73);
   opacity: 0;
+  will-change: opacity;
+  transform: translateZ(0);
   animation: player-turn-pulse 2400ms ease-in-out infinite;
+}
+
+.player-seat-active > * {
+  position: relative;
+  z-index: 1;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -3227,8 +3238,182 @@
   }
 }
 
-.terrain-hex-raised {
-  filter: drop-shadow(0 6px 4px #253b3659);
+.board-surface {
+  contain: layout style paint;
+}
+
+.board-map {
+  position: relative;
+}
+
+.board-terrain-layer {
+  position: absolute;
+  inset: 0;
+  padding-bottom: inherit;
+  pointer-events: none;
+  z-index: 0;
+  will-change: transform;
+  transform: translateZ(0);
+  contain: layout style paint;
+}
+
+.board-raised-layer {
+  position: absolute;
+  inset: 0;
+  padding-bottom: inherit;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.board-map > svg {
+  position: relative;
+  z-index: 2;
+  will-change: transform;
+  transform: translateZ(0);
+  contain: layout style paint;
+}
+
+.board-fx-layer {
+  position: absolute;
+  inset: 0;
+  padding-bottom: inherit;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.board-fx-frame {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.board-fx-viewport {
+  position: relative;
+}
+
+.board-fx-crop {
+  position: absolute;
+  display: block;
+  user-select: none;
+  pointer-events: none;
+  will-change: transform;
+  transform: translateZ(0);
+  contain: strict;
+}
+
+.board-volcano-eruption-markers,
+.board-volcano-eruption-markers *,
+[data-tornado-marker="true"],
+[data-tornado-marker="true"] * {
+  animation: none !important;
+}
+
+.board-tornado-composited-host {
+  position: absolute;
+  pointer-events: none;
+}
+
+.board-tornado-composited-layer,
+.board-tornado-composited-travel,
+.board-tornado-composited-fade,
+.board-tornado-composited-lean,
+.board-tornado-composited-sway,
+.board-tornado-composited-cap,
+.board-tornado-composited-dust,
+.board-tornado-composited-orbit {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.board-tornado-composited-orbit-plane {
+  position: absolute;
+  pointer-events: none;
+}
+
+.board-tornado-composited-sway {
+  will-change: transform;
+  animation: board-tornado-sway 3.2s ease-in-out infinite alternate;
+}
+
+.board-tornado-composited-active .board-tornado-composited-sway {
+  animation-duration: 1.6s;
+}
+
+.board-tornado-composited-cap {
+  will-change: transform;
+  animation: board-tornado-cap-bob 2.4s ease-in-out infinite alternate;
+}
+
+.board-tornado-composited-active .board-tornado-composited-cap {
+  animation-duration: 1.25s;
+}
+
+.board-tornado-composited-dust {
+  will-change: transform, opacity;
+  animation: board-tornado-dust-breathe 2.6s ease-in-out infinite alternate;
+}
+
+.board-tornado-composited-active .board-tornado-composited-dust {
+  animation: board-tornado-dust-surge 1.2s ease-in-out infinite alternate;
+}
+
+.board-tornado-composited-orbit {
+  will-change: transform;
+  animation: board-tornado-orbit var(--orbit-duration, 2.8s) linear infinite;
+}
+
+.board-tornado-composited-lean {
+  will-change: transform;
+  animation: board-tornado-lean var(--lean-duration, 800ms) ease-in-out both;
+}
+
+.board-tornado-composited-travel-move {
+  will-change: transform;
+  animation: board-tornado-travel 800ms cubic-bezier(0.45, 0.05, 0.55, 0.95) both;
+}
+
+.board-tornado-composited-travel-enter {
+  will-change: transform;
+  animation: board-tornado-enter-travel 760ms cubic-bezier(0.42, 0.04, 0.58, 0.96) both;
+}
+
+.board-tornado-composited-travel-exit {
+  will-change: transform;
+  animation: board-tornado-exit 760ms cubic-bezier(0.42, 0.04, 0.58, 0.96) both;
+}
+
+.board-tornado-composited-enter-pop {
+  will-change: opacity;
+  animation: board-tornado-enter 520ms linear both;
+}
+
+.board-tornado-composited-blocked {
+  will-change: transform;
+  animation: board-blocked-shake 420ms ease-in-out both;
+}
+
+.board-tornado-composited-fade-enter {
+  transform-origin: 50% 60%;
+  will-change: transform, opacity;
+  animation: board-tornado-enter-fade 760ms ease-out both;
+}
+
+.board-tornado-composited-fade-exit {
+  transform-origin: 50% 60%;
+  will-change: transform, opacity;
+  animation: board-tornado-exit-fade 760ms ease-in both;
+}
+
+.board-tornado-composited-trail-puff {
+  position: absolute;
+  pointer-events: none;
+  border-radius: 9999px;
+  will-change: transform, opacity;
+  animation: board-tornado-puff 460ms cubic-bezier(0.22, 0.8, 0.32, 1) var(--trail-delay, 0ms) both;
 }
 
 .terrain-hex.terrain-hex-raised {
@@ -3577,8 +3762,7 @@
 }
 
 .board-volcano-crater-flare {
-  transform-box: fill-box;
-  transform-origin: center;
+  transform-origin: 0 0;
   animation: board-volcano-crater-flare 1150ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
@@ -3605,8 +3789,7 @@
 }
 
 .board-volcano-smoke {
-  transform-box: fill-box;
-  transform-origin: center;
+  transform-origin: 0 -2px;
   animation: board-volcano-smoke 1650ms cubic-bezier(0.22, 0.72, 0.32, 1) both;
 }
 
@@ -3633,8 +3816,7 @@
 }
 
 .board-volcano-ember {
-  transform-box: fill-box;
-  transform-origin: center;
+  transform-origin: 0 -2px;
   animation: board-volcano-ember 1100ms cubic-bezier(0.18, 0.84, 0.3, 1) both;
 }
 
@@ -3661,8 +3843,10 @@
 }
 
 .board-volcano-lava-crust,
+.board-volcano-lava-body-glow,
 .board-volcano-lava-body,
 .board-volcano-lava-core,
+.board-volcano-lava-branch-glow,
 .board-volcano-lava-branch {
   stroke-dasharray: 102;
   stroke-dashoffset: 102;
@@ -3672,6 +3856,7 @@
   animation: board-volcano-lava-flow 2100ms cubic-bezier(0.24, 0.82, 0.3, 1) 120ms both;
 }
 
+.board-volcano-lava-body-glow,
 .board-volcano-lava-body {
   animation: board-volcano-lava-flow 2000ms cubic-bezier(0.24, 0.82, 0.3, 1) 150ms both;
 }
@@ -3680,6 +3865,7 @@
   animation: board-volcano-lava-core 1800ms cubic-bezier(0.24, 0.82, 0.3, 1) 190ms both;
 }
 
+.board-volcano-lava-branch-glow,
 .board-volcano-lava-branch {
   animation: board-volcano-lava-branch 1750ms cubic-bezier(0.24, 0.82, 0.3, 1) 360ms both;
 }
@@ -3758,8 +3944,7 @@
 }
 
 .board-volcano-impact-pool {
-  transform-box: fill-box;
-  transform-origin: center;
+  transform-origin: 0 0;
   animation: board-volcano-impact-pool 1450ms cubic-bezier(0.18, 0.82, 0.28, 1) 660ms both;
 }
 
@@ -3786,8 +3971,7 @@
 }
 
 .board-volcano-heat-ring {
-  transform-box: fill-box;
-  transform-origin: center;
+  transform-origin: 0 0;
   animation: board-volcano-heat-ring 950ms cubic-bezier(0.16, 1, 0.3, 1) 690ms both;
 }
 
@@ -3814,8 +3998,7 @@
 }
 
 .board-volcano-splash-spark {
-  transform-box: fill-box;
-  transform-origin: center;
+  transform-origin: 0 0;
   animation: board-volcano-splash-spark 820ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
@@ -3837,8 +4020,7 @@
 }
 
 .board-volcano-destroyed-piece {
-  transform-box: fill-box;
-  transform-origin: center;
+  transform-origin: 0 0;
   animation: board-volcano-destroyed-piece 900ms cubic-bezier(0.22, 0.8, 0.32, 1) 640ms both;
 }
 
@@ -3870,14 +4052,12 @@
 }
 
 .board-volcano-debris-shard {
-  transform-box: fill-box;
-  transform-origin: center;
+  transform-origin: 0 0;
   animation: board-sabotage-shard 920ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .board-volcano-ash-puff {
-  transform-box: fill-box;
-  transform-origin: center;
+  transform-origin: 0 -2px;
   animation: board-volcano-smoke 1200ms cubic-bezier(0.22, 0.72, 0.32, 1) both;
 }
 
@@ -3976,8 +4156,7 @@
 }
 
 .board-tornado-orbit {
-  transform-box: fill-box;
-  transform-origin: center;
+  transform-origin: 0 0;
   animation: board-tornado-orbit var(--orbit-duration, 2.8s) linear infinite;
 }
 
@@ -3988,8 +4167,7 @@
 }
 
 .board-tornado-dust {
-  transform-box: fill-box;
-  transform-origin: center;
+  transform-origin: 15.6px 29.2px;
   animation: board-tornado-dust-breathe 2.6s ease-in-out infinite alternate;
 }
 
@@ -4121,6 +4299,7 @@
   .board-tornado-halo,
   .board-tornado-wisp
 ),
+[inert] .board-tornado-composited-host:not(.board-tornado-composited-active) *,
 [inert] .legal-target-pulse {
   animation-play-state: paused;
 }
@@ -4183,7 +4362,6 @@
 @keyframes board-tornado-trail-arc {
   0% {
     opacity: 0;
-    stroke-width: 2.2;
   }
 
   25% {
@@ -4192,7 +4370,6 @@
 
   100% {
     opacity: 0;
-    stroke-width: 0.6;
   }
 }
 
@@ -4423,7 +4600,6 @@
   0% {
     transform: scale(0.25);
     opacity: 0;
-    stroke-width: 3.2;
   }
 
   12% {
@@ -4433,7 +4609,6 @@
   100% {
     transform: scale(1.9);
     opacity: 0;
-    stroke-width: 0.6;
   }
 }
 
@@ -4782,11 +4957,11 @@
 @keyframes board-blessed-rim-breathe {
   0%,
   100% {
-    stroke-opacity: 0.62;
+    opacity: 0.62;
   }
 
   50% {
-    stroke-opacity: 0.9;
+    opacity: 0.9;
   }
 }
 
@@ -5114,12 +5289,10 @@
 
   45% {
     transform: scale(1.11) translateY(-2px);
-    filter: drop-shadow(0 0 6px #ffd244);
   }
 
   100% {
     transform: scale(1);
-    filter: none;
   }
 }
 
@@ -6320,6 +6493,7 @@
   height: 8px;
   flex: none;
   border-radius: 999px;
+  will-change: opacity, transform;
   animation: shared-dot-pulse 1800ms ease-in-out infinite;
 }
 
@@ -6427,6 +6601,7 @@
   height: 7px;
   border-radius: 999px;
   background: #497562;
+  will-change: opacity, transform;
   animation: shared-dot-pulse 900ms ease-in-out infinite;
 }
 
@@ -6622,16 +6797,21 @@
   .board-volcano-smoke,
   .board-volcano-ember,
   .board-volcano-lava-stream,
+  .board-volcano-lava-body-glow,
+  .board-volcano-lava-branch-glow,
   .board-volcano-impact-pool,
   .board-volcano-heat-ring,
   .board-volcano-splash-spark,
   .board-volcano-destroyed-piece,
   .board-volcano-debris-shard,
   .board-volcano-ash-puff,
+  .board-volcano-canvas,
   .board-tornado-impact-fx,
   .board-tornado-piece,
   .board-tornado-trail,
   .board-tornado-exit,
+  .board-tornado-composited-exit-host,
+  .board-tornado-composited-trail-puff,
   .board-tornado-spared-puff,
   .board-blessed-dome-sheen,
   .board-blessing-beam,

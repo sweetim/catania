@@ -24,7 +24,16 @@ import { customMapTranslations } from "../translations/customMap";
 import { getPlayerLabel } from "./GameUi";
 import { ChevronDownIcon, PaletteIcon, PirateShipIcon, SlidersIcon, TrophyIcon, ZoomInIcon, ZoomOutIcon } from "./Icons";
 import { HEX_ARTWORK_CLIP_PATH, ResourceArtwork, TerrainArtwork } from "./ThemeArtwork";
-import { TornadoToken, TornadoTokenDefinitions } from "./TornadoToken";
+import {
+  CompositedTornadoToken,
+  COMPOSITED_TORNADO_VIEWBOX_HEIGHT,
+  COMPOSITED_TORNADO_VIEWBOX_LEFT,
+  COMPOSITED_TORNADO_VIEWBOX_TOP,
+  COMPOSITED_TORNADO_VIEWBOX_WIDTH,
+  TornadoTokenDefinitions,
+  TornadoTokenSemanticMarkers,
+} from "./TornadoToken";
+import { VolcanoEruptionCanvas } from "./VolcanoEruptionCanvas";
 import {
   hashText,
   isTornadoRoute,
@@ -472,7 +481,7 @@ function BlessedSanctuaryDome({
           fill="none"
           stroke="#aa7010"
           strokeWidth="2.2"
-          strokeOpacity="0.68"
+          strokeOpacity="0.96"
           strokeLinejoin="round"
         />
         <path
@@ -925,6 +934,212 @@ const NumberToken = memo(function NumberToken({ x, y, number, matchesRoll, block
   );
 });
 
+const EMPTY_TORNADO_PUFFS: readonly { horizontal: number; vertical: number; radius: number; delay: number }[] = [];
+
+const VOLCANO_CRATER_SMOKE_PUFFS = [
+  { horizontal: -7, vertical: -26, radius: 9.5, delay: 30 },
+  { horizontal: 6, vertical: -34, radius: 12, delay: 110 },
+  { horizontal: -2, vertical: -44, radius: 14, delay: 190 },
+] as const;
+
+const SABOTAGE_SHARDS = [
+  { horizontal: -26, vertical: -22, rotate: -48 },
+  { horizontal: 28, vertical: -20, rotate: 52 },
+  { horizontal: -30, vertical: 10, rotate: -70 },
+  { horizontal: 30, vertical: 14, rotate: 64 },
+  { horizontal: -12, vertical: -32, rotate: -25 },
+  { horizontal: 14, vertical: 28, rotate: 38 },
+] as const;
+
+type CropBounds = {
+  minimumHorizontal: number;
+  minimumVertical: number;
+  maximumHorizontal: number;
+  maximumVertical: number;
+};
+
+type FinalizedCropBox = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+};
+
+function createCropBounds(): CropBounds {
+  return {
+    minimumHorizontal: Infinity,
+    minimumVertical: Infinity,
+    maximumHorizontal: -Infinity,
+    maximumVertical: -Infinity,
+  };
+}
+
+function expandCropBounds(
+  bounds: CropBounds,
+  minimumHorizontal: number,
+  minimumVertical: number,
+  maximumHorizontal: number,
+  maximumVertical: number,
+) {
+  if (minimumHorizontal < bounds.minimumHorizontal) bounds.minimumHorizontal = minimumHorizontal;
+  if (minimumVertical < bounds.minimumVertical) bounds.minimumVertical = minimumVertical;
+  if (maximumHorizontal > bounds.maximumHorizontal) bounds.maximumHorizontal = maximumHorizontal;
+  if (maximumVertical > bounds.maximumVertical) bounds.maximumVertical = maximumVertical;
+}
+
+function finalizeCropBounds(bounds: CropBounds, halfWidth: number, halfHeight: number): FinalizedCropBox | null {
+  if (!Number.isFinite(bounds.minimumHorizontal)) return null;
+  const clampedLeft = Math.max(-halfWidth, bounds.minimumHorizontal);
+  const clampedTop = Math.max(-halfHeight, bounds.minimumVertical);
+  const clampedRight = Math.min(halfWidth, bounds.maximumHorizontal);
+  const clampedBottom = Math.min(halfHeight, bounds.maximumVertical);
+  return {
+    x: clampedLeft,
+    y: clampedTop,
+    width: Math.max(1, clampedRight - clampedLeft),
+    height: Math.max(1, clampedBottom - clampedTop),
+  };
+}
+
+function cropOverlayStyle(
+  cropBox: FinalizedCropBox,
+  halfWidth: number,
+  halfHeight: number,
+  viewWidth: number,
+  viewHeight: number,
+): CSSProperties {
+  return {
+    left: `${((cropBox.x + halfWidth) / viewWidth) * 100}%`,
+    top: `${((cropBox.y + halfHeight) / viewHeight) * 100}%`,
+    width: `${(cropBox.width / viewWidth) * 100}%`,
+    height: `${(cropBox.height / viewHeight) * 100}%`,
+  };
+}
+
+function compositedTornadoBoxStyle(
+  horizontal: number,
+  vertical: number,
+  halfWidth: number,
+  halfHeight: number,
+  viewWidth: number,
+  viewHeight: number,
+): CSSProperties {
+  return {
+    left: `${((horizontal + COMPOSITED_TORNADO_VIEWBOX_LEFT + halfWidth) / viewWidth) * 100}%`,
+    top: `${((vertical + COMPOSITED_TORNADO_VIEWBOX_TOP + halfHeight) / viewHeight) * 100}%`,
+    width: `${(COMPOSITED_TORNADO_VIEWBOX_WIDTH / viewWidth) * 100}%`,
+    height: `${(COMPOSITED_TORNADO_VIEWBOX_HEIGHT / viewHeight) * 100}%`,
+  };
+}
+
+function compositedTornadoTravelStyle(
+  offsetHorizontal: number,
+  offsetVertical: number,
+  midFirst: { x: number; y: number },
+  midSecond: { x: number; y: number },
+): CSSProperties {
+  return {
+    "--travel-from-x": `${(offsetHorizontal / COMPOSITED_TORNADO_VIEWBOX_WIDTH) * 100}%`,
+    "--travel-from-y": `${(offsetVertical / COMPOSITED_TORNADO_VIEWBOX_HEIGHT) * 100}%`,
+    "--travel-mid1-x": `${(midFirst.x / COMPOSITED_TORNADO_VIEWBOX_WIDTH) * 100}%`,
+    "--travel-mid1-y": `${(midFirst.y / COMPOSITED_TORNADO_VIEWBOX_HEIGHT) * 100}%`,
+    "--travel-mid2-x": `${(midSecond.x / COMPOSITED_TORNADO_VIEWBOX_WIDTH) * 100}%`,
+    "--travel-mid2-y": `${(midSecond.y / COMPOSITED_TORNADO_VIEWBOX_HEIGHT) * 100}%`,
+  } as CSSProperties;
+}
+
+function compositedTrailPuffStyle(
+  horizontal: number,
+  vertical: number,
+  radius: number,
+  delay: number,
+  sea: boolean,
+  halfWidth: number,
+  halfHeight: number,
+  viewWidth: number,
+  viewHeight: number,
+): CSSProperties {
+  return {
+    left: `${((horizontal - radius + halfWidth) / viewWidth) * 100}%`,
+    top: `${((vertical - radius + halfHeight) / viewHeight) * 100}%`,
+    width: `${((radius * 2) / viewWidth) * 100}%`,
+    height: `${((radius * 2) / viewHeight) * 100}%`,
+    background: sea
+      ? "radial-gradient(circle, rgba(244, 252, 255, 0.95) 0%, rgba(166, 210, 228, 0.74) 52%, rgba(123, 180, 203, 0) 100%)"
+      : "radial-gradient(circle, rgba(241, 233, 214, 0.95) 0%, rgba(217, 201, 168, 0.72) 50%, rgba(217, 201, 168, 0) 100%)",
+    "--trail-delay": `${delay}ms`,
+  } as CSSProperties;
+}
+
+const BoardSharedTerrainDefinitions = memo(function BoardSharedTerrainDefinitions({
+  idPrefix,
+  theme,
+  includeSeaGradient = false,
+}: {
+  idPrefix: string;
+  theme: ReturnType<typeof useBoardTheme>;
+  includeSeaGradient?: boolean;
+}) {
+  return (
+    <>
+      {includeSeaGradient && (
+        <radialGradient
+          id={`${idPrefix}-sea`}
+          cx="46%"
+          cy="40%"
+          r="66%"
+        >
+          <stop offset="0" stopColor={theme.sea[0]} />
+          <stop offset="0.74" stopColor={theme.sea[1]} />
+          <stop offset="1" stopColor={theme.sea[2]} />
+        </radialGradient>
+      )}
+      <linearGradient id={`${idPrefix}-hex-light`} x1="15%" y1="5%" x2="85%" y2="95%">
+        <stop offset="0" stopColor="#fffdf6" stopOpacity="0.24" />
+        <stop offset="0.48" stopColor="#ffffff" stopOpacity="0" />
+        <stop offset="1" stopColor="#1e2d24" stopOpacity="0.18" />
+      </linearGradient>
+      <linearGradient id={`${idPrefix}-sea-light`} x1="15%" y1="5%" x2="85%" y2="95%">
+        <stop offset="0" stopColor="#ffffff" stopOpacity="0.13" />
+        <stop offset="0.55" stopColor="#ffffff" stopOpacity="0" />
+        <stop offset="1" stopColor="#16353a" stopOpacity="0.14" />
+      </linearGradient>
+      <linearGradient id={`${idPrefix}-token`} x1="25%" y1="0%" x2="75%" y2="100%">
+        <stop offset="0" stopColor="#fffdf5" />
+        <stop offset="0.6" stopColor="#faf2dc" />
+        <stop offset="1" stopColor="#ede0be" />
+      </linearGradient>
+      <linearGradient id={`${idPrefix}-token-hot`} x1="25%" y1="0%" x2="75%" y2="100%">
+        <stop offset="0" stopColor="#fff6cc" />
+        <stop offset="1" stopColor="#f5d784" />
+      </linearGradient>
+      <pattern
+        id={`${idPrefix}-texture`}
+        width={theme.id === "illustrated" ? 17 : 24}
+        height={theme.id === "illustrated" ? 19 : 24}
+        patternUnits="userSpaceOnUse"
+      >
+        {theme.id === "ceramic" && <path d="M0 0H24V24H0ZM0 12H24M12 0V24" fill="none" stroke="#fffdf4" strokeWidth=".8" opacity=".2" />}
+        {theme.id === "wooden" && <path d="M-4 5Q6 1 15 5T28 5M-4 12Q6 8 15 12T28 12M-4 20Q6 16 15 20T28 20" fill="none" stroke="#54361e" strokeWidth=".65" opacity=".2" />}
+        {theme.id === "pixel" && <path d="M0 0H4V4H0ZM12 12H16V16H12Z" fill="#ffffff" opacity=".12" />}
+        {theme.id === "space" && <path d="M12 2V6M10 4H14M0 24 24 0" stroke="#b9e7ff" strokeWidth=".5" opacity=".18" />}
+        {theme.id === "underwater" && <circle cx="12" cy="12" r="6" fill="none" stroke="#d5fff6" strokeWidth=".6" opacity=".16" />}
+        <circle cx="3" cy="5" r="0.65" fill="#fff9e7" opacity="0.25" />
+        <circle
+          cx="13"
+          cy="14"
+          r="0.55"
+          fill="#394f40"
+          opacity="0.09"
+        />
+      </pattern>
+      <clipPath id={`${idPrefix}-hex-clip`}>
+        <path d={HEX_ARTWORK_CLIP_PATH} />
+      </clipPath>
+    </>
+  );
+});
+
 const BoardTerrainHex = memo(function BoardTerrainHex({
   tile,
   points,
@@ -935,6 +1150,7 @@ const BoardTerrainHex = memo(function BoardTerrainHex({
   matchesRoll,
   blocked,
   raised,
+  hiddenForRaisedOverlay = false,
   tileElevation,
   peekingThisTile,
   fogRevealVeilKey,
@@ -961,6 +1177,7 @@ const BoardTerrainHex = memo(function BoardTerrainHex({
   matchesRoll: boolean;
   blocked: boolean;
   raised: boolean;
+  hiddenForRaisedOverlay?: boolean;
   tileElevation: number;
   peekingThisTile: boolean;
   fogRevealVeilKey: string | null;
@@ -982,16 +1199,32 @@ const BoardTerrainHex = memo(function BoardTerrainHex({
   const isSeaTile = tile.terrain === "sea";
   return (
     <g
-      className={`terrain-hex${raised ? " terrain-hex-raised" : ""}${hexShake ? " board-tornado-hex-shake" : ""}`}
+      className={hiddenForRaisedOverlay
+        ? undefined
+        : `terrain-hex${raised ? " terrain-hex-raised" : ""}${hexShake ? " board-tornado-hex-shake" : ""}`}
       transform={raised ? `translate(0 ${-tileElevation})` : undefined}
       style={hexShake ? tornadoLandingDelayStyle : undefined}
       pointerEvents="none"
-      role="img"
-      aria-label={description}
+      role={hiddenForRaisedOverlay ? undefined : "img"}
+      aria-label={hiddenForRaisedOverlay ? undefined : description}
+      aria-hidden={hiddenForRaisedOverlay ? "true" : undefined}
       onAnimationEnd={hexShake ? event => {
         if (tornadoShakeKey && event.animationName === "board-tornado-hex-shake") onMotionComplete(tornadoShakeKey);
       } : undefined}
     >
+      {raised && (
+        <path
+          className="terrain-hex-raised-shadow"
+          d={`M${points.replace(/ /g, " L")}Z`}
+          transform={`translate(0 ${tileElevation + 6})`}
+          fill="#222a1f"
+          stroke="#222a1f"
+          strokeWidth="6"
+          strokeLinejoin="round"
+          opacity="0.16"
+          pointerEvents="none"
+        />
+      )}
       {!isSeaTile && tile.terrain !== "fog" && <polygon
         points={points}
         transform={`translate(0 ${3 + (raised ? tileElevation : 0)})`}
@@ -1335,6 +1568,31 @@ export function VictoryTargetBadge({ victoryTarget, disabled = false, onChange }
   );
 }
 
+type ConfirmationLayoutMetrics = {
+  mapScale: number;
+  mapOriginHorizontal: number;
+  mapOriginVertical: number;
+  viewportLeft: number;
+  viewportTop: number;
+  viewportClientWidth: number;
+  viewportClientHeight: number;
+  viewportClientLeft: number;
+  viewportClientTop: number;
+  surfaceLeft: number;
+  surfaceTop: number;
+  surfaceClientLeft: number;
+  surfaceClientTop: number;
+  popupWidth: number;
+  popupHeight: number;
+};
+
+const INITIAL_CONFIRMATION_STYLE: CSSProperties = {
+  position: "absolute",
+  left: 0,
+  top: 0,
+  visibility: "hidden",
+};
+
 export const Board = memo(function Board({
   board,
   fogRevealHistory,
@@ -1423,12 +1681,17 @@ export const Board = memo(function Board({
   const translateCustomMapText = useTranslation(customMapTranslations);
   const theme = useBoardTheme();
   const illustrationId = useId().replace(/:/g, "");
+  const terrainIllustrationId = `${illustrationId}-terrain`;
+  const raisedIllustrationId = `${illustrationId}-raised`;
+  const effectsIllustrationId = `${illustrationId}-fx`;
   const surfaceReference = useRef<HTMLDivElement>(null);
   const viewportReference = useRef<HTMLDivElement>(null);
   const mapReference = useRef<SVGSVGElement>(null);
   const confirmationReference = useRef<HTMLDivElement>(null);
   const confirmButtonReference = useRef<HTMLButtonElement>(null);
+  const focusedConfirmationSelectionReference = useRef<string | null>(null);
   const keyboardTargetReference = useRef<{ id: string; key: string } | null>(null);
+  const pointerActivatingTargetReference = useRef<string | null>(null);
   const panReference = useRef<{
     x: number;
     y: number;
@@ -1454,16 +1717,33 @@ export const Board = memo(function Board({
     const nextViewWidth = maxHorizontal * 2;
     const nextViewHeight = maxVertical * 2;
     const nextTilePointsById = new Map<string, string>();
+    const nextTileBoundsById = new Map<string, {
+      minimumHorizontal: number;
+      maximumHorizontal: number;
+      minimumVertical: number;
+      maximumVertical: number;
+    }>();
     for (const tile of board.tiles) {
-      nextTilePointsById.set(
-        tile.id,
-        tile.vertexIds
-          .map((id) => {
-            const vertex = nextVerticesById.get(id)!;
-            return `${vertex.x},${vertex.y}`;
-          })
-          .join(" "),
-      );
+      let minimumHorizontal = Infinity;
+      let maximumHorizontal = -Infinity;
+      let minimumVertical = Infinity;
+      let maximumVertical = -Infinity;
+      const pointStrings: string[] = [];
+      for (const id of tile.vertexIds) {
+        const vertex = nextVerticesById.get(id)!;
+        if (vertex.x < minimumHorizontal) minimumHorizontal = vertex.x;
+        if (vertex.x > maximumHorizontal) maximumHorizontal = vertex.x;
+        if (vertex.y < minimumVertical) minimumVertical = vertex.y;
+        if (vertex.y > maximumVertical) maximumVertical = vertex.y;
+        pointStrings.push(`${vertex.x},${vertex.y}`);
+      }
+      nextTilePointsById.set(tile.id, pointStrings.join(" "));
+      nextTileBoundsById.set(tile.id, {
+        minimumHorizontal,
+        maximumHorizontal,
+        minimumVertical,
+        maximumVertical,
+      });
     }
     const nextEdgeGeometry = board.edges.map((edge) => {
       const start = nextVerticesById.get(edge.vertexIds[0])!;
@@ -1491,6 +1771,7 @@ export const Board = memo(function Board({
       viewWidth: nextViewWidth,
       viewHeight: nextViewHeight,
       tilePointsById: nextTilePointsById,
+      tileBoundsById: nextTileBoundsById,
       edgeGeometry: nextEdgeGeometry,
       coastalEdges: nextCoastalEdges,
       edgeGeometryById: nextEdgeGeometryById,
@@ -1507,6 +1788,7 @@ export const Board = memo(function Board({
     viewWidth,
     viewHeight,
     tilePointsById,
+    tileBoundsById,
     edgeGeometry,
     coastalEdges,
     edgeGeometryById,
@@ -1520,7 +1802,7 @@ export const Board = memo(function Board({
   );
   const localFogRevealHistory = useFogRevealHistory();
   const fogRevealState = fogRevealHistory ?? localFogRevealHistory;
-  const [, setFogRevealRevision] = useState(0);
+  const [fogRevealRevision, setFogRevealRevision] = useState(0);
   const fogReveals = useMemo(() => {
     const { terrains, generations } = fogRevealState.current;
     // A genuine reveal only turns fog tiles into their discovered terrain; any other terrain
@@ -1551,10 +1833,28 @@ export const Board = memo(function Board({
   const legalVertices = useMemo(() => new Set(canSelect ? legalVertexIds : EMPTY_STRING_LIST), [canSelect, legalVertexIds]);
   const legalEdges = useMemo(() => new Set(canSelect ? legalEdgeIds : EMPTY_STRING_LIST), [canSelect, legalEdgeIds]);
   const legalTiles = useMemo(() => new Set(canSelect ? legalTileIds : EMPTY_STRING_LIST), [canSelect, legalTileIds]);
-  const raisedTileIds = useMemo(() => new Set(board.tiles.filter((tile) =>
-    (tile.terrain !== "fog" && tile.number !== null && tile.number === rolledNumber) ||
-    (legalTiles.has(tile.id) && (selectedId === tile.id || focusedId === tile.id)),
-  ).map((tile) => tile.id)), [board.tiles, rolledNumber, legalTiles, selectedId, focusedId]);
+  const rolledRaisedTileIds = useMemo(
+    () => new Set(
+      board.tiles
+        .filter((tile) => tile.terrain !== "fog" && tile.number !== null && tile.number === rolledNumber)
+        .map((tile) => tile.id),
+    ),
+    [board.tiles, rolledNumber],
+  );
+  const raisedTileIds = useMemo(
+    () => new Set(
+      board.tiles
+        .filter((tile) =>
+          rolledRaisedTileIds.has(tile.id) ||
+          (legalTiles.has(tile.id) && (selectedId === tile.id || focusedId === tile.id)),
+        )
+        .map((tile) => tile.id),
+    ),
+    [board.tiles, rolledRaisedTileIds, legalTiles, selectedId, focusedId],
+  );
+  const selectedNonLegalTileId = selectedId && tilesById.has(selectedId) && !legalTiles.has(selectedId)
+    ? selectedId
+    : null;
   const blockedVertices = useMemo(
     () => showBlockedSettlementLocations ? blockedSettlementVertices(board) : EMPTY_STRING_LIST,
     [board, showBlockedSettlementLocations],
@@ -1564,6 +1864,14 @@ export const Board = memo(function Board({
   const mapWidth = fit
     ? Math.min(viewportSize.width, (viewportSize.height * viewWidth) / viewHeight)
     : viewportSize.width;
+  const mapBoxWidth = fit ? Math.max(viewportSize.width, mapWidth * zoom) : 0;
+  const mapBoxHeight = fit ? Math.max(viewportSize.height, (mapWidth * zoom * viewHeight) / viewWidth) : 0;
+  const boardRenderScale = fit && mapBoxWidth > 0 && mapBoxHeight > 0
+    ? Math.min(mapBoxWidth / viewWidth, mapBoxHeight / viewHeight)
+    : 0;
+  const fxViewportStyle: CSSProperties = fit && boardRenderScale > 0
+    ? { width: `${viewWidth * boardRenderScale}px`, height: `${viewHeight * boardRenderScale}px` }
+    : { width: "100%", height: "100%" };
   const hitRadius = Math.max(20, (22 * viewWidth) / (mapWidth * zoom));
   const { legalEdgeList, legalEdgeRadii, legalVertexList, legalVertexRadii } = useMemo(() => {
     const nextLegalEdgeList = legalEdges.size > 0
@@ -1614,7 +1922,7 @@ export const Board = memo(function Board({
   const localMotionReference = useBoardMotionHistory();
   const motionReference = boardMotionHistory ?? localMotionReference;
   if (motionReference.current === null) motionReference.current = createBoardMotionTracker();
-  const [, setMotionRevision] = useState(0);
+  const [motionRevision, setMotionRevision] = useState(0);
   const producingKey = producingTileIds.join(",");
   const blessedKey = players.filter(player => player.blessed).map(player => player.id).sort().join(",");
   const visibleTornadoTile = tornadoTileId
@@ -2256,16 +2564,31 @@ export const Board = memo(function Board({
 
     return tracker;
   }, [board, players, robberTileId, pirateTileId, visibleTornadoTile, hiddenTornadoTileId, tornadoRemoved, rolledNumber, producingKey, blessedKey, lastEruption, revealTornadoInFog]);
-  const isMotionActive = (key: string | null): key is string =>
-    key !== null && !boardMotion.completedKeys.has(key);
+  const isMotionActive = useCallback(
+    (key: string | null): key is string =>
+      key !== null && !boardMotion.completedKeys.has(key),
+    [boardMotion, boardMotion.version, boardMotion.generation, motionRevision],
+  );
   const blockedRollKey = boardMotion.blockedRollGeneration === null
     ? null
     : `${boardMotion.version}:blocked-roll:${boardMotion.blockedRollGeneration}`;
   const blockedRollActive = isMotionActive(blockedRollKey);
-  const activeHarvestBursts = boardMotion.harvestBursts.filter(burst => isMotionActive(burst.key));
-  const activeSabotageBursts = boardMotion.sabotageBursts.filter(burst => isMotionActive(burst.key));
-  const activeBlessingBursts = boardMotion.blessingBursts.filter(burst => isMotionActive(burst.key));
-  const blessingBurstByVertexId = new Map(activeBlessingBursts.map(burst => [burst.vertexId, burst]));
+  const activeHarvestBursts = useMemo(
+    () => boardMotion.harvestBursts.filter(burst => isMotionActive(burst.key)),
+    [boardMotion.harvestBursts, isMotionActive],
+  );
+  const activeSabotageBursts = useMemo(
+    () => boardMotion.sabotageBursts.filter(burst => isMotionActive(burst.key)),
+    [boardMotion.sabotageBursts, isMotionActive],
+  );
+  const activeBlessingBursts = useMemo(
+    () => boardMotion.blessingBursts.filter(burst => isMotionActive(burst.key)),
+    [boardMotion.blessingBursts, isMotionActive],
+  );
+  const blessingBurstByVertexId = useMemo(
+    () => new Map(activeBlessingBursts.map(burst => [burst.vertexId, burst])),
+    [activeBlessingBursts],
+  );
   const tornadoTravel = boardMotion.tornadoTravel;
   const tornadoTravelKey = tornadoTravel === null
     ? null
@@ -2285,15 +2608,22 @@ export const Board = memo(function Board({
     ? null
     : `${boardMotion.version}:tornado-trail:${tornadoTravel.generation}`;
   const tornadoTrailActive = tornadoTravel !== null && isMotionActive(tornadoTrailKey);
-  const activeTornadoSpared = boardMotion.tornadoSparedVertices.filter(entry => isMotionActive(entry.key));
-  const sparedByVertexId = new Map(activeTornadoSpared.map(entry => [entry.vertexId, entry]));
+  const activeTornadoSpared = useMemo(
+    () => boardMotion.tornadoSparedVertices.filter(entry => isMotionActive(entry.key)),
+    [boardMotion.tornadoSparedVertices, isMotionActive],
+  );
+  const sparedByVertexId = useMemo(
+    () => new Map(activeTornadoSpared.map(entry => [entry.vertexId, entry])),
+    [activeTornadoSpared],
+  );
   const [retiredEruptionKey, setRetiredEruptionKey] = useState<string | null>(null);
+  const [settledEruptionKey, setSettledEruptionKey] = useState<string | null>(null);
   const eruptionInstanceKey = lastEruption ? `${boardMotion.version}:${lastEruption.id}` : null;
   useEffect(() => {
     if (!eruptionInstanceKey) return;
     const timer = window.setTimeout(() => {
       setRetiredEruptionKey(eruptionInstanceKey);
-    }, 3800);
+    }, 4800);
     return () => window.clearTimeout(timer);
   }, [eruptionInstanceKey]);
   const showLastEruption = Boolean(lastEruption && eruptionInstanceKey !== retiredEruptionKey);
@@ -2311,41 +2641,522 @@ export const Board = memo(function Board({
     ? null
     : `${boardMotion.version}:tornado-tint:${tornadoLandingGeneration}`;
   const tornadoTintActive = isMotionActive(tornadoTintKey);
-  const tornadoLandingDelayStyle = tornadoLanding === null
-    ? undefined
-    : ({ "--impact-delay": `${tornadoLanding.impactDelay}ms` } as CSSProperties);
-  const planTornadoPiece = (burst: SabotageBurst) => {
-    const tornado = burst.tornado!;
-    const shared = {
-      playerColor: burst.color,
-      position: { x: burst.horizontal, y: burst.vertical },
-      funnel: { x: tornado.funnelHorizontal, y: tornado.funnelVertical },
-      impactDelay: tornado.impactDelay,
-      order: tornado.order,
-      seed: hashText(burst.key),
-      mirrored: tornado.mirrored,
+  const tornadoLandingDelayStyle = useMemo(
+    () => (tornadoLanding === null
+      ? undefined
+      : ({ "--impact-delay": `${tornadoLanding.impactDelay}ms` } as CSSProperties)),
+    [tornadoLanding],
+  );
+  const tornadoImpactPuffs = useMemo(
+    () => (tornadoImpactActive && tornadoImpactKey ? planTornadoImpact(hashText(tornadoImpactKey)) : EMPTY_TORNADO_PUFFS),
+    [tornadoImpactActive, tornadoImpactKey],
+  );
+  const tornadoBursts = useMemo(() => {
+    const planTornadoPiece = (burst: SabotageBurst) => {
+      const tornado = burst.tornado!;
+      const shared = {
+        playerColor: burst.color,
+        position: { x: burst.horizontal, y: burst.vertical },
+        funnel: { x: tornado.funnelHorizontal, y: tornado.funnelVertical },
+        impactDelay: tornado.impactDelay,
+        order: tornado.order,
+        seed: hashText(burst.key),
+        mirrored: tornado.mirrored,
+      };
+      return match(burst.kind)
+        .with("road", "ship", kind => planTornadoBurst({
+          ...shared,
+          kind,
+          rotation: burst.rotation,
+          route: tornado.route ?? edgeGeometry.find(({ x, y }) => x === burst.horizontal && y === burst.vertical)!,
+        }))
+        .otherwise(kind => planTornadoBurst({ ...shared, kind }));
     };
-    return match(burst.kind)
-      .with("road", "ship", kind => planTornadoBurst({
-        ...shared,
-        kind,
-        rotation: burst.rotation,
-        route: tornado.route ?? edgeGeometry.find(({ x, y }) => x === burst.horizontal && y === burst.vertical)!,
-      }))
-      .otherwise(kind => planTornadoBurst({ ...shared, kind }));
-  };
-  const tornadoBursts = activeSabotageBursts
-    .filter(burst => Boolean(burst.tornado))
-    .map(burst => ({ burst, plan: planTornadoPiece(burst) }));
-  const pendingDowngradeByVertexId = new Map<string, { impactDelay: number; pieceDelay: number }>();
-  for (const { burst, plan } of tornadoBursts) {
-    if (burst.tornado?.downgrade && burst.tornado.vertexId) {
-      pendingDowngradeByVertexId.set(burst.tornado.vertexId, {
-        impactDelay: burst.tornado.impactDelay,
-        pieceDelay: plan.pieceDelay,
-      });
+    return activeSabotageBursts
+      .filter(burst => Boolean(burst.tornado))
+      .map(burst => ({ burst, plan: planTornadoPiece(burst) }));
+  }, [activeSabotageBursts, edgeGeometry]);
+  const pendingDowngradeByVertexId = useMemo(() => {
+    const downgrades = new Map<string, { impactDelay: number; pieceDelay: number }>();
+    for (const { burst, plan } of tornadoBursts) {
+      if (burst.tornado?.downgrade && burst.tornado.vertexId) {
+        downgrades.set(burst.tornado.vertexId, {
+          impactDelay: burst.tornado.impactDelay,
+          pieceDelay: plan.pieceDelay,
+        });
+      }
     }
-  }
+    return downgrades;
+  }, [tornadoBursts]);
+  const visibleTornadoTouchdown = useMemo(
+    () => (
+      visibleTornadoTile
+        ? (boardMotion.tornadoTouchdown ?? planTornadoTouchdown(
+          hashText(visibleTornadoTile.id),
+          visibleTornadoTile.number !== null,
+        ))
+        : null
+    ),
+    [visibleTornadoTile, boardMotion.tornadoTouchdown],
+  );
+  const tornadoTravelWeave = useMemo(
+    () => (
+      visibleTornadoTile && visibleTornadoTouchdown && (tornadoTravelActive || tornadoTrailActive) && tornadoTravel !== null
+        ? planTornadoTravelWeave(
+          tornadoTravel.horizontal,
+          tornadoTravel.vertical,
+          tornadoTravel.seed,
+          visibleTornadoTouchdown.mirrored,
+        )
+        : null
+    ),
+    [visibleTornadoTile, visibleTornadoTouchdown, tornadoTravelActive, tornadoTrailActive, tornadoTravel],
+  );
+  const hasEnterTravel = Boolean(
+    tornadoEnterActive &&
+    tornadoEnter !== null &&
+    (tornadoEnter.travelHorizontal !== 0 || tornadoEnter.travelVertical !== 0),
+  );
+  const tornadoEnterWeave = useMemo(
+    () => (
+      visibleTornadoTile && visibleTornadoTouchdown && hasEnterTravel && tornadoEnter !== null
+        ? planTornadoTravelWeave(
+          tornadoEnter.travelHorizontal,
+          tornadoEnter.travelVertical,
+          tornadoEnter.seed,
+          visibleTornadoTouchdown.mirrored,
+        )
+        : null
+    ),
+    [visibleTornadoTile, visibleTornadoTouchdown, hasEnterTravel, tornadoEnter],
+  );
+  const hasExitTravel = Boolean(
+    !visibleTornadoTile &&
+    tornadoExitActive &&
+    tornadoExit &&
+    (tornadoExit.travelHorizontal !== 0 || tornadoExit.travelVertical !== 0),
+  );
+  const tornadoExitWeave = useMemo(
+    () => (
+      hasExitTravel && tornadoExit
+        ? planTornadoTravelWeave(
+          tornadoExit.travelHorizontal,
+          tornadoExit.travelVertical,
+          tornadoExit.seed,
+          tornadoExit.mirrored,
+        )
+        : null
+    ),
+    [hasExitTravel, tornadoExit],
+  );
+  const tileDescriptionsById = useMemo(() => {
+    const descriptions = new Map<string, string>();
+    const producingSet = new Set(producingTileIds);
+    const nameForTerrain = (terrain: Terrain) =>
+      isResource(terrain)
+        ? resourceName(language, terrain).toLowerCase()
+        : translateText(
+          terrain === "sea"
+            ? "Sea"
+            : terrain === "fog"
+              ? "Fog"
+              : terrain === "gold"
+                ? "Gold"
+                : terrain === "volcano"
+                  ? "Volcano"
+                  : "Desert",
+        ).toLowerCase();
+    for (const tile of board.tiles) {
+      const number = tile.terrain === "fog" ? null : tile.number;
+      const probability = number === null ? 0 : 6 - Math.abs(7 - number);
+      let nextDescription = tile.terrain === "fog"
+        ? translateText("Unexplored fog; terrain and number concealed")
+        : translateText(number === null
+          ? "{terrain}, {resource}, no production"
+          : "{terrain}, {resource}, roll {number}, {probability} chances out of 36", {
+          terrain: getTerrainName(theme, tile.terrain, language),
+          resource: nameForTerrain(tile.terrain),
+          number: number ?? "",
+          probability,
+        });
+      if (tile.terrain !== "fog" && robberTileId === tile.id) {
+        nextDescription = translateText("{description}, blocked by the robber", { description: nextDescription });
+      }
+      if (tornadoTileId === tile.id && (tile.terrain === "fog" ? revealTornadoInFog : tile.terrain !== "sea")) {
+        nextDescription = translateText("{description}, blocked by the tornado", { description: nextDescription });
+      }
+      if (tile.terrain !== "fog" && producingSet.has(tile.id)) {
+        nextDescription = translateText("{description}, produced resources this roll", { description: nextDescription });
+      }
+      descriptions.set(tile.id, nextDescription);
+    }
+    return descriptions;
+  }, [board.tiles, theme, language, robberTileId, tornadoTileId, revealTornadoInFog, producingTileIds, translateText]);
+  const dynamicTiles = useMemo(
+    () => board.tiles.filter((tile) => raisedTileIds.has(tile.id)),
+    [board.tiles, raisedTileIds],
+  );
+  const raisedCropBox = useMemo(() => {
+    if (dynamicTiles.length === 0) return null;
+    const bounds = createCropBounds();
+    for (const tile of dynamicTiles) {
+      const tileBounds = tileBoundsById.get(tile.id)!;
+      expandCropBounds(
+        bounds,
+        tileBounds.minimumHorizontal - 14,
+        tileBounds.minimumVertical - 20,
+        tileBounds.maximumHorizontal + 14,
+        tileBounds.maximumVertical + 24,
+      );
+    }
+    return finalizeCropBounds(bounds, halfWidth, halfHeight);
+  }, [dynamicTiles, tileBoundsById, halfWidth, halfHeight]);
+  const renderTerrainHex = (
+    tile: Tile,
+    targetIllustrationId: string,
+    hiddenForRaisedOverlay = false,
+    raised = false,
+    selectedHighlight = false,
+  ) => {
+    const points = tilePointsById.get(tile.id)!;
+    const number = tile.terrain === "fog" ? null : tile.number;
+    const matchesRoll = !hiddenForRaisedOverlay && number !== null && number === rolledNumber;
+    const blocked = !hiddenForRaisedOverlay && matchesRoll && (robberTileId === tile.id || tornadoTileId === tile.id);
+    const peekingThisTile = peekedTileId === tile.id && hiddenNumberIds.has(tile.id);
+    const fogRevealGeneration = fogReveals.generations.get(tile.id);
+    const rawVeilKey = fogRevealGeneration === undefined
+      ? null
+      : `${fogReveals.version}:${tile.id}:${fogRevealGeneration}`;
+    const activeVeilKey = !hiddenForRaisedOverlay && rawVeilKey !== null && !fogRevealState.current.completedVeils.has(rawVeilKey)
+      ? rawVeilKey
+      : null;
+    const hexShake = !hiddenForRaisedOverlay && !raised && tornadoShakeActive && tornadoLanding?.tileId === tile.id;
+    const hexTintAnimating = !hiddenForRaisedOverlay && tornadoTintActive && tornadoLanding?.tileId === tile.id;
+    const rawGildGeneration = boardMotion.gildedTiles.get(tile.id);
+    const rawGildKey = rawGildGeneration === undefined
+      ? null
+      : `${boardMotion.version}:volcano-gild:${tile.id}:${rawGildGeneration}`;
+    const gildKey = !hiddenForRaisedOverlay && isMotionActive(rawGildKey) ? rawGildKey : null;
+    return (
+      <BoardTerrainHex
+        key={tile.id}
+        tile={tile}
+        points={points}
+        theme={theme}
+        terrainLabel={tile.terrain === "sea" ? "" : getTerrainName(theme, tile.terrain, language).toUpperCase()}
+        description={tileDescriptionsById.get(tile.id) ?? ""}
+        number={number}
+        matchesRoll={matchesRoll}
+        blocked={blocked}
+        raised={raised}
+        hiddenForRaisedOverlay={hiddenForRaisedOverlay}
+        tileElevation={tileElevation}
+        peekingThisTile={peekingThisTile}
+        fogRevealVeilKey={activeVeilKey}
+        gildKey={gildKey}
+        hexShake={hexShake}
+        hexTintAnimating={hexTintAnimating}
+        tornadoLandingDelayStyle={hexShake || hexTintAnimating ? tornadoLandingDelayStyle : undefined}
+        robberHere={tile.terrain !== "fog" && robberTileId === tile.id}
+        tornadoHere={(revealTornadoInFog || tile.terrain !== "fog") && tornadoTileId === tile.id}
+        selectedHighlight={selectedHighlight}
+        blockedShake={!hiddenForRaisedOverlay && blocked && blockedRollActive}
+        illustrationId={targetIllustrationId}
+        tornadoShakeKey={tornadoShakeKey}
+        tornadoTintKey={tornadoTintKey}
+        onMotionComplete={completeMotionKey}
+        onFogLiftComplete={handleFogLiftComplete}
+      />
+    );
+  };
+  const nonTornadoSabotageBursts = useMemo(
+    () => activeSabotageBursts.filter((burst) => !burst.tornado),
+    [activeSabotageBursts],
+  );
+  const resolvedEruption = useMemo(() => {
+    if (!showLastEruption || !lastEruption) return null;
+    const eruptingTile = tilesById.get(lastEruption.tileId);
+    if (!eruptingTile) return null;
+    const craterHorizontal = eruptingTile.x;
+    const craterVertical = eruptingTile.y - 24;
+    const resolvedStrikes = lastEruption.strikes.flatMap((strike, strikeIndex) => {
+      const struckVertex = verticesById.get(strike.vertexId);
+      if (!struckVertex) return [];
+      const deltaHorizontal = struckVertex.x - craterHorizontal;
+      const deltaVertical = struckVertex.y - craterVertical;
+      const distance = Math.max(1, Math.hypot(deltaHorizontal, deltaVertical));
+      const unitHorizontal = deltaHorizontal / distance;
+      const unitVertical = deltaVertical / distance;
+      const perpendicularHorizontal = -unitVertical;
+      const perpendicularVertical = unitHorizontal;
+      const curveSign = (lastEruption.id + strikeIndex) % 2 === 0 ? 1 : -1;
+      const isUpperCorner = struckVertex.y < craterVertical + 8;
+      const isBottomCenterCorner = Math.abs(struckVertex.x - eruptingTile.x) < 12 && struckVertex.y > eruptingTile.y;
+
+      let firstControlHorizontal: number;
+      let firstControlVertical: number;
+      let secondControlHorizontal: number;
+      let secondControlVertical: number;
+
+      if (isUpperCorner) {
+        const lateralLift = Math.abs(deltaHorizontal) < 10 ? 18 * curveSign : deltaHorizontal * 0.16;
+        firstControlHorizontal = craterHorizontal + deltaHorizontal * 0.25 + lateralLift;
+        firstControlVertical = craterVertical - 20 + deltaVertical * 0.15;
+        secondControlHorizontal = craterHorizontal + deltaHorizontal * 0.72 + lateralLift * 0.45;
+        secondControlVertical = craterVertical - 12 + deltaVertical * 0.65;
+      } else if (isBottomCenterCorner) {
+        firstControlHorizontal = craterHorizontal + 26 * curveSign;
+        firstControlVertical = craterVertical + deltaVertical * 0.32;
+        secondControlHorizontal = craterHorizontal + 22 * curveSign;
+        secondControlVertical = craterVertical + deltaVertical * 0.72;
+      } else {
+        const slopeSide = deltaHorizontal >= 0 ? 1 : -1;
+        firstControlHorizontal = craterHorizontal + deltaHorizontal * 0.34 + perpendicularHorizontal * 11 * slopeSide;
+        firstControlVertical = craterVertical + deltaVertical * 0.26 + perpendicularVertical * 11 * slopeSide;
+        secondControlHorizontal = craterHorizontal + deltaHorizontal * 0.72 - perpendicularHorizontal * 7 * slopeSide;
+        secondControlVertical = craterVertical + deltaVertical * 0.74 - perpendicularVertical * 7 * slopeSide;
+      }
+
+      const lavaCubic = [
+        Number(craterHorizontal.toFixed(1)),
+        Number(craterVertical.toFixed(1)),
+        Number(firstControlHorizontal.toFixed(1)),
+        Number(firstControlVertical.toFixed(1)),
+        Number(secondControlHorizontal.toFixed(1)),
+        Number(secondControlVertical.toFixed(1)),
+        Number(struckVertex.x.toFixed(1)),
+        Number(struckVertex.y.toFixed(1)),
+      ] as const;
+      const lavaPath = `M ${lavaCubic[0]} ${lavaCubic[1]} C ${lavaCubic[2]} ${lavaCubic[3]}, ${lavaCubic[4]} ${lavaCubic[5]}, ${lavaCubic[6]} ${lavaCubic[7]}`;
+
+      const branchEndHorizontal = craterHorizontal + deltaHorizontal * 0.56 + perpendicularHorizontal * 14 * curveSign;
+      const branchEndVertical = craterVertical + deltaVertical * 0.56 + perpendicularVertical * 14 * curveSign;
+      const branchQuadratic = !isUpperCorner
+        ? ([
+          Number((craterHorizontal + deltaHorizontal * 0.18 + (isBottomCenterCorner ? 11 * curveSign : 0)).toFixed(1)),
+          Number((craterVertical + deltaVertical * 0.18).toFixed(1)),
+          Number((firstControlHorizontal + perpendicularHorizontal * 6 * curveSign).toFixed(1)),
+          Number((firstControlVertical + 4).toFixed(1)),
+          Number(branchEndHorizontal.toFixed(1)),
+          Number(branchEndVertical.toFixed(1)),
+        ] as const)
+        : null;
+      const affectedPlayerColor = (strike.affectedPlayerId
+        ? playersById.get(strike.affectedPlayerId)?.color
+        : undefined) ?? "#c9502c";
+      return [{
+        strike,
+        struckVertex,
+        lavaCubic,
+        lavaPath,
+        branchQuadratic,
+        affectedPlayerColor,
+      }];
+    });
+    if (resolvedStrikes.length === 0) return null;
+    const destroyedRoads = lastEruption.destroyedRoads.flatMap((destroyedRoad) => {
+      const geometry = edgeGeometryById.get(destroyedRoad.edgeId);
+      if (!geometry) return [];
+      const roadColor = playersById.get(destroyedRoad.playerId)?.color ?? "#c9502c";
+      return [{ destroyedRoad, geometry, roadColor }];
+    });
+    return {
+      eruption: lastEruption,
+      eruptingTile,
+      craterHorizontal,
+      craterVertical,
+      resolvedStrikes,
+      streams: resolvedStrikes.map(({ lavaCubic, branchQuadratic }) => ({ lavaCubic, branchQuadratic })),
+      canvasStrikes: resolvedStrikes.map(({ strike, struckVertex, affectedPlayerColor }) => ({
+        x: struckVertex.x,
+        y: struckVertex.y,
+        effect: strike.effect,
+        affectedPlayerColor,
+      })),
+      destroyedRoads,
+      canvasDestroyedRoads: destroyedRoads.map(({ geometry, roadColor }) => ({
+        x: geometry.x,
+        y: geometry.y,
+        rotation: geometry.rotation,
+        color: roadColor,
+      })),
+    };
+  }, [showLastEruption, lastEruption, tilesById, verticesById, edgeGeometryById, playersById]);
+  const visibleTornadoPosition = useMemo(() => {
+    if (!visibleTornadoTile || !visibleTornadoTouchdown) return null;
+    const tokenOrigin = tornadoTokenOrigin({ x: visibleTornadoTile.x, y: visibleTornadoTile.y }, visibleTornadoTouchdown);
+    return {
+      tokenX: tokenOrigin.x,
+      tokenY: tokenOrigin.y - (raisedTileIds.has(visibleTornadoTile.id) ? tileElevation : 0),
+      funnelGroundX: visibleTornadoTile.x + visibleTornadoTouchdown.horizontal,
+      funnelGroundY: visibleTornadoTile.y + visibleTornadoTouchdown.vertical,
+    };
+  }, [visibleTornadoTile, visibleTornadoTouchdown, raisedTileIds]);
+  const tornadoCropBox = useMemo(() => {
+    const bounds = createCropBounds();
+    if (visibleTornadoTile && visibleTornadoTouchdown && visibleTornadoPosition) {
+      const { tokenX, tokenY, funnelGroundX, funnelGroundY } = visibleTornadoPosition;
+      expandCropBounds(bounds, tokenX - 62, tokenY - 82, tokenX + 62, tokenY + 56);
+      const activeMotionWeave = tornadoTravelActive ? tornadoTravelWeave : tornadoEnterWeave;
+      const activeMotionOffset = tornadoTravelActive && tornadoTravel
+        ? { horizontal: tornadoTravel.horizontal, vertical: tornadoTravel.vertical }
+        : hasEnterTravel && tornadoEnter
+          ? { horizontal: tornadoEnter.travelHorizontal, vertical: tornadoEnter.travelVertical }
+          : null;
+      if (activeMotionOffset && activeMotionWeave) {
+        expandCropBounds(
+          bounds,
+          tokenX + activeMotionOffset.horizontal - 68,
+          tokenY + activeMotionOffset.vertical - 88,
+          tokenX + activeMotionOffset.horizontal + 68,
+          tokenY + activeMotionOffset.vertical + 62,
+        );
+        expandCropBounds(
+          bounds,
+          tokenX + activeMotionWeave.midFirst.x - 68,
+          tokenY + activeMotionWeave.midFirst.y - 88,
+          tokenX + activeMotionWeave.midFirst.x + 68,
+          tokenY + activeMotionWeave.midFirst.y + 62,
+        );
+        expandCropBounds(
+          bounds,
+          tokenX + activeMotionWeave.midSecond.x - 68,
+          tokenY + activeMotionWeave.midSecond.y - 88,
+          tokenX + activeMotionWeave.midSecond.x + 68,
+          tokenY + activeMotionWeave.midSecond.y + 62,
+        );
+        for (const puff of activeMotionWeave.puffs) {
+          expandCropBounds(
+            bounds,
+            funnelGroundX + puff.horizontal - 36,
+            funnelGroundY + puff.vertical - 36,
+            funnelGroundX + puff.horizontal + 36,
+            funnelGroundY + puff.vertical + 36,
+          );
+        }
+      }
+    }
+    if (!visibleTornadoTile && tornadoExitActive && tornadoExit) {
+      expandCropBounds(
+        bounds,
+        tornadoExit.horizontal - 68,
+        tornadoExit.vertical - 88,
+        tornadoExit.horizontal + 68,
+        tornadoExit.vertical + 62,
+      );
+      if (tornadoExitWeave) {
+        expandCropBounds(
+          bounds,
+          tornadoExit.horizontal + tornadoExit.travelHorizontal - 68,
+          tornadoExit.vertical + tornadoExit.travelVertical - 88,
+          tornadoExit.horizontal + tornadoExit.travelHorizontal + 68,
+          tornadoExit.vertical + tornadoExit.travelVertical + 62,
+        );
+        expandCropBounds(
+          bounds,
+          tornadoExit.horizontal + tornadoExitWeave.midFirst.x - 68,
+          tornadoExit.vertical + tornadoExitWeave.midFirst.y - 88,
+          tornadoExit.horizontal + tornadoExitWeave.midFirst.x + 68,
+          tornadoExit.vertical + tornadoExitWeave.midFirst.y + 62,
+        );
+        expandCropBounds(
+          bounds,
+          tornadoExit.horizontal + tornadoExitWeave.midSecond.x - 68,
+          tornadoExit.vertical + tornadoExitWeave.midSecond.y - 88,
+          tornadoExit.horizontal + tornadoExitWeave.midSecond.x + 68,
+          tornadoExit.vertical + tornadoExitWeave.midSecond.y + 62,
+        );
+        for (const puff of tornadoExitWeave.puffs) {
+          if (!puff.fromSource) continue;
+          expandCropBounds(
+            bounds,
+            tornadoExit.funnelHorizontal + puff.horizontal - 36,
+            tornadoExit.funnelVertical + puff.vertical - 36,
+            tornadoExit.funnelHorizontal + puff.horizontal + 36,
+            tornadoExit.funnelVertical + puff.vertical + 36,
+          );
+        }
+      }
+    }
+    if (tornadoImpactActive && tornadoLanding) {
+      const impactVerticalOrigin = tornadoLanding.funnelVertical - TORNADO_FUNNEL_GROUND_OFFSET;
+      expandCropBounds(
+        bounds,
+        tornadoLanding.funnelHorizontal - 90,
+        impactVerticalOrigin - 90,
+        tornadoLanding.funnelHorizontal + 90,
+        impactVerticalOrigin + 65,
+      );
+    }
+    for (const { burst } of tornadoBursts) {
+      expandCropBounds(bounds, burst.horizontal - 80, burst.vertical - 80, burst.horizontal + 80, burst.vertical + 80);
+      if (burst.tornado) {
+        expandCropBounds(
+          bounds,
+          burst.tornado.funnelHorizontal - 75,
+          burst.tornado.funnelVertical - 90,
+          burst.tornado.funnelHorizontal + 75,
+          burst.tornado.funnelVertical + 65,
+        );
+      }
+    }
+    for (const entry of activeTornadoSpared) {
+      const vertex = verticesById.get(entry.vertexId);
+      if (!vertex?.building || vertex.building.kind === "city" || pendingDowngradeByVertexId.has(entry.vertexId)) {
+        continue;
+      }
+      expandCropBounds(bounds, vertex.x - 36, vertex.y - 36, vertex.x + 36, vertex.y + 36);
+    }
+    return finalizeCropBounds(bounds, halfWidth, halfHeight);
+  }, [
+    visibleTornadoTile,
+    visibleTornadoTouchdown,
+    visibleTornadoPosition,
+    tornadoTravelActive,
+    tornadoTravelWeave,
+    tornadoTravel,
+    hasEnterTravel,
+    tornadoEnter,
+    tornadoEnterWeave,
+    tornadoExitActive,
+    tornadoExit,
+    tornadoExitWeave,
+    tornadoImpactActive,
+    tornadoLanding,
+    tornadoBursts,
+    activeTornadoSpared,
+    verticesById,
+    pendingDowngradeByVertexId,
+    halfWidth,
+    halfHeight,
+  ]);
+  const volcanoCropBox = useMemo(() => {
+    if (!resolvedEruption) return null;
+    const bounds = createCropBounds();
+    const { craterHorizontal, craterVertical, resolvedStrikes, destroyedRoads } = resolvedEruption;
+    expandCropBounds(bounds, craterHorizontal - 60, craterVertical - 85, craterHorizontal + 60, craterVertical + 45);
+    for (const { struckVertex } of resolvedStrikes) {
+      expandCropBounds(bounds, struckVertex.x - 65, struckVertex.y - 65, struckVertex.x + 65, struckVertex.y + 65);
+    }
+    for (const { geometry } of destroyedRoads) {
+      expandCropBounds(bounds, geometry.x - 55, geometry.y - 55, geometry.x + 55, geometry.y + 55);
+    }
+    return finalizeCropBounds(bounds, halfWidth, halfHeight);
+  }, [resolvedEruption, halfWidth, halfHeight]);
+  const transientEffectsCropBox = useMemo(() => {
+    const bounds = createCropBounds();
+    for (const burst of activeBlessingBursts) {
+      expandCropBounds(bounds, burst.horizontal - 55, burst.vertical - 75, burst.horizontal + 55, burst.vertical + 45);
+    }
+    for (const burst of activeHarvestBursts) {
+      const centerVertical = burst.vertical - 24;
+      expandCropBounds(bounds, burst.horizontal - 45, centerVertical - 65, burst.horizontal + 45, centerVertical + 35);
+    }
+    for (const burst of nonTornadoSabotageBursts) {
+      expandCropBounds(bounds, burst.horizontal - 65, burst.vertical - 65, burst.horizontal + 65, burst.vertical + 65);
+    }
+    return finalizeCropBounds(bounds, halfWidth, halfHeight);
+  }, [activeBlessingBursts, activeHarvestBursts, nonTornadoSabotageBursts, halfWidth, halfHeight]);
   const activeMotionExpiries: { key: string; timeoutMs: number }[] = [
     ...(tornadoTravelActive && tornadoTravelKey ? [{ key: tornadoTravelKey, timeoutMs: TORNADO_TRAVEL_DURATION + 1500 }] : []),
     ...(tornadoEnterActive && tornadoEnterKey ? [{ key: tornadoEnterKey, timeoutMs: TORNADO_ENTER_DURATION + 1500 }] : []),
@@ -2438,66 +3249,176 @@ export const Board = memo(function Board({
       viewport.clientHeight / 2;
   }, [zoom]);
 
-  useLayoutEffect(() => {
+  const selectedPointReference = useRef(selectedPoint);
+  selectedPointReference.current = selectedPoint;
+  const selectedIdReference = useRef(selectedId);
+  selectedIdReference.current = selectedId;
+  const appliedPopupMaxHeightReference = useRef<string | null>(null);
+  const viewWidthReference = useRef(viewWidth);
+  viewWidthReference.current = viewWidth;
+  const viewHeightReference = useRef(viewHeight);
+  viewHeightReference.current = viewHeight;
+  const halfWidthReference = useRef(halfWidth);
+  halfWidthReference.current = halfWidth;
+  const halfHeightReference = useRef(halfHeight);
+  halfHeightReference.current = halfHeight;
+  const tileBoundsByIdReference = useRef(tileBoundsById);
+  tileBoundsByIdReference.current = tileBoundsById;
+  const edgeGeometryByIdReference = useRef(edgeGeometryById);
+  edgeGeometryByIdReference.current = edgeGeometryById;
+  const verticesByIdReference = useRef(verticesById);
+  verticesByIdReference.current = verticesById;
+  const legalEdgeRadiiReference = useRef(legalEdgeRadii);
+  legalEdgeRadiiReference.current = legalEdgeRadii;
+  const legalVertexRadiiReference = useRef(legalVertexRadii);
+  legalVertexRadiiReference.current = legalVertexRadii;
+  const hitRadiusReference = useRef(hitRadius);
+  hitRadiusReference.current = hitRadius;
+  const confirmationLayoutCacheReference = useRef<ConfirmationLayoutMetrics | null>(null);
+  const confirmationLayoutSignatureReference = useRef<string | null>(null);
+
+  const positionConfirmation = useCallback((forceMeasure = false) => {
     const surface = surfaceReference.current;
     const viewport = viewportReference.current;
     const map = mapReference.current;
     const popup = confirmationReference.current;
-    if (!hasConfirmation || !selectedPoint || !surface || !viewport || !map || !popup)
-      return;
+    const activePoint = selectedPointReference.current;
+    if (!activePoint || !surface || !viewport || !map || !popup) return;
 
-    const pressedTarget = map.querySelector<SVGGElement>('[role="button"][aria-pressed="true"]');
-    let appliedMaxHeight: string | null = null;
-    let pendingFrame: number | null = null;
-
-    const positionConfirmation = () => {
-      const transformation = map.getScreenCTM();
+    let metrics = forceMeasure ? null : confirmationLayoutCacheReference.current;
+    if (!metrics) {
       const viewportClientWidth = viewport.clientWidth;
       const viewportClientHeight = viewport.clientHeight;
-      if (!transformation || !viewportClientWidth || !viewportClientHeight) {
+      const mapRect = map.getBoundingClientRect();
+      const currentViewWidth = viewWidthReference.current;
+      const currentViewHeight = viewHeightReference.current;
+      if (!viewportClientWidth || !viewportClientHeight || mapRect.width <= 0 || mapRect.height <= 0 || currentViewWidth <= 0 || currentViewHeight <= 0) {
+        confirmationLayoutCacheReference.current = null;
         popup.style.visibility = "hidden";
         return;
       }
       const nextMaxHeight = `${Math.max(0, viewportClientHeight - 16)}px`;
-      if (appliedMaxHeight !== nextMaxHeight) {
+      if (appliedPopupMaxHeightReference.current !== nextMaxHeight) {
         popup.style.maxHeight = nextMaxHeight;
-        appliedMaxHeight = nextMaxHeight;
+        appliedPopupMaxHeightReference.current = nextMaxHeight;
       }
-      const anchor = new DOMPoint(selectedPoint.x, selectedPoint.y).matrixTransform(transformation);
-      const viewportBounds = viewport.getBoundingClientRect();
-      const surfaceBounds = surface.getBoundingClientRect();
-      const popupBounds = popup.getBoundingClientRect();
-      const targetBounds = pressedTarget?.getBoundingClientRect() ?? {
-        left: anchor.x, right: anchor.x, top: anchor.y, bottom: anchor.y,
+      const viewportRect = viewport.getBoundingClientRect();
+      const surfaceRect = surface.getBoundingClientRect();
+      const popupRect = popup.getBoundingClientRect();
+      const mapScale = Math.min(mapRect.width / currentViewWidth, mapRect.height / currentViewHeight);
+      const mapOriginHorizontal = mapRect.left + (mapRect.width - currentViewWidth * mapScale) / 2 + halfWidthReference.current * mapScale;
+      const mapOriginVertical = mapRect.top + (mapRect.height - currentViewHeight * mapScale) / 2 + halfHeightReference.current * mapScale;
+      metrics = {
+        mapScale,
+        mapOriginHorizontal,
+        mapOriginVertical,
+        viewportLeft: viewportRect.left,
+        viewportTop: viewportRect.top,
+        viewportClientWidth,
+        viewportClientHeight,
+        viewportClientLeft: viewport.clientLeft,
+        viewportClientTop: viewport.clientTop,
+        surfaceLeft: surfaceRect.left,
+        surfaceTop: surfaceRect.top,
+        surfaceClientLeft: surface.clientLeft,
+        surfaceClientTop: surface.clientTop,
+        popupWidth: popupRect.width,
+        popupHeight: popupRect.height,
       };
-      const minimumLeft = viewportBounds.left + viewport.clientLeft + 8;
-      const minimumTop = viewportBounds.top + viewport.clientTop + 8;
-      const maximumLeft = Math.max(minimumLeft, minimumLeft + viewportClientWidth - 16 - popupBounds.width);
-      const maximumTop = Math.max(minimumTop, minimumTop + viewportClientHeight - 16 - popupBounds.height);
-      const below = targetBounds.bottom + 12;
-      const above = targetBounds.top - 12 - popupBounds.height;
-      let left = anchor.x - popupBounds.width / 2;
-      let top = below;
-      if (below > maximumTop) {
-        if (above >= minimumTop) top = above;
-        else if (targetBounds.right + 12 <= maximumLeft) {
-          left = targetBounds.right + 12;
-          top = anchor.y - popupBounds.height / 2;
-        } else if (targetBounds.left - 12 - popupBounds.width >= minimumLeft) {
-          left = targetBounds.left - 12 - popupBounds.width;
-          top = anchor.y - popupBounds.height / 2;
-        } else if (minimumTop - above < below - maximumTop) top = above;
-      }
-      popup.style.left = `${Math.max(minimumLeft, Math.min(maximumLeft, left)) - surfaceBounds.left - surface.clientLeft}px`;
-      popup.style.top = `${Math.max(minimumTop, Math.min(maximumTop, top)) - surfaceBounds.top - surface.clientTop}px`;
-      popup.style.visibility = "visible";
-    };
+      confirmationLayoutCacheReference.current = metrics;
+    }
 
+    const selectionKey = selectedIdReference.current ?? null;
+    const anchorHorizontal = activePoint.x * metrics.mapScale + metrics.mapOriginHorizontal;
+    const anchorVertical = activePoint.y * metrics.mapScale + metrics.mapOriginVertical;
+    let targetLeft = anchorHorizontal;
+    let targetRight = anchorHorizontal;
+    let targetTop = anchorVertical;
+    let targetBottom = anchorVertical;
+
+    if (selectionKey) {
+      const selectedTileBounds = tileBoundsByIdReference.current.get(selectionKey);
+      if (selectedTileBounds) {
+        targetLeft = selectedTileBounds.minimumHorizontal * metrics.mapScale + metrics.mapOriginHorizontal;
+        targetRight = selectedTileBounds.maximumHorizontal * metrics.mapScale + metrics.mapOriginHorizontal;
+        targetTop = selectedTileBounds.minimumVertical * metrics.mapScale + metrics.mapOriginVertical;
+        targetBottom = selectedTileBounds.maximumVertical * metrics.mapScale + metrics.mapOriginVertical;
+      } else {
+        const selectedEdge = edgeGeometryByIdReference.current.get(selectionKey);
+        if (selectedEdge) {
+          const radius = legalEdgeRadiiReference.current.get(selectionKey) ?? hitRadiusReference.current;
+          const startHorizontal = selectedEdge.start.x * 0.85 + selectedEdge.end.x * 0.15;
+          const startVertical = selectedEdge.start.y * 0.85 + selectedEdge.end.y * 0.15;
+          const endHorizontal = selectedEdge.start.x * 0.15 + selectedEdge.end.x * 0.85;
+          const endVertical = selectedEdge.start.y * 0.15 + selectedEdge.end.y * 0.85;
+          const minimumHorizontal = Math.min(selectedEdge.x - radius, startHorizontal - 6, endHorizontal - 6);
+          const maximumHorizontal = Math.max(selectedEdge.x + radius, startHorizontal + 6, endHorizontal + 6);
+          const minimumVertical = Math.min(selectedEdge.y - radius, startVertical - 6, endVertical - 6);
+          const maximumVertical = Math.max(selectedEdge.y + radius, startVertical + 6, endVertical + 6);
+          targetLeft = minimumHorizontal * metrics.mapScale + metrics.mapOriginHorizontal;
+          targetRight = maximumHorizontal * metrics.mapScale + metrics.mapOriginHorizontal;
+          targetTop = minimumVertical * metrics.mapScale + metrics.mapOriginVertical;
+          targetBottom = maximumVertical * metrics.mapScale + metrics.mapOriginVertical;
+        } else {
+          const selectedVertex = verticesByIdReference.current.get(selectionKey);
+          if (selectedVertex) {
+            const baseRadius = legalVertexRadiiReference.current.get(selectionKey) ?? hitRadiusReference.current;
+            const extent = Math.max(baseRadius, (selectedVertex.building ? 24 : 17.5) + 1.6);
+            targetLeft = (selectedVertex.x - extent) * metrics.mapScale + metrics.mapOriginHorizontal;
+            targetRight = (selectedVertex.x + extent) * metrics.mapScale + metrics.mapOriginHorizontal;
+            targetTop = (selectedVertex.y - extent) * metrics.mapScale + metrics.mapOriginVertical;
+            targetBottom = (selectedVertex.y + extent) * metrics.mapScale + metrics.mapOriginVertical;
+          }
+        }
+      }
+    }
+
+    const minimumLeft = metrics.viewportLeft + metrics.viewportClientLeft + 8;
+    const minimumTop = metrics.viewportTop + metrics.viewportClientTop + 8;
+    const maximumLeft = Math.max(minimumLeft, minimumLeft + metrics.viewportClientWidth - 16 - metrics.popupWidth);
+    const maximumTop = Math.max(minimumTop, minimumTop + metrics.viewportClientHeight - 16 - metrics.popupHeight);
+    const below = targetBottom + 12;
+    const above = targetTop - 12 - metrics.popupHeight;
+    let left = anchorHorizontal - metrics.popupWidth / 2;
+    let top = below;
+    if (below > maximumTop) {
+      if (above >= minimumTop) top = above;
+      else if (targetRight + 12 <= maximumLeft) {
+        left = targetRight + 12;
+        top = anchorVertical - metrics.popupHeight / 2;
+      } else if (targetLeft - 12 - metrics.popupWidth >= minimumLeft) {
+        left = targetLeft - 12 - metrics.popupWidth;
+        top = anchorVertical - metrics.popupHeight / 2;
+      } else if (minimumTop - above < below - maximumTop) top = above;
+    }
+    const resolvedLeft = Math.max(minimumLeft, Math.min(maximumLeft, left)) - metrics.surfaceLeft - metrics.surfaceClientLeft;
+    const resolvedTop = Math.max(minimumTop, Math.min(maximumTop, top)) - metrics.surfaceTop - metrics.surfaceClientTop;
+    popup.style.transform = `translate3d(${resolvedLeft}px, ${resolvedTop}px, 0)`;
+    popup.style.visibility = "visible";
+    if (focusedConfirmationSelectionReference.current !== selectionKey) {
+      focusedConfirmationSelectionReference.current = selectionKey;
+      confirmButtonReference.current?.focus({ preventScroll: true });
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    const viewport = viewportReference.current;
+    const map = mapReference.current;
+    const popup = confirmationReference.current;
+    if (!hasConfirmation || !viewport || !map || !popup) {
+      appliedPopupMaxHeightReference.current = null;
+      confirmationLayoutCacheReference.current = null;
+      confirmationLayoutSignatureReference.current = null;
+      return;
+    }
+
+    let pendingFrame: number | null = null;
     const schedulePositionConfirmation = () => {
+      confirmationLayoutCacheReference.current = null;
       if (pendingFrame !== null) return;
       pendingFrame = window.requestAnimationFrame(() => {
         pendingFrame = null;
-        positionConfirmation();
+        positionConfirmation(true);
       });
     };
 
@@ -2506,20 +3427,30 @@ export const Board = memo(function Board({
     observer.observe(map);
     observer.observe(popup);
     viewport.addEventListener("scroll", schedulePositionConfirmation, { passive: true });
-    positionConfirmation();
+    window.addEventListener("scroll", schedulePositionConfirmation, { passive: true });
     return () => {
       if (pendingFrame !== null) window.cancelAnimationFrame(pendingFrame);
       observer.disconnect();
       viewport.removeEventListener("scroll", schedulePositionConfirmation);
+      window.removeEventListener("scroll", schedulePositionConfirmation);
     };
-  }, [hasConfirmation, selectedId, selectedPoint?.x, selectedPoint?.y, zoom, viewportSize.width, viewportSize.height]);
+  }, [hasConfirmation, positionConfirmation]);
+
+  const confirmationLayoutSignature = hasConfirmation && confirmation
+    ? `${zoom}:${viewportSize.width}:${viewportSize.height}:${viewWidth}:${viewHeight}:${confirmation.player?.name ?? ""}:${confirmation.title}:${confirmation.choices?.map((choice) => choice.label).join("|") ?? ""}`
+    : null;
 
   useLayoutEffect(() => {
-    const button = confirmButtonReference.current;
-    if (hasConfirmation && button?.getClientRects().length) {
-      button.focus({ preventScroll: true });
+    if (!hasConfirmation || !selectedPoint) {
+      focusedConfirmationSelectionReference.current = null;
+      confirmationLayoutCacheReference.current = null;
+      confirmationLayoutSignatureReference.current = null;
+      return;
     }
-  }, [hasConfirmation, selectedId]);
+    const layoutChanged = confirmationLayoutSignatureReference.current !== confirmationLayoutSignature;
+    confirmationLayoutSignatureReference.current = confirmationLayoutSignature;
+    positionConfirmation(layoutChanged);
+  }, [hasConfirmation, selectedId, selectedPoint, selectedPoint?.x, selectedPoint?.y, confirmationLayoutSignature, positionConfirmation]);
 
   function cancelConfirmation() {
     const target = mapReference.current?.querySelector<SVGGElement>('[role="button"][aria-pressed="true"]');
@@ -2560,22 +3491,7 @@ export const Board = memo(function Board({
   }
 
   function tileDescription(tile: Tile) {
-    const number = tile.terrain === "fog" ? null : tile.number;
-    const probability = number === null ? 0 : 6 - Math.abs(7 - number);
-    let description = tile.terrain === "fog"
-      ? translateText("Unexplored fog; terrain and number concealed")
-      : translateText(number === null
-        ? "{terrain}, {resource}, no production"
-        : "{terrain}, {resource}, roll {number}, {probability} chances out of 36", {
-        terrain: getTerrainName(theme, tile.terrain, language),
-        resource: terrainResourceName(tile.terrain),
-        number: number ?? "",
-        probability,
-      });
-    if (tile.terrain !== "fog" && robberTileId === tile.id) description = translateText("{description}, blocked by the robber", { description });
-    if (tornadoTileId === tile.id && (tile.terrain === "fog" ? revealTornadoInFog : tile.terrain !== "sea")) description = translateText("{description}, blocked by the tornado", { description });
-    if (tile.terrain !== "fog" && producingTileIds.includes(tile.id)) description = translateText("{description}, produced resources this roll", { description });
-    return description;
+    return tileDescriptionsById.get(tile.id) ?? "";
   }
 
   function targetProperties(
@@ -2589,7 +3505,14 @@ export const Board = memo(function Board({
       "aria-label": label,
       "aria-pressed": selectedId === id,
       className: "cursor-pointer outline-none",
+      onPointerDown: () => {
+        pointerActivatingTargetReference.current = id;
+      },
+      onPointerCancel: () => {
+        if (pointerActivatingTargetReference.current === id) pointerActivatingTargetReference.current = null;
+      },
       onClick: () => {
+        pointerActivatingTargetReference.current = null;
         keyboardTargetReference.current = null;
         onSelect?.(kind, id);
       },
@@ -2608,13 +3531,226 @@ export const Board = memo(function Board({
           if (target?.id === id && target.key === event.key) onSelect?.(kind, id);
         }
       },
-      onFocus: () => setFocusedId(id),
+      onFocus: () => {
+        if (pointerActivatingTargetReference.current !== id) setFocusedId(id);
+      },
       onBlur: () => {
+        if (pointerActivatingTargetReference.current === id) pointerActivatingTargetReference.current = null;
         if (keyboardTargetReference.current?.id === id) keyboardTargetReference.current = null;
-        setFocusedId(null);
+        setFocusedId((current) => (current === id ? null : current));
       },
     };
   }
+
+  const staticTerrainLayer = useMemo(() => (
+    <div className="board-terrain-layer">
+      <svg
+        viewBox={`${-halfWidth} ${-halfHeight} ${viewWidth} ${viewHeight}`}
+        className="block h-full w-full select-none"
+        fontFamily="ui-sans-serif, system-ui, sans-serif"
+      >
+        <defs>
+          <BoardSharedTerrainDefinitions idPrefix={terrainIllustrationId} theme={theme} includeSeaGradient />
+        </defs>
+
+        <g aria-hidden="true">
+          {!fillBoardWithWater && (
+            <>
+              <path
+                d="M-302-159C-273-260-165-318-40-315C95-340 245-274 296-169C350-67 332 92 267 195C198 291 72 322-42 309C-169 321-286 244-315 129C-345 26-341-54-302-159Z"
+                transform={`scale(${(halfWidth * 1.045) / 355} ${(halfHeight * 1.045) / 337})`}
+                fill={`url(#${terrainIllustrationId}-sea)`}
+              />
+              <path
+                d="M-302-159C-273-260-165-318-40-315C95-340 245-274 296-169C350-67 332 92 267 195C198 291 72 322-42 309C-169 321-286 244-315 129C-345 26-341-54-302-159Z"
+                transform={`scale(${(halfWidth * 0.995) / 355} ${(halfHeight * 0.995) / 337})`}
+                fill="none"
+                stroke="#ffffff"
+                strokeOpacity="0.24"
+                strokeWidth="1.2"
+              />
+              <ellipse
+                rx={halfWidth - 20}
+                ry={halfHeight - 19}
+                fill="none"
+                stroke="#86aca1"
+                strokeWidth="0.8"
+                strokeDasharray="2 7"
+                opacity="0.45"
+              />
+            </>
+          )}
+          <path
+            d="M-287-103q8-5 16 0t16 0M-306-88q8-5 16 0t16 0M240 134q8-5 16 0t16 0M250 148q8-5 16 0t16 0M-189 250q8-5 16 0t16 0M95-279q8-5 16 0t16 0M108-265q8-5 16 0t16 0"
+            fill="none"
+            stroke="#6e9c91"
+            strokeWidth="1.4"
+            strokeLinecap="round"
+            opacity="0.48"
+          />
+          <g
+            transform={`translate(${halfWidth - 52} ${-halfHeight + 52})`}
+            fill="none"
+            stroke="#7a9385"
+            opacity="0.72"
+          >
+            <circle r="18" strokeWidth="0.7" />
+            <circle r="13" strokeWidth="0.45" strokeDasharray="1.5 2.5" opacity="0.65" />
+            <path d="M0-24V24M-24 0H24" strokeWidth="0.7" />
+            <path
+              d="M0-17 3.8 0 0 17-3.8 0Z"
+              fill="#7a9385"
+              strokeWidth="0.8"
+            />
+            <path d="M0-17 3.8 0H0Z" fill="#fffdf6" fillOpacity="0.55" stroke="none" />
+            <text
+              y="-29"
+              textAnchor="middle"
+              fill="#678172"
+              stroke="none"
+              fontSize="8.5"
+              fontWeight="700"
+              letterSpacing="2"
+            >
+              {translateText("N")}
+            </text>
+          </g>
+          <g
+            stroke="#ffffff"
+            strokeOpacity="0.32"
+            strokeWidth="23"
+            strokeLinecap="round"
+          >
+            {coastalEdges.map(({ edge, start, end }) => (
+              <line
+                key={`foam-${edge.id}`}
+                x1={start.x}
+                y1={start.y}
+                x2={end.x}
+                y2={end.y}
+              />
+            ))}
+          </g>
+          <g
+            transform="translate(0 4)"
+            stroke="#294f46"
+            strokeOpacity="0.18"
+            strokeWidth="15.5"
+            strokeLinecap="round"
+          >
+            {coastalEdges.map(({ edge, start, end }) => (
+              <line
+                key={`coast-shadow-${edge.id}`}
+                x1={start.x}
+                y1={start.y}
+                x2={end.x}
+                y2={end.y}
+              />
+            ))}
+          </g>
+          <g
+            stroke={theme.coast}
+            strokeWidth="13.5"
+            strokeLinecap="round"
+          >
+            {coastalEdges.map(({ edge, start, end }) => (
+              <line
+                key={edge.id}
+                x1={start.x}
+                y1={start.y}
+                x2={end.x}
+                y2={end.y}
+              />
+            ))}
+          </g>
+        </g>
+
+        {board.tiles.map((tile) =>
+          renderTerrainHex(
+            tile,
+            terrainIllustrationId,
+            rolledRaisedTileIds.has(tile.id),
+            false,
+            selectedNonLegalTileId === tile.id,
+          ),
+        )}
+
+        <g
+          aria-hidden="true"
+          stroke="#b8a777"
+          strokeWidth="1.2"
+          strokeLinecap="round"
+          opacity="0.75"
+        >
+          {coastalEdges.map(({ edge, start, end }) => (
+            <line
+              key={edge.id}
+              x1={start.x}
+              y1={start.y}
+              x2={end.x}
+              y2={end.y}
+            />
+          ))}
+        </g>
+
+        {legalTiles.size > 0 && (
+          <g aria-hidden="true" pointerEvents="none">
+            {board.tiles
+              .filter((tile) => legalTiles.has(tile.id))
+              .map((tile) => (
+                <polygon
+                  key={tile.id}
+                  points={tilePointsById.get(tile.id)!}
+                  fill={tileSelectionMode === "volcano-gold" ? "#fff2b3" : "transparent"}
+                  fillOpacity={tileSelectionMode === "volcano-gold" ? "0.1" : "1"}
+                  stroke={tileSelectionMode === "volcano-gold" ? "#f2c249" : "#fff4d4"}
+                  strokeWidth="2.5"
+                  strokeDasharray="5 5"
+                  strokeLinejoin="round"
+                />
+              ))}
+          </g>
+        )}
+      </svg>
+    </div>
+  ), [
+    selectedNonLegalTileId,
+    rolledRaisedTileIds,
+    legalTiles,
+    tileSelectionMode,
+    board.tiles,
+    theme,
+    language,
+    translateText,
+    fillBoardWithWater,
+    terrainIllustrationId,
+    halfWidth,
+    halfHeight,
+    viewWidth,
+    viewHeight,
+    coastalEdges,
+    tilePointsById,
+    tileDescriptionsById,
+    rolledNumber,
+    robberTileId,
+    tornadoTileId,
+    revealTornadoInFog,
+    peekedTileId,
+    hiddenNumberIds,
+    fogReveals,
+    fogRevealRevision,
+    boardMotion,
+    tornadoShakeActive,
+    tornadoTintActive,
+    tornadoLanding,
+    tornadoLandingDelayStyle,
+    blockedRollActive,
+    isMotionActive,
+    tornadoShakeKey,
+    tornadoTintKey,
+    completeMotionKey,
+    handleFogLiftComplete,
+  ]);
 
   return (
     <div
@@ -2703,6 +3839,52 @@ export const Board = memo(function Board({
             aspectRatio: fit ? undefined : `${viewWidth} / ${viewHeight}`,
           }}
         >
+          {staticTerrainLayer}
+          <div className="board-raised-layer">
+            {raisedCropBox && (
+              <div className="board-fx-frame">
+                <div className="board-fx-viewport" style={fxViewportStyle}>
+                  <svg
+                    className="board-fx-crop"
+                    viewBox={`${raisedCropBox.x} ${raisedCropBox.y} ${raisedCropBox.width} ${raisedCropBox.height}`}
+                    style={cropOverlayStyle(raisedCropBox, halfWidth, halfHeight, viewWidth, viewHeight)}
+                    fontFamily="ui-sans-serif, system-ui, sans-serif"
+                  >
+                    <defs>
+                      <BoardSharedTerrainDefinitions idPrefix={raisedIllustrationId} theme={theme} />
+                    </defs>
+                    {dynamicTiles.map((tile) => renderTerrainHex(tile, raisedIllustrationId, false, true, false))}
+                    {dynamicTiles
+                      .filter((tile) => legalTiles.has(tile.id) && (selectedId === tile.id || focusedId === tile.id))
+                      .map((tile) => {
+                        const points = tilePointsById.get(tile.id)!;
+                        return (
+                          <g key={`raised-highlight-${tile.id}`} pointerEvents="none">
+                            <polygon
+                              points={points}
+                              transform={`translate(0 ${-tileElevation})`}
+                              fill={tileSelectionMode === "volcano-gold" ? "#ffe375" : "#fff5cb"}
+                              fillOpacity={tileSelectionMode === "volcano-gold" ? "0.28" : "0.2"}
+                              stroke={tileSelectionMode === "volcano-gold" ? "#7a520d" : "#553e20"}
+                              strokeWidth="5"
+                              strokeLinejoin="round"
+                            />
+                            <polygon
+                              points={points}
+                              transform={`translate(0 ${-tileElevation})`}
+                              fill="none"
+                              stroke="#fff5d8"
+                              strokeWidth="1"
+                              strokeLinejoin="round"
+                            />
+                          </g>
+                        );
+                      })}
+                  </svg>
+                </div>
+              </div>
+            )}
+          </div>
           <svg
             ref={mapReference}
             viewBox={`${-halfWidth} ${-halfHeight} ${viewWidth} ${viewHeight}`}
@@ -2719,88 +3901,12 @@ export const Board = memo(function Board({
                 { tiles: board.tiles.length, ports: visiblePorts.length })}
             </desc>
             <defs>
-              <radialGradient
-                id={`${illustrationId}-sea`}
-                cx="46%"
-                cy="40%"
-                r="66%"
-              >
-                <stop offset="0" stopColor={theme.sea[0]} />
-                <stop offset="0.74" stopColor={theme.sea[1]} />
-                <stop offset="1" stopColor={theme.sea[2]} />
-              </radialGradient>
-              <linearGradient id={`${illustrationId}-hex-light`} x1="15%" y1="5%" x2="85%" y2="95%">
-                <stop offset="0" stopColor="#fffdf6" stopOpacity="0.24" />
-                <stop offset="0.48" stopColor="#ffffff" stopOpacity="0" />
-                <stop offset="1" stopColor="#1e2d24" stopOpacity="0.18" />
-              </linearGradient>
-              <linearGradient id={`${illustrationId}-sea-light`} x1="15%" y1="5%" x2="85%" y2="95%">
-                <stop offset="0" stopColor="#ffffff" stopOpacity="0.13" />
-                <stop offset="0.55" stopColor="#ffffff" stopOpacity="0" />
-                <stop offset="1" stopColor="#16353a" stopOpacity="0.14" />
-              </linearGradient>
-              <linearGradient id={`${illustrationId}-token`} x1="25%" y1="0%" x2="75%" y2="100%">
-                <stop offset="0" stopColor="#fffdf5" />
-                <stop offset="0.6" stopColor="#faf2dc" />
-                <stop offset="1" stopColor="#ede0be" />
-              </linearGradient>
-              <linearGradient id={`${illustrationId}-token-hot`} x1="25%" y1="0%" x2="75%" y2="100%">
-                <stop offset="0" stopColor="#fff6cc" />
-                <stop offset="1" stopColor="#f5d784" />
-              </linearGradient>
+              <BoardSharedTerrainDefinitions idPrefix={illustrationId} theme={theme} />
               <linearGradient id={`${illustrationId}-robber`} x1="20%" y1="0%" x2="85%" y2="100%">
                 <stop offset="0" stopColor="#55665d" />
                 <stop offset="0.5" stopColor="#313f39" />
                 <stop offset="1" stopColor="#1b2621" />
               </linearGradient>
-              {(visibleTornadoTile || tornadoBursts.length > 0 || tornadoImpactActive || tornadoExitActive || activeTornadoSpared.length > 0) && (
-                <TornadoTokenDefinitions idPrefix={`${illustrationId}-tornado`} />
-              )}
-              <pattern
-                id={`${illustrationId}-texture`}
-                width={theme.id === "illustrated" ? 17 : 24}
-                height={theme.id === "illustrated" ? 19 : 24}
-                patternUnits="userSpaceOnUse"
-              >
-                {theme.id === "ceramic" && <path d="M0 0H24V24H0ZM0 12H24M12 0V24" fill="none" stroke="#fffdf4" strokeWidth=".8" opacity=".2" />}
-                {theme.id === "wooden" && <path d="M-4 5Q6 1 15 5T28 5M-4 12Q6 8 15 12T28 12M-4 20Q6 16 15 20T28 20" fill="none" stroke="#54361e" strokeWidth=".65" opacity=".2" />}
-                {theme.id === "pixel" && <path d="M0 0H4V4H0ZM12 12H16V16H12Z" fill="#ffffff" opacity=".12" />}
-                {theme.id === "space" && <path d="M12 2V6M10 4H14M0 24 24 0" stroke="#b9e7ff" strokeWidth=".5" opacity=".18" />}
-                {theme.id === "underwater" && <circle cx="12" cy="12" r="6" fill="none" stroke="#d5fff6" strokeWidth=".6" opacity=".16" />}
-                <circle cx="3" cy="5" r="0.65" fill="#fff9e7" opacity="0.25" />
-                <circle
-                  cx="13"
-                  cy="14"
-                  r="0.55"
-                  fill="#394f40"
-                  opacity="0.09"
-                />
-              </pattern>
-              <filter
-                id={`${illustrationId}-lava-glow`}
-                x="-45%"
-                y="-45%"
-                width="190%"
-                height="190%"
-              >
-                <feGaussianBlur stdDeviation="2.6" result="blur" />
-                <feMerge>
-                  <feMergeNode in="blur" />
-                  <feMergeNode in="SourceGraphic" />
-                </feMerge>
-              </filter>
-              <radialGradient id={`${illustrationId}-crater-flare`} cx="50%" cy="50%" r="50%">
-                <stop offset="0%" stopColor="#fffbe0" stopOpacity="1" />
-                <stop offset="38%" stopColor="#ffb32c" stopOpacity="0.92" />
-                <stop offset="72%" stopColor="#ff4d0a" stopOpacity="0.58" />
-                <stop offset="100%" stopColor="#ff4d0a" stopOpacity="0" />
-              </radialGradient>
-              <radialGradient id={`${illustrationId}-lava-pool`} cx="50%" cy="46%" r="54%">
-                <stop offset="0%" stopColor="#fff5bd" stopOpacity="0.96" />
-                <stop offset="34%" stopColor="#ff9624" stopOpacity="0.9" />
-                <stop offset="70%" stopColor="#d9380c" stopOpacity="0.72" />
-                <stop offset="100%" stopColor="#4f1408" stopOpacity="0" />
-              </radialGradient>
               <radialGradient id={`${illustrationId}-blessed-backdrop`} cx="50%" cy="50%" r="50%">
                 <stop offset="0%" stopColor="#ffffff" stopOpacity="0.88" />
                 <stop offset="45%" stopColor="#fff3c4" stopOpacity="0.42" />
@@ -2823,206 +3929,15 @@ export const Board = memo(function Board({
                 <stop offset="45%" stopColor="#fff3b0" stopOpacity="0.58" />
                 <stop offset="100%" stopColor="#ffd244" stopOpacity="0" />
               </radialGradient>
-              <linearGradient id={`${illustrationId}-blessing-beam`} x1="0%" y1="0%" x2="0%" y2="100%">
-                <stop offset="0%" stopColor="#ffffff" stopOpacity="0.08" />
-                <stop offset="35%" stopColor="#fffce8" stopOpacity="0.75" />
-                <stop offset="82%" stopColor="#ffe680" stopOpacity="0.42" />
-                <stop offset="100%" stopColor="#ffd244" stopOpacity="0" />
-              </linearGradient>
               <clipPath id={`${illustrationId}-blessed-dome-clip-settlement`}>
                 <path d={SETTLEMENT_SANCTUARY_DOME_PATH} />
               </clipPath>
               <clipPath id={`${illustrationId}-blessed-dome-clip-city`}>
                 <path d={CITY_SANCTUARY_DOME_PATH} />
               </clipPath>
-              <clipPath id={`${illustrationId}-hex-clip`}>
-                <path d={HEX_ARTWORK_CLIP_PATH} />
-              </clipPath>
             </defs>
 
-            <g aria-hidden="true">
-              {!fillBoardWithWater && (
-                <>
-                  <path
-                    d="M-302-159C-273-260-165-318-40-315C95-340 245-274 296-169C350-67 332 92 267 195C198 291 72 322-42 309C-169 321-286 244-315 129C-345 26-341-54-302-159Z"
-                    transform={`scale(${(halfWidth * 1.045) / 355} ${(halfHeight * 1.045) / 337})`}
-                    fill={`url(#${illustrationId}-sea)`}
-                  />
-                  <path
-                    d="M-302-159C-273-260-165-318-40-315C95-340 245-274 296-169C350-67 332 92 267 195C198 291 72 322-42 309C-169 321-286 244-315 129C-345 26-341-54-302-159Z"
-                    transform={`scale(${(halfWidth * 0.995) / 355} ${(halfHeight * 0.995) / 337})`}
-                    fill="none"
-                    stroke="#ffffff"
-                    strokeOpacity="0.24"
-                    strokeWidth="1.2"
-                  />
-                  <ellipse
-                    rx={halfWidth - 20}
-                    ry={halfHeight - 19}
-                    fill="none"
-                    stroke="#86aca1"
-                    strokeWidth="0.8"
-                    strokeDasharray="2 7"
-                    opacity="0.45"
-                  />
-                </>
-              )}
-              <path
-                d="M-287-103q8-5 16 0t16 0M-306-88q8-5 16 0t16 0M240 134q8-5 16 0t16 0M250 148q8-5 16 0t16 0M-189 250q8-5 16 0t16 0M95-279q8-5 16 0t16 0M108-265q8-5 16 0t16 0"
-                fill="none"
-                stroke="#6e9c91"
-                strokeWidth="1.4"
-                strokeLinecap="round"
-                opacity="0.48"
-              />
-              <g
-                transform={`translate(${halfWidth - 52} ${-halfHeight + 52})`}
-                fill="none"
-                stroke="#7a9385"
-                opacity="0.72"
-              >
-                <circle r="18" strokeWidth="0.7" />
-                <circle r="13" strokeWidth="0.45" strokeDasharray="1.5 2.5" opacity="0.65" />
-                <path d="M0-24V24M-24 0H24" strokeWidth="0.7" />
-                <path
-                  d="M0-17 3.8 0 0 17-3.8 0Z"
-                  fill="#7a9385"
-                  strokeWidth="0.8"
-                />
-                <path d="M0-17 3.8 0H0Z" fill="#fffdf6" fillOpacity="0.55" stroke="none" />
-                <text
-                  y="-29"
-                  textAnchor="middle"
-                  fill="#678172"
-                  stroke="none"
-                  fontSize="8.5"
-                  fontWeight="700"
-                  letterSpacing="2"
-                >
-                  {translateText("N")}
-                </text>
-              </g>
-              <g
-                stroke="#ffffff"
-                strokeOpacity="0.32"
-                strokeWidth="23"
-                strokeLinecap="round"
-              >
-                {coastalEdges.map(({ edge, start, end }) => (
-                  <line
-                    key={`foam-${edge.id}`}
-                    x1={start.x}
-                    y1={start.y}
-                    x2={end.x}
-                    y2={end.y}
-                  />
-                ))}
-              </g>
-              <g
-                transform="translate(0 4)"
-                stroke="#294f46"
-                strokeOpacity="0.18"
-                strokeWidth="15.5"
-                strokeLinecap="round"
-              >
-                {coastalEdges.map(({ edge, start, end }) => (
-                  <line
-                    key={`coast-shadow-${edge.id}`}
-                    x1={start.x}
-                    y1={start.y}
-                    x2={end.x}
-                    y2={end.y}
-                  />
-                ))}
-              </g>
-              <g
-                stroke={theme.coast}
-                strokeWidth="13.5"
-                strokeLinecap="round"
-              >
-                {coastalEdges.map(({ edge, start, end }) => (
-                  <line
-                    key={edge.id}
-                    x1={start.x}
-                    y1={start.y}
-                    x2={end.x}
-                    y2={end.y}
-                  />
-                ))}
-              </g>
-            </g>
-
-            {/* Paint raised terrain last, beneath pieces and fixed interaction targets. */}
-            {board.tiles.toSorted((left, right) => Number(raisedTileIds.has(left.id)) - Number(raisedTileIds.has(right.id))).map((tile) => {
-              const points = tilePointsById.get(tile.id)!;
-              const number = tile.terrain === "fog" ? null : tile.number;
-              const matchesRoll = number !== null && number === rolledNumber;
-              const blocked = matchesRoll && (robberTileId === tile.id || tornadoTileId === tile.id);
-              const raised = raisedTileIds.has(tile.id);
-              const peekingThisTile = peekedTileId === tile.id && hiddenNumberIds.has(tile.id);
-              const fogRevealGeneration = fogReveals.generations.get(tile.id);
-              const rawVeilKey = fogRevealGeneration === undefined
-                ? null
-                : `${fogReveals.version}:${tile.id}:${fogRevealGeneration}`;
-              const activeVeilKey = rawVeilKey !== null && !fogRevealState.current.completedVeils.has(rawVeilKey)
-                ? rawVeilKey
-                : null;
-              const hexShake = !raised && tornadoShakeActive && tornadoLanding?.tileId === tile.id;
-              const hexTintAnimating = tornadoTintActive && tornadoLanding?.tileId === tile.id;
-              const rawGildGeneration = boardMotion.gildedTiles.get(tile.id);
-              const rawGildKey = rawGildGeneration === undefined
-                ? null
-                : `${boardMotion.version}:volcano-gild:${tile.id}:${rawGildGeneration}`;
-              const gildKey = isMotionActive(rawGildKey) ? rawGildKey : null;
-              return (
-                <BoardTerrainHex
-                  key={tile.id}
-                  tile={tile}
-                  points={points}
-                  theme={theme}
-                  terrainLabel={tile.terrain === "sea" ? "" : getTerrainName(theme, tile.terrain, language).toUpperCase()}
-                  description={tileDescription(tile)}
-                  number={number}
-                  matchesRoll={matchesRoll}
-                  blocked={blocked}
-                  raised={raised}
-                  tileElevation={tileElevation}
-                  peekingThisTile={peekingThisTile}
-                  fogRevealVeilKey={activeVeilKey}
-                  gildKey={gildKey}
-                  hexShake={hexShake}
-                  hexTintAnimating={hexTintAnimating}
-                  tornadoLandingDelayStyle={hexShake || hexTintAnimating ? tornadoLandingDelayStyle : undefined}
-                  robberHere={tile.terrain !== "fog" && robberTileId === tile.id}
-                  tornadoHere={(revealTornadoInFog || tile.terrain !== "fog") && tornadoTileId === tile.id}
-                  selectedHighlight={selectedId === tile.id && !legalTiles.has(tile.id)}
-                  blockedShake={blocked && blockedRollActive}
-                  illustrationId={illustrationId}
-                  tornadoShakeKey={tornadoShakeKey}
-                  tornadoTintKey={tornadoTintKey}
-                  onMotionComplete={completeMotionKey}
-                  onFogLiftComplete={handleFogLiftComplete}
-                />
-              );
-            })}
-
-            <g
-              aria-hidden="true"
-              stroke="#b8a777"
-              strokeWidth="1.2"
-              strokeLinecap="round"
-              opacity="0.75"
-            >
-              {coastalEdges.map(({ edge, start, end }) => (
-                <line
-                  key={edge.id}
-                  x1={start.x}
-                  y1={start.y}
-                  x2={end.x}
-                  y2={end.y}
-                />
-              ))}
-            </g>
+            {/* Pieces, coastal harbors, and interaction targets paint above static and raised terrain. */}
 
             {visiblePortAnchors.map(({ port, anchor }) => {
               const { x, y, portX, portY } = anchor;
@@ -3189,14 +4104,7 @@ export const Board = memo(function Board({
             {board.tiles
               .filter((tile) => legalTiles.has(tile.id))
               .map((tile) => {
-                const highlighted =
-                  selectedId === tile.id || focusedId === tile.id;
-                const points = tile.vertexIds
-                  .map((id) => {
-                    const vertex = verticesById.get(id)!;
-                    return `${vertex.x},${vertex.y}`;
-                  })
-                  .join(" ");
+                const points = tilePointsById.get(tile.id)!;
                 return (
                   <g
                     key={tile.id}
@@ -3215,28 +4123,6 @@ export const Board = memo(function Board({
                     )}
                   >
                     <polygon points={points} fill="transparent" />
-                    <polygon
-                      points={points}
-                      transform={raisedTileIds.has(tile.id) ? `translate(0 ${-tileElevation})` : undefined}
-                      fill={tileSelectionMode === "volcano-gold" ? (highlighted ? "#ffe375" : "#fff2b3") : highlighted ? "#fff5cb" : "transparent"}
-                      fillOpacity={tileSelectionMode === "volcano-gold" ? (highlighted ? "0.28" : "0.1") : highlighted ? "0.2" : "1"}
-                      stroke={tileSelectionMode === "volcano-gold" ? (highlighted ? "#7a520d" : "#f2c249") : (highlighted ? "#553e20" : "#fff4d4")}
-                      strokeWidth={highlighted ? "5" : "2.5"}
-                      strokeDasharray={highlighted ? undefined : "5 5"}
-                      strokeLinejoin="round"
-                      pointerEvents="none"
-                    />
-                    {highlighted && (
-                      <polygon
-                        points={points}
-                        transform={`translate(0 ${-tileElevation})`}
-                        fill="none"
-                        stroke="#fff5d8"
-                        strokeWidth="1"
-                        strokeLinejoin="round"
-                        pointerEvents="none"
-                      />
-                    )}
                   </g>
                 );
               })}
@@ -3530,19 +4416,6 @@ export const Board = memo(function Board({
                     pointerEvents="none"
                     data-blessed={blessed ? "true" : undefined}
                   >
-                    {pendingSpared && (
-                      <circle
-                        key={pendingSpared.key}
-                        cx={vertex.x}
-                        cy={vertex.y + 4}
-                        className="board-tornado-spared-puff"
-                        data-tornado-spared={vertex.id}
-                        style={{ "--spared-delay": `${pendingSpared.impactDelay + 60}ms` } as CSSProperties}
-                        r="14"
-                        fill={`url(#${illustrationId}-tornado-${pendingSpared.sea ? "spray" : "dust"})`}
-                        aria-hidden="true"
-                      />
-                    )}
                     {settlementRingActive && (
                       <circle
                         key={settlementRingKey}
@@ -3631,71 +4504,6 @@ export const Board = memo(function Board({
                 );
               })}
 
-            {activeBlessingBursts.map(burst => {
-              const delayMilliseconds = Math.min(burst.index, 6) * 55;
-              return (
-                <g
-                  key={burst.key}
-                  transform={`translate(${burst.horizontal} ${burst.vertical})`}
-                  pointerEvents="none"
-                  aria-hidden="true"
-                  data-blessing-activation={burst.vertexId}
-                >
-                  <polygon
-                    className="board-blessing-beam"
-                    points="-10,-46 10,-46 22,14 -22,14"
-                    fill={`url(#${illustrationId}-blessing-beam)`}
-                    style={{ animationDelay: `${delayMilliseconds}ms` }}
-                  />
-                  <circle
-                    className="board-blessing-glow"
-                    r="22"
-                    fill={`url(#${illustrationId}-blessed-flare)`}
-                    style={{ animationDelay: `${delayMilliseconds}ms` }}
-                    onAnimationEnd={event => {
-                      if (event.animationName === "board-blessing-glow") completeMotionKey(burst.key);
-                    }}
-                  />
-                  <ellipse
-                    className="board-blessing-ring"
-                    cy="9.5"
-                    rx="16"
-                    ry="5"
-                    fill="none"
-                    stroke="#ffd244"
-                    strokeWidth="2.4"
-                    style={{ animationDelay: `${delayMilliseconds + 100}ms` }}
-                  />
-                  <ellipse
-                    className="board-blessing-ring board-blessing-ring-secondary"
-                    cy="9.5"
-                    rx="14"
-                    ry="4.4"
-                    fill="none"
-                    stroke="#fffef2"
-                    strokeWidth="1.6"
-                    style={{ animationDelay: `${delayMilliseconds + 240}ms` }}
-                  />
-                  {BLESSING_SPARKLE_OFFSETS.map((sparkle, index) => (
-                    <g
-                      key={index}
-                      transform={`translate(${sparkle.horizontal} ${sparkle.vertical}) scale(${sparkle.size})`}
-                    >
-                      <path
-                        className="board-blessing-sparkle"
-                        style={{ animationDelay: `${delayMilliseconds + 260 + sparkle.delay}ms` }}
-                        d={WINGED_STAR_CORE_PATH}
-                        fill="#fffef5"
-                        stroke="#ae7310"
-                        strokeWidth="0.7"
-                        strokeLinejoin="round"
-                      />
-                    </g>
-                  ))}
-                </g>
-              );
-            })}
-
             {board.tiles.filter(tile => tile.id === pirateTileId && tile.terrain === "sea").map(tile => {
               const pirateTravel = boardMotion.pirateTravel;
               const pirateTravelKey = pirateTravel === null
@@ -3751,373 +4559,6 @@ export const Board = memo(function Board({
                 </g>
               );
             })}
-            {showLastEruption && lastEruption && (() => {
-              const eruptingTile = tilesById.get(lastEruption.tileId);
-              if (!eruptingTile) return null;
-              const resolvedStrikes = lastEruption.strikes.flatMap(strike => {
-                const struckVertex = verticesById.get(strike.vertexId);
-                return struckVertex ? [{ strike, struckVertex }] : [];
-              });
-              if (resolvedStrikes.length === 0) return null;
-              const craterHorizontal = eruptingTile.x;
-              const craterVertical = eruptingTile.y - 24;
-
-              const craterEmbers = [
-                { horizontal: -18, vertical: -30, size: 2.3, delay: 40 },
-                { horizontal: 16, vertical: -34, size: 2.1, delay: 75 },
-                { horizontal: -27, vertical: -19, size: 1.8, delay: 110 },
-                { horizontal: 25, vertical: -22, size: 1.9, delay: 90 },
-                { horizontal: -7, vertical: -39, size: 2.2, delay: 55 },
-                { horizontal: 9, vertical: -37, size: 1.7, delay: 130 },
-                { horizontal: 0, vertical: -42, size: 2.4, delay: 20 },
-              ];
-              const craterSmokePuffs = [
-                { horizontal: -7, vertical: -26, radius: 9.5, delay: 30 },
-                { horizontal: 6, vertical: -34, radius: 12, delay: 110 },
-                { horizontal: -2, vertical: -44, radius: 14, delay: 190 },
-              ];
-              const impactSparks = [
-                { horizontal: -20, vertical: -16, delay: 700 },
-                { horizontal: 21, vertical: -14, delay: 730 },
-                { horizontal: -23, vertical: 9, delay: 760 },
-                { horizontal: 19, vertical: 15, delay: 720 },
-                { horizontal: -6, vertical: -24, delay: 750 },
-                { horizontal: 7, vertical: 21, delay: 780 },
-              ];
-              const debrisShards = [
-                { horizontal: -24, vertical: -22, rotate: -55, delay: 700 },
-                { horizontal: 26, vertical: -18, rotate: 48, delay: 720 },
-                { horizontal: -28, vertical: 6, rotate: -72, delay: 740 },
-                { horizontal: 25, vertical: 12, rotate: 64, delay: 730 },
-                { horizontal: -10, vertical: -30, rotate: -30, delay: 710 },
-                { horizontal: 12, vertical: 24, rotate: 40, delay: 760 },
-              ];
-              const roadDebrisShards = [
-                { horizontal: -18, vertical: -14, rotate: -48, delay: 710 },
-                { horizontal: 19, vertical: -12, rotate: 52, delay: 735 },
-                { horizontal: -16, vertical: 14, rotate: -65, delay: 755 },
-                { horizontal: 17, vertical: 13, rotate: 60, delay: 745 },
-              ];
-
-              return (
-                <g
-                  key={`eruption-${lastEruption.id}`}
-                  className="board-volcano-eruption"
-                  data-eruption-tile={lastEruption.tileId}
-                  data-eruption-strikes={resolvedStrikes.length}
-                  pointerEvents="none"
-                  aria-hidden="true"
-                >
-                  {/* Curved multi-layered molten lava flows to each struck corner */}
-                  {resolvedStrikes.map(({ strike, struckVertex }, strikeIndex) => {
-                    const deltaHorizontal = struckVertex.x - craterHorizontal;
-                    const deltaVertical = struckVertex.y - craterVertical;
-                    const distance = Math.max(1, Math.hypot(deltaHorizontal, deltaVertical));
-                    const unitHorizontal = deltaHorizontal / distance;
-                    const unitVertical = deltaVertical / distance;
-                    const perpendicularHorizontal = -unitVertical;
-                    const perpendicularVertical = unitHorizontal;
-                    const curveSign = (lastEruption.id + strikeIndex) % 2 === 0 ? 1 : -1;
-                    const isUpperCorner = struckVertex.y < craterVertical + 8;
-                    const isBottomCenterCorner = Math.abs(struckVertex.x - eruptingTile.x) < 12 && struckVertex.y > eruptingTile.y;
-
-                    let firstControlHorizontal: number;
-                    let firstControlVertical: number;
-                    let secondControlHorizontal: number;
-                    let secondControlVertical: number;
-
-                    if (isUpperCorner) {
-                      const lateralLift = Math.abs(deltaHorizontal) < 10 ? 18 * curveSign : deltaHorizontal * 0.16;
-                      firstControlHorizontal = craterHorizontal + deltaHorizontal * 0.25 + lateralLift;
-                      firstControlVertical = craterVertical - 20 + deltaVertical * 0.15;
-                      secondControlHorizontal = craterHorizontal + deltaHorizontal * 0.72 + lateralLift * 0.45;
-                      secondControlVertical = craterVertical - 12 + deltaVertical * 0.65;
-                    } else if (isBottomCenterCorner) {
-                      firstControlHorizontal = craterHorizontal + 26 * curveSign;
-                      firstControlVertical = craterVertical + deltaVertical * 0.32;
-                      secondControlHorizontal = craterHorizontal + 22 * curveSign;
-                      secondControlVertical = craterVertical + deltaVertical * 0.72;
-                    } else {
-                      const slopeSide = deltaHorizontal >= 0 ? 1 : -1;
-                      firstControlHorizontal = craterHorizontal + deltaHorizontal * 0.34 + perpendicularHorizontal * 11 * slopeSide;
-                      firstControlVertical = craterVertical + deltaVertical * 0.26 + perpendicularVertical * 11 * slopeSide;
-                      secondControlHorizontal = craterHorizontal + deltaHorizontal * 0.72 - perpendicularHorizontal * 7 * slopeSide;
-                      secondControlVertical = craterVertical + deltaVertical * 0.74 - perpendicularVertical * 7 * slopeSide;
-                    }
-
-                    const lavaPath = `M ${craterHorizontal.toFixed(1)} ${craterVertical.toFixed(1)} C ${firstControlHorizontal.toFixed(1)} ${firstControlVertical.toFixed(1)}, ${secondControlHorizontal.toFixed(1)} ${secondControlVertical.toFixed(1)}, ${struckVertex.x.toFixed(1)} ${struckVertex.y.toFixed(1)}`;
-                    const branchEndHorizontal = craterHorizontal + deltaHorizontal * 0.56 + perpendicularHorizontal * 14 * curveSign;
-                    const branchEndVertical = craterVertical + deltaVertical * 0.56 + perpendicularVertical * 14 * curveSign;
-                    const branchPath = !isUpperCorner
-                      ? `M ${(craterHorizontal + deltaHorizontal * 0.18 + (isBottomCenterCorner ? 11 * curveSign : 0)).toFixed(1)} ${(craterVertical + deltaVertical * 0.18).toFixed(1)} Q ${(firstControlHorizontal + perpendicularHorizontal * 6 * curveSign).toFixed(1)} ${(firstControlVertical + 4).toFixed(1)}, ${branchEndHorizontal.toFixed(1)} ${branchEndVertical.toFixed(1)}`
-                      : null;
-
-                    return (
-                      <g key={`stream-${strike.vertexId}`} className="board-volcano-lava-stream">
-                        {branchPath && (
-                          <path
-                            className="board-volcano-lava-branch"
-                            d={branchPath}
-                            pathLength={100}
-                            fill="none"
-                            stroke="#e84812"
-                            strokeWidth="2.8"
-                            strokeLinecap="round"
-                            filter={`url(#${illustrationId}-lava-glow)`}
-                          />
-                        )}
-                        <path
-                          className="board-volcano-lava-crust"
-                          d={lavaPath}
-                          pathLength={100}
-                          fill="none"
-                          stroke="#4a160c"
-                          strokeWidth="8.2"
-                          strokeLinecap="round"
-                        />
-                        <path
-                          className="board-volcano-lava-body"
-                          d={lavaPath}
-                          pathLength={100}
-                          fill="none"
-                          stroke="#e84812"
-                          strokeWidth="5.2"
-                          strokeLinecap="round"
-                          filter={`url(#${illustrationId}-lava-glow)`}
-                        />
-                        <path
-                          className="board-volcano-lava-core"
-                          d={lavaPath}
-                          pathLength={100}
-                          fill="none"
-                          stroke="#ffe26a"
-                          strokeWidth="2"
-                          strokeLinecap="round"
-                        />
-                      </g>
-                    );
-                  })}
-
-                  {/* Crater flash, rising ash plume, and arcing embers */}
-                  <g transform={`translate(${craterHorizontal} ${craterVertical})`}>
-                    <ellipse
-                      className="board-volcano-crater-flare"
-                      cx="0"
-                      cy="0"
-                      rx="22"
-                      ry="11"
-                      fill={`url(#${illustrationId}-crater-flare)`}
-                    />
-                    {craterSmokePuffs.map((puff, index) => (
-                      <circle
-                        key={`smoke-${index}`}
-                        className="board-volcano-smoke"
-                        cx="0"
-                        cy="-2"
-                        r={puff.radius}
-                        fill={index % 2 === 0 ? "#47302c" : "#6b4d46"}
-                        style={{
-                          "--smoke-x": `${puff.horizontal}px`,
-                          "--smoke-y": `${puff.vertical}px`,
-                          animationDelay: `${puff.delay}ms`,
-                        } as CSSProperties}
-                      />
-                    ))}
-                    {craterEmbers.map((ember, index) => (
-                      <circle
-                        key={`ember-${index}`}
-                        className="board-volcano-ember"
-                        cx="0"
-                        cy="-2"
-                        r={ember.size}
-                        fill={index % 2 === 0 ? "#ffe26a" : "#ff7a1a"}
-                        style={{
-                          "--ember-x": `${ember.horizontal}px`,
-                          "--ember-y": `${ember.vertical}px`,
-                          animationDelay: `${ember.delay}ms`,
-                        } as CSSProperties}
-                      />
-                    ))}
-                  </g>
-
-                  {/* Destroyed roads connected to struck corners */}
-                  {lastEruption.destroyedRoads.map(destroyedRoad => {
-                    const geometry = edgeGeometryById.get(destroyedRoad.edgeId);
-                    if (!geometry) return null;
-                    const roadColor = playersById.get(destroyedRoad.playerId)?.color ?? "#c9502c";
-                    return (
-                      <g
-                        key={`road-${destroyedRoad.edgeId}`}
-                        transform={`translate(${geometry.x} ${geometry.y})`}
-                        data-eruption-road={destroyedRoad.edgeId}
-                      >
-                        <circle
-                          className="board-volcano-heat-ring"
-                          r="16"
-                          fill="none"
-                          stroke="#ff6b1a"
-                          strokeWidth="2.2"
-                        />
-                        <g className="board-volcano-destroyed-piece">
-                          <g transform={`rotate(${geometry.rotation})`}>
-                            <rect
-                              x="-22"
-                              y="-5"
-                              width="44"
-                              height="10"
-                              rx="4"
-                              fill={roadColor}
-                              stroke="#3b120a"
-                              strokeWidth="1.5"
-                            />
-                            <path
-                              d="M-3 -6 L2 0 L-2 6"
-                              fill="none"
-                              stroke="#ffe26a"
-                              strokeWidth="2"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                            />
-                          </g>
-                        </g>
-                        {roadDebrisShards.map((shard, index) => (
-                          <polygon
-                            key={`road-debris-${index}`}
-                            className="board-volcano-debris-shard"
-                            points="-3.5,-2 3.5,-2.5 2,2.5 -2.5,2"
-                            fill={index % 2 === 0 ? roadColor : "#ff7a1a"}
-                            stroke="#3b120a"
-                            strokeWidth="0.9"
-                            style={{
-                              "--shard-x": `${shard.horizontal}px`,
-                              "--shard-y": `${shard.vertical}px`,
-                              "--shard-rotate": `${shard.rotate}deg`,
-                              animationDelay: `${shard.delay}ms`,
-                            } as CSSProperties}
-                          />
-                        ))}
-                        <circle
-                          className="board-volcano-ash-puff"
-                          cx="0"
-                          cy="-2"
-                          r="8.5"
-                          fill="#47302c"
-                          style={{ "--smoke-x": "4px", "--smoke-y": "-22px", animationDelay: "740ms" } as CSSProperties}
-                        />
-                      </g>
-                    );
-                  })}
-
-                  {/* Molten splash, heat shockwave, and sparks at each struck corner */}
-                  {resolvedStrikes.map(({ strike, struckVertex }) => {
-                    const severeImpact = strike.effect === "destroyed" || strike.effect === "downgraded";
-                    const sparedImpact = strike.effect === "spared";
-                    const affectedPlayerColor = (strike.affectedPlayerId
-                      ? playersById.get(strike.affectedPlayerId)?.color
-                      : undefined) ?? "#c9502c";
-
-                    return (
-                      <g
-                        key={`impact-${strike.vertexId}`}
-                        transform={`translate(${struckVertex.x} ${struckVertex.y})`}
-                        data-eruption-vertex={strike.vertexId}
-                        data-eruption-effect={strike.effect}
-                      >
-                        <circle
-                          className="board-volcano-heat-ring"
-                          r={severeImpact ? "22" : "17"}
-                          fill="none"
-                          stroke={sparedImpact ? "#f5d76e" : "#ff6b1a"}
-                          strokeWidth={severeImpact ? "3" : "2.2"}
-                        />
-                        {severeImpact && (
-                          <circle
-                            className="board-volcano-heat-ring board-volcano-heat-ring-secondary"
-                            r="15"
-                            fill="none"
-                            stroke="#ffe169"
-                            strokeWidth="2"
-                          />
-                        )}
-                        <path
-                          className="board-volcano-impact-pool"
-                          d="M-16 -2 C-17 -11, -8 -18, 2 -14 C11 -17, 19 -8, 16 1 C19 10, 10 18, 1 15 C-8 19, -18 11, -16 2 Z"
-                          fill={`url(#${illustrationId}-lava-pool)`}
-                          filter={`url(#${illustrationId}-lava-glow)`}
-                        />
-                        {impactSparks.map((spark, index) => (
-                          <circle
-                            key={`spark-${index}`}
-                            className="board-volcano-splash-spark"
-                            cx="0"
-                            cy="0"
-                            r={index % 2 === 0 ? "2.1" : "1.5"}
-                            fill={index % 2 === 0 ? "#ffe26a" : "#ff6b1a"}
-                            style={{
-                              "--spark-x": `${spark.horizontal}px`,
-                              "--spark-y": `${spark.vertical}px`,
-                              animationDelay: `${spark.delay}ms`,
-                            } as CSSProperties}
-                          />
-                        ))}
-                        {severeImpact && (
-                          <g data-eruption-building={strike.effect === "downgraded" ? "city" : "settlement"}>
-                            <g className="board-volcano-destroyed-piece">
-                              <path
-                                d={strike.effect === "downgraded" ? CITY_SILHOUETTE_PATH : SETTLEMENT_SILHOUETTE_PATH}
-                                fill={affectedPlayerColor}
-                                stroke="#3b120a"
-                                strokeWidth="1.6"
-                              />
-                              <path
-                                d="M-5 -8 L1 -1 L-3 3 L4 9"
-                                fill="none"
-                                stroke="#ffe26a"
-                                strokeWidth="2"
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                              />
-                            </g>
-                            {debrisShards.map((shard, index) => (
-                              <polygon
-                                key={`debris-${index}`}
-                                className="board-volcano-debris-shard"
-                                points="-4,-2 4,-3 2,3 -3,2"
-                                fill={index % 2 === 0 ? affectedPlayerColor : "#ff7a1a"}
-                                stroke="#3b120a"
-                                strokeWidth="0.9"
-                                style={{
-                                  "--shard-x": `${shard.horizontal}px`,
-                                  "--shard-y": `${shard.vertical}px`,
-                                  "--shard-rotate": `${shard.rotate}deg`,
-                                  animationDelay: `${shard.delay}ms`,
-                                } as CSSProperties}
-                              />
-                            ))}
-                            <circle
-                              className="board-volcano-ash-puff"
-                              cx="-4"
-                              cy="-4"
-                              r="9"
-                              fill="#3f2722"
-                              style={{ "--smoke-x": "-8px", "--smoke-y": "-24px", animationDelay: "720ms" } as CSSProperties}
-                            />
-                            <circle
-                              className="board-volcano-ash-puff"
-                              cx="5"
-                              cy="-2"
-                              r="10.5"
-                              fill="#5c3d36"
-                              style={{ "--smoke-x": "9px", "--smoke-y": "-30px", animationDelay: "790ms" } as CSSProperties}
-                            />
-                          </g>
-                        )}
-                      </g>
-                    );
-                  })}
-                </g>
-              );
-            })()}
             {board.tiles
               .filter((tile) => tile.id === robberTileId && tile.terrain !== "sea" && tile.terrain !== "fog")
               .map((tile) => {
@@ -4178,438 +4619,6 @@ export const Board = memo(function Board({
                   </g>
                 );
               })}
-
-            {tornadoImpactActive && tornadoLanding && (() => {
-              const impactFill = `url(#${illustrationId}-tornado-${tornadoLanding.sea ? "spray" : "dust"})`;
-              const ringPrimary = tornadoLanding.sea ? "#e8f9ff" : "#fff6dd";
-              const ringSecondary = tornadoLanding.sea ? "#7fb8cf" : "#a9bcc7";
-              const ringTertiary = tornadoLanding.sea ? "#d5f1fa" : "#e8f1f5";
-              return (
-                <g
-                  key={tornadoImpactKey}
-                  transform={`translate(${tornadoLanding.funnelHorizontal} ${tornadoLanding.funnelVertical - TORNADO_FUNNEL_GROUND_OFFSET})`}
-                  style={tornadoLandingDelayStyle}
-                  pointerEvents="none"
-                  aria-hidden="true"
-                >
-                  <g className="board-tornado-impact-fx">
-                    <ellipse className="board-tornado-dust-ring" cx="0" cy={TORNADO_FUNNEL_GROUND_OFFSET} rx="22" ry="7.5" fill="none" stroke={ringPrimary} strokeOpacity="0.75" strokeWidth="3.2" />
-                    <g transform={`rotate(12 0 ${TORNADO_FUNNEL_GROUND_OFFSET})`}>
-                      <ellipse
-                        className="board-tornado-dust-ring board-tornado-dust-ring-late"
-                        style={{ "--dust-ring-delay": `${tornadoLanding.impactDelay + 90}ms` } as CSSProperties}
-                        cx="-2"
-                        cy={TORNADO_FUNNEL_GROUND_OFFSET + 1}
-                        rx="22"
-                        ry="7.5"
-                        fill="none"
-                        stroke={ringSecondary}
-                        strokeOpacity="0.7"
-                        strokeWidth="2.6"
-                        strokeDasharray="16 9 24 12"
-                      />
-                    </g>
-                    <g transform={`rotate(-40 0 ${TORNADO_FUNNEL_GROUND_OFFSET})`}>
-                      <ellipse
-                        className="board-tornado-dust-ring board-tornado-dust-ring-late"
-                        style={{ "--dust-ring-delay": `${tornadoLanding.impactDelay + 90}ms` } as CSSProperties}
-                        cx="2"
-                        cy={TORNADO_FUNNEL_GROUND_OFFSET - 1}
-                        rx="22"
-                        ry="7.5"
-                        fill="none"
-                        stroke={ringTertiary}
-                        strokeOpacity="0.7"
-                        strokeWidth="2"
-                        strokeDasharray="30 14 10 18"
-                      />
-                    </g>
-                    {planTornadoImpact(hashText(tornadoImpactKey!)).map((puff, index) => (
-                      <circle
-                        key={index}
-                        className="board-tornado-puff"
-                        style={{
-                          "--puff-delay": `${tornadoLanding.impactDelay + puff.delay}ms`,
-                          "--puff-duration": "840ms",
-                        } as CSSProperties}
-                        cx={puff.horizontal}
-                        cy={puff.vertical}
-                        r={puff.radius}
-                        fill={impactFill}
-                      />
-                    ))}
-                    <ellipse
-                      className="board-tornado-puff"
-                      style={{ "--puff-delay": `${tornadoLanding.impactDelay + 40}ms`, "--puff-duration": "900ms" } as CSSProperties}
-                      cx="0"
-                      cy="21.5"
-                      rx="16"
-                      ry="10"
-                      fill={impactFill}
-                    />
-                    <circle
-                      className="board-tornado-burst-lifetime"
-                      style={{ "--piece-delay": "var(--impact-delay)", "--burst-lifetime": `${TORNADO_IMPACT_LIFETIME}ms` } as CSSProperties}
-                      r="0.01"
-                      fill="none"
-                      onAnimationEnd={event => {
-                        if (tornadoImpactKey && event.animationName === "board-tornado-burst-lifetime") completeMotionKey(tornadoImpactKey);
-                      }}
-                    />
-                  </g>
-                </g>
-              );
-            })()}
-
-            {tornadoBursts.map(({ burst, plan }) => {
-              const playerIndex = players.findIndex(candidate => candidate.id === burst.playerId) + 1;
-              const label = getPlayerLabel(playersById.get(burst.playerId)!, playerIndex);
-              const isRoute = isTornadoRoute(burst.kind);
-              const dustFill = `url(#${illustrationId}-tornado-${burst.tornado!.sea ? "spray" : "dust"})`;
-              const pieceDelayTotal = burst.tornado!.impactDelay + plan.pieceDelay;
-              const shatterDelay = pieceDelayTotal + TORNADO_SHATTER_DELAY;
-              return (
-                <g
-                  key={burst.key}
-                  className="board-tornado-piece"
-                  transform={`translate(${burst.horizontal} ${burst.vertical})`}
-                  style={{ "--piece-delay": `${pieceDelayTotal}ms`, "--shatter-delay": `${shatterDelay}ms` } as CSSProperties}
-                  pointerEvents="none"
-                  aria-hidden="true"
-                  data-tornado-burst={burst.kind}
-                >
-                  <g className="board-tornado-ghost">
-                    {match(burst.kind)
-                      .with("settlement", "city", kind => (
-                        <BoardBuildingPiece kind={kind} playerColor={burst.color} playerLabel={label} selected={false} />
-                      ))
-                      .with("ship", () => (
-                        <g transform={burst.rotation === 0 ? "scale(0.65)" : `rotate(${burst.rotation}) scale(0.65) translate(0 -12)`}>
-                          <path d="M-19 6h38l-7 12H-12Z" fill={burst.color} stroke="#fff5dc" strokeWidth="2" />
-                          <path d="M0-22V6M3-20 18 2H3ZM-4-15-16 2h12Z" fill={burst.color} stroke="#fff5dc" strokeWidth="1.5" />
-                          <text y="15" transform={`rotate(${-burst.rotation} 0 12)`} textAnchor="middle" fill="#fff5dc" fontSize="10" fontWeight="800">
-                            {label}
-                          </text>
-                        </g>
-                      ))
-                      .with("road", () => plan.route !== null && (
-                        <>
-                          <line x1={plan.route.start.x} y1={plan.route.start.y + 2} x2={plan.route.end.x} y2={plan.route.end.y + 2} stroke="#364b3a" strokeOpacity="0.3" strokeWidth="13" strokeLinecap="round" />
-                          <line x1={plan.route.start.x} y1={plan.route.start.y} x2={plan.route.end.x} y2={plan.route.end.y} stroke="#fff5dc" strokeWidth="13" strokeLinecap="round" />
-                          <line x1={plan.route.start.x} y1={plan.route.start.y} x2={plan.route.end.x} y2={plan.route.end.y} stroke={burst.color} strokeWidth="9" strokeLinecap="round" />
-                          <line x1={plan.route.start.x} y1={plan.route.start.y - 1} x2={plan.route.end.x} y2={plan.route.end.y - 1} stroke="#fffdf6" strokeOpacity="0.28" strokeWidth="2" strokeLinecap="round" />
-                          <circle r="6" fill="#fff7e2" stroke={burst.color} strokeWidth="1.4" />
-                          <text y="2.6" textAnchor="middle" fill="#33483d" fontSize="7.5" fontWeight="800">
-                            {label}
-                          </text>
-                        </>
-                      ))
-                      .exhaustive()}
-                  </g>
-                  {match(burst.kind)
-                    .with("road", () => (
-                      <g transform={`rotate(${plan.rotation}) scale(${plan.scale})`}>
-                        <rect className="board-tornado-crack-flash" x="-30" y="-5.5" width="60" height="11" rx="5.5" fill="#fff7df" />
-                      </g>
-                    ))
-                    .with("ship", () => (
-                      <g transform={burst.rotation === 0 ? "scale(0.65)" : `rotate(${burst.rotation}) scale(0.65) translate(0 -12)`}>
-                        <path className="board-tornado-crack-flash" d={SHIP_SILHOUETTE_PATH} fill="#fff7df" />
-                      </g>
-                    ))
-                    .with("city", () => (
-                      <path className="board-tornado-crack-flash" d={CITY_SILHOUETTE_PATH} fill="#fff7df" />
-                    ))
-                    .with("settlement", () => (
-                      <path className="board-tornado-crack-flash" d={SETTLEMENT_SILHOUETTE_PATH} fill="#fff7df" />
-                    ))
-                    .exhaustive()}
-                  <circle
-                    className="board-tornado-puff"
-                    style={{ "--puff-delay": `${shatterDelay}ms`, "--puff-duration": "640ms" } as CSSProperties}
-                    cx="-3"
-                    cy={isRoute ? 0 : 7}
-                    r="7"
-                    fill={dustFill}
-                  />
-                  <circle
-                    className="board-tornado-puff"
-                    style={{ "--puff-delay": `${shatterDelay + 70}ms`, "--puff-duration": "760ms" } as CSSProperties}
-                    cx="4"
-                    cy={isRoute ? -2 : 5}
-                    r="9.5"
-                    fill={dustFill}
-                  />
-                  <g className="board-tornado-fragments">
-                    {plan.fragments.map((fragment, index) => (
-                      <g key={index} className="board-tornado-fragment-path" style={fragment.style}>
-                        <g className="board-tornado-fragment-spin">
-                          <polygon points={fragment.points} fill={fragment.fill} stroke={TORNADO_FRAGMENT_OUTLINE} strokeWidth={fragment.strokeWidth} strokeLinejoin="round" />
-                        </g>
-                      </g>
-                    ))}
-                  </g>
-                  <circle
-                    className="board-tornado-burst-lifetime"
-                    style={{ "--burst-lifetime": `${TORNADO_BURST_LIFETIME}ms` } as CSSProperties}
-                    r="0.01"
-                    fill="none"
-                    onAnimationEnd={event => {
-                      if (event.animationName === "board-tornado-burst-lifetime") completeMotionKey(burst.key);
-                    }}
-                  />
-                </g>
-              );
-            })}
-
-            {!visibleTornadoTile && tornadoExitActive && tornadoExit && (() => {
-              const hasExitTravel = tornadoExit.travelHorizontal !== 0 || tornadoExit.travelVertical !== 0;
-              const exitWeave = hasExitTravel
-                ? planTornadoTravelWeave(
-                  tornadoExit.travelHorizontal,
-                  tornadoExit.travelVertical,
-                  tornadoExit.seed,
-                  tornadoExit.mirrored,
-                )
-                : null;
-              const exitTrailFill = `url(#${illustrationId}-tornado-${tornadoExit.sea ? "spray" : "dust"})`;
-              return (
-                <g
-                  key={tornadoExitKey}
-                  data-tornado-exit="true"
-                  data-tornado-exit-travel={hasExitTravel ? `${Math.round(tornadoExit.travelHorizontal)},${Math.round(tornadoExit.travelVertical)}` : "0,0"}
-                  pointerEvents="none"
-                  aria-hidden="true"
-                >
-                  {exitWeave && (
-                    <g
-                      className="board-tornado-trail"
-                      transform={`translate(${tornadoExit.funnelHorizontal} ${tornadoExit.funnelVertical})`}
-                    >
-                      {exitWeave.puffs.filter(puff => puff.fromSource).map((puff, index) => (
-                        <circle
-                          key={index}
-                          className="board-tornado-trail-puff"
-                          style={{ "--trail-delay": `${puff.delay}ms` } as CSSProperties}
-                          cx={puff.horizontal}
-                          cy={puff.vertical}
-                          r={puff.radius}
-                          fill={exitTrailFill}
-                        />
-                      ))}
-                    </g>
-                  )}
-                  <g
-                    className="board-tornado-exit"
-                    style={exitWeave ? ({
-                      "--travel-from-x": `${tornadoExit.travelHorizontal}px`,
-                      "--travel-from-y": `${tornadoExit.travelVertical}px`,
-                      "--travel-mid1-x": `${exitWeave.midFirst.x}px`,
-                      "--travel-mid1-y": `${exitWeave.midFirst.y}px`,
-                      "--travel-mid2-x": `${exitWeave.midSecond.x}px`,
-                      "--travel-mid2-y": `${exitWeave.midSecond.y}px`,
-                    } as CSSProperties) : undefined}
-                    onAnimationEnd={event => {
-                      if (tornadoExitKey && event.animationName === "board-tornado-exit") completeMotionKey(tornadoExitKey);
-                    }}
-                  >
-                    <g transform={`translate(${tornadoExit.horizontal} ${tornadoExit.vertical})`}>
-                      <g className="board-tornado-exit-fade">
-                        <TornadoToken
-                          idPrefix={`${illustrationId}-tornado`}
-                          surface={tornadoExit.sea ? "sea" : "land"}
-                          leanAngle={exitWeave?.leanAngle ?? 0}
-                          leanDuration={TORNADO_EXIT_DURATION}
-                          leaning={hasExitTravel}
-                          active={hasExitTravel}
-                          mirrored={tornadoExit.mirrored}
-                        />
-                      </g>
-                    </g>
-                  </g>
-                </g>
-              );
-            })()}
-
-            {visibleTornadoTile && (() => {
-              const isSeaTornado = visibleTornadoTile.terrain === "sea";
-              const touchdown = boardMotion.tornadoTouchdown ?? planTornadoTouchdown(
-                hashText(visibleTornadoTile.id),
-                visibleTornadoTile.number !== null,
-              );
-              const tokenOrigin = tornadoTokenOrigin({ x: visibleTornadoTile.x, y: visibleTornadoTile.y }, touchdown);
-              const travelWeave = (tornadoTravelActive || tornadoTrailActive) && tornadoTravel !== null
-                ? planTornadoTravelWeave(
-                  tornadoTravel.horizontal,
-                  tornadoTravel.vertical,
-                  tornadoTravel.seed,
-                  touchdown.mirrored,
-                )
-                : null;
-              const hasEnterTravel = tornadoEnterActive &&
-                tornadoEnter !== null &&
-                (tornadoEnter.travelHorizontal !== 0 || tornadoEnter.travelVertical !== 0);
-              const enterWeave = hasEnterTravel && tornadoEnter !== null
-                ? planTornadoTravelWeave(
-                  tornadoEnter.travelHorizontal,
-                  tornadoEnter.travelVertical,
-                  tornadoEnter.seed,
-                  touchdown.mirrored,
-                )
-                : null;
-              const tokenX = tokenOrigin.x;
-              const tokenY = tokenOrigin.y - (raisedTileIds.has(visibleTornadoTile.id) ? tileElevation : 0);
-              const funnelGroundX = visibleTornadoTile.x + touchdown.horizontal;
-              const funnelGroundY = visibleTornadoTile.y + touchdown.vertical;
-              const tornadoBlockedShake = !tornadoTravelActive &&
-                !tornadoEnterActive &&
-                blockedRollActive &&
-                visibleTornadoTile.number !== null &&
-                visibleTornadoTile.number === rolledNumber;
-              const destinationFill = `url(#${illustrationId}-tornado-${isSeaTornado ? "spray" : "dust"})`;
-              const sourceFill = `url(#${illustrationId}-tornado-${tornadoTravel?.fromSea ? "spray" : "dust"})`;
-              const activeMotionWeave = tornadoTravelActive ? travelWeave : enterWeave;
-              const activeMotionOffset = tornadoTravelActive && tornadoTravel
-                ? { horizontal: tornadoTravel.horizontal, vertical: tornadoTravel.vertical }
-                : hasEnterTravel && tornadoEnter
-                  ? { horizontal: tornadoEnter.travelHorizontal, vertical: tornadoEnter.travelVertical }
-                  : null;
-              return (
-                <g
-                  key="tornado"
-                  pointerEvents="none"
-                  data-tornado-tile={visibleTornadoTile.id}
-                  data-tornado-motion={tornadoTravelActive ? "moving" : tornadoEnterActive ? "entering" : "idle"}
-                  data-tornado-touchdown={`${touchdown.horizontal},${touchdown.vertical}`}
-                  data-tornado-enter-travel={hasEnterTravel && tornadoEnter ? `${Math.round(tornadoEnter.travelHorizontal)},${Math.round(tornadoEnter.travelVertical)}` : undefined}
-                >
-                  {tornadoTrailActive && tornadoTravel && travelWeave && (
-                    <g
-                      key={tornadoTrailKey}
-                      className="board-tornado-trail"
-                      transform={`translate(${funnelGroundX} ${funnelGroundY})`}
-                      aria-hidden="true"
-                    >
-                      {travelWeave.windArcs.map((arc, index) => (
-                        <path
-                          key={`arc-${index}`}
-                          className="board-tornado-trail-arc"
-                          style={{ "--trail-delay": `${arc.delay}ms` } as CSSProperties}
-                          d={arc.path}
-                          fill="none"
-                          stroke={(arc.fromSource ? tornadoTravel.fromSea : isSeaTornado) ? "#d9f3fc" : "#fff6dd"}
-                          strokeOpacity="0.65"
-                          strokeWidth="1.8"
-                          strokeLinecap="round"
-                        />
-                      ))}
-                      {travelWeave.puffs.map((puff, index) => (
-                        <circle
-                          key={index}
-                          className="board-tornado-trail-puff"
-                          style={{ "--trail-delay": `${puff.delay}ms` } as CSSProperties}
-                          cx={puff.horizontal}
-                          cy={puff.vertical}
-                          r={puff.radius}
-                          fill={puff.fromSource ? sourceFill : destinationFill}
-                          onAnimationEnd={index === travelWeave.puffs.length - 1 ? event => {
-                            if (tornadoTrailKey && event.animationName === "board-tornado-puff") completeMotionKey(tornadoTrailKey);
-                          } : undefined}
-                        />
-                      ))}
-                    </g>
-                  )}
-                  {hasEnterTravel && enterWeave && (
-                    <g
-                      key={`${tornadoEnterKey}:trail`}
-                      className="board-tornado-trail"
-                      transform={`translate(${funnelGroundX} ${funnelGroundY})`}
-                      aria-hidden="true"
-                    >
-                      {enterWeave.windArcs.filter(arc => !arc.fromSource).map((arc, index) => (
-                        <path
-                          key={`arc-${index}`}
-                          className="board-tornado-trail-arc"
-                          style={{ "--trail-delay": `${arc.delay}ms` } as CSSProperties}
-                          d={arc.path}
-                          fill="none"
-                          stroke={isSeaTornado ? "#d9f3fc" : "#fff6dd"}
-                          strokeOpacity="0.65"
-                          strokeWidth="1.8"
-                          strokeLinecap="round"
-                        />
-                      ))}
-                      {enterWeave.puffs.filter(puff => !puff.fromSource).map((puff, index) => (
-                        <circle
-                          key={index}
-                          className="board-tornado-trail-puff"
-                          style={{ "--trail-delay": `${puff.delay}ms` } as CSSProperties}
-                          cx={puff.horizontal}
-                          cy={puff.vertical}
-                          r={puff.radius}
-                          fill={destinationFill}
-                        />
-                      ))}
-                    </g>
-                  )}
-                  <g
-                    key={tornadoTravelActive ? tornadoTravelKey : tornadoEnterActive ? tornadoEnterKey : tornadoBlockedShake ? blockedRollKey : "tornado-still"}
-                    className={tornadoTravelActive
-                      ? "board-tornado-travel"
-                      : hasEnterTravel
-                        ? "board-tornado-enter-travel"
-                        : tornadoEnterActive
-                          ? "board-tornado-enter"
-                          : tornadoBlockedShake
-                            ? "board-blocked-shake"
-                            : undefined}
-                    style={activeMotionOffset && activeMotionWeave ? ({
-                      "--travel-from-x": `${activeMotionOffset.horizontal}px`,
-                      "--travel-from-y": `${activeMotionOffset.vertical}px`,
-                      "--travel-mid1-x": `${activeMotionWeave.midFirst.x}px`,
-                      "--travel-mid1-y": `${activeMotionWeave.midFirst.y}px`,
-                      "--travel-mid2-x": `${activeMotionWeave.midSecond.x}px`,
-                      "--travel-mid2-y": `${activeMotionWeave.midSecond.y}px`,
-                    } as CSSProperties) : undefined}
-                    onAnimationEnd={event => {
-                      if (tornadoTravelKey && event.animationName === "board-tornado-travel") completeMotionKey(tornadoTravelKey);
-                      if (tornadoEnterKey && (event.animationName === "board-tornado-enter" || event.animationName === "board-tornado-enter-travel")) {
-                        completeMotionKey(tornadoEnterKey);
-                      }
-                      if (blockedRollKey && event.animationName === "board-blocked-shake") completeMotionKey(blockedRollKey);
-                    }}
-                  >
-                    <g
-                      transform={`translate(${tokenX} ${tokenY})`}
-                      role="img"
-                      aria-label={visibleTornadoTile.terrain === "fog"
-                        ? translateText("Tornado in fog; location revealed")
-                        : translateText(visibleTornadoTile.terrain === "sea"
-                          ? "Tornado on sea; corners and routes at risk"
-                          : visibleTornadoTile.number === null
-                            ? "Tornado on {resource}; production blocked"
-                            : "Tornado on {resource} {number}; production blocked", {
-                            resource: terrainResourceName(visibleTornadoTile.terrain),
-                            number: visibleTornadoTile.number ?? "",
-                          })}
-                    >
-                      <g className={hasEnterTravel ? "board-tornado-enter-fade" : undefined}>
-                        <TornadoToken
-                          idPrefix={`${illustrationId}-tornado`}
-                          surface={isSeaTornado ? "sea" : "land"}
-                          leanAngle={activeMotionWeave?.leanAngle ?? 0}
-                          leanDuration={hasEnterTravel ? TORNADO_ENTER_DURATION : undefined}
-                          leaning={tornadoTravelActive || hasEnterTravel}
-                          active={tornadoTravelActive || hasEnterTravel || tornadoImpactActive || tornadoBlockedShake}
-                          entering={tornadoEnterActive && !hasEnterTravel}
-                          mirrored={touchdown.mirrored}
-                        />
-                      </g>
-                    </g>
-                  </g>
-                </g>
-              );
-            })()}
 
             {legalVertexList.map((vertex) => {
               const highlighted =
@@ -4696,122 +4705,838 @@ export const Board = memo(function Board({
                   }}
                 />
               ))}
-            {activeHarvestBursts.map((burst) => {
-              const accent = burst.terrain === "gold" ? "#c9982c" : theme.resources[burst.terrain];
-              return (
-                <g
-                  key={burst.key}
-                  transform={`translate(${burst.horizontal} ${burst.vertical - 24})`}
-                  pointerEvents="none"
-                  aria-hidden="true"
-                >
-                  <g
-                    className="board-harvest-chip"
-                    style={{ animationDelay: `${Math.min(burst.index, 6) * 45}ms` }}
-                    onAnimationEnd={event => {
-                      if (event.animationName === "board-harvest-rise") completeMotionKey(burst.key);
-                    }}
-                  >
-                    <rect
-                      x="-19"
-                      y="-10.5"
-                      width="38"
-                      height="21"
-                      rx="10.5"
-                      fill="#fffdf6"
-                      stroke={accent}
-                      strokeWidth="1.8"
-                    />
-                    {burst.terrain === "gold" ? (
-                      <g transform="translate(-8 0)">
-                        <circle r="6" fill="#f7dc7a" stroke="#b5831d" strokeWidth="1.2" />
-                        <circle r="3.4" fill="none" stroke="#c9982c" strokeWidth="0.9" />
-                      </g>
-                    ) : (
-                      <g transform="translate(-15 -6.5) scale(0.42)" color={accent}>
-                        <ResourceArtwork resource={burst.terrain} theme={theme} />
-                      </g>
-                    )}
-                    <text
-                      x="7.5"
-                      y="3.5"
-                      textAnchor="middle"
-                      fill="#2f4239"
-                      fontSize="10.5"
-                      fontWeight="800"
-                    >
-                      +{burst.amount}
-                    </text>
-                  </g>
-                </g>
-              );
-            })}
-            {activeSabotageBursts.filter((burst) => !burst.tornado).map((burst) => {
-              const shards = [
-                { horizontal: -26, vertical: -22, rotate: -48 },
-                { horizontal: 28, vertical: -20, rotate: 52 },
-                { horizontal: -30, vertical: 10, rotate: -70 },
-                { horizontal: 30, vertical: 14, rotate: 64 },
-                { horizontal: -12, vertical: -32, rotate: -25 },
-                { horizontal: 14, vertical: 28, rotate: 38 },
-              ];
-              return (
-                <g
-                  key={burst.key}
-                  transform={`translate(${burst.horizontal} ${burst.vertical})`}
-                  pointerEvents="none"
-                  aria-hidden="true"
-                  data-sabotage-burst={burst.kind}
-                >
-                  <circle className="board-sabotage-ring" r="28" fill="none" stroke="#d9483b" strokeWidth="3.2" />
-                  <circle className="board-sabotage-ring board-sabotage-ring-secondary" r="20" fill="none" stroke="#f59e0b" strokeWidth="2.4" />
-                  <g className="board-sabotage-piece">
-                    {burst.kind === "road" ? (
-                      <g transform={`rotate(${burst.rotation})`}>
-                        <rect x="-22" y="-5" width="44" height="10" rx="4" fill={burst.color} stroke="#3b1610" strokeWidth="1.5" />
-                        <path d="M-3 -6 L2 0 L-2 6" fill="none" stroke="#fff7ed" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-                      </g>
-                    ) : burst.kind === "ship" ? (
-                      <g transform={`rotate(${burst.rotation})`}>
-                        <path d="M-16 3 L16 3 L11 10 L-11 10 Z" fill={burst.color} stroke="#3b1610" strokeWidth="1.5" />
-                        <path d="M0 -13 L12 1 L0 1 Z" fill={burst.color} fillOpacity=".82" stroke="#3b1610" strokeWidth="1.2" />
-                        <path d="M-4 -10 L3 0 L-3 9" fill="none" stroke="#fff7ed" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-                      </g>
-                    ) : burst.kind === "city" ? (
-                      <path d={CITY_SILHOUETTE_PATH} fill={burst.color} stroke="#3b1610" strokeWidth="1.6" />
-                    ) : (
-                      <path d={SETTLEMENT_SILHOUETTE_PATH} fill={burst.color} stroke="#3b1610" strokeWidth="1.6" />
-                    )}
-                  </g>
-                  {shards.map((shard, index) => (
-                    <polygon
-                      key={index}
-                      className="board-sabotage-shard"
-                      points="-4,-2 4,-3 2,3 -3,2"
-                      fill={index % 2 === 0 ? burst.color : "#f59e0b"}
-                      stroke="#3b1610"
-                      strokeWidth="0.9"
-                      style={{
-                        "--shard-x": `${shard.horizontal}px`,
-                        "--shard-y": `${shard.vertical}px`,
-                        "--shard-rotate": `${shard.rotate}deg`,
-                      } as CSSProperties}
-                    />
-                  ))}
-                  <g
-                    className="board-sabotage-emblem"
-                    onAnimationEnd={event => {
-                      if (event.animationName === "board-sabotage-emblem") completeMotionKey(burst.key);
-                    }}
-                  >
-                    <circle r="13" fill="#8a2f22" stroke="#fff7ed" strokeWidth="2.2" />
-                    <path d="M-4.5 -5.5 L0.5 -0.5 L-2.5 0.5 L4.5 6" fill="none" stroke="#fde047" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
-                    <path d="M-5 5 L5 -5" fill="none" stroke="#fff7ed" strokeWidth="1.8" strokeLinecap="round" opacity=".85" />
-                  </g>
-                </g>
-              );
-            })}
           </svg>
+          <div className="board-fx-layer">
+            {(tornadoCropBox || volcanoCropBox || transientEffectsCropBox) && (
+              <div className="board-fx-frame">
+                <div className="board-fx-viewport" style={fxViewportStyle}>
+                  {tornadoCropBox && (
+                    <svg
+                      className="board-fx-crop"
+                      viewBox={`${tornadoCropBox.x} ${tornadoCropBox.y} ${tornadoCropBox.width} ${tornadoCropBox.height}`}
+                      style={cropOverlayStyle(tornadoCropBox, halfWidth, halfHeight, viewWidth, viewHeight)}
+                      fontFamily="ui-sans-serif, system-ui, sans-serif"
+                    >
+                      {(activeTornadoSpared.length > 0 || tornadoImpactActive || tornadoBursts.length > 0) && (
+                        <defs>
+                          <TornadoTokenDefinitions idPrefix={`${effectsIllustrationId}-tornado`} />
+                        </defs>
+                      )}
+
+                      {activeTornadoSpared.map((entry) => {
+                        const vertex = verticesById.get(entry.vertexId);
+                        if (!vertex?.building || vertex.building.kind === "city" || pendingDowngradeByVertexId.has(entry.vertexId)) {
+                          return null;
+                        }
+                        return (
+                          <circle
+                            key={entry.key}
+                            cx={vertex.x}
+                            cy={vertex.y + 4}
+                            className="board-tornado-spared-puff"
+                            data-tornado-spared={entry.vertexId}
+                            style={{ "--spared-delay": `${entry.impactDelay + 60}ms` } as CSSProperties}
+                            r="14"
+                            fill={`url(#${effectsIllustrationId}-tornado-${entry.sea ? "spray" : "dust"})`}
+                            aria-hidden="true"
+                          />
+                        );
+                      })}
+
+                      {tornadoImpactActive && tornadoLanding && (() => {
+                        const impactFill = `url(#${effectsIllustrationId}-tornado-${tornadoLanding.sea ? "spray" : "dust"})`;
+                        const ringPrimary = tornadoLanding.sea ? "#e8f9ff" : "#fff6dd";
+                        const ringSecondary = tornadoLanding.sea ? "#7fb8cf" : "#a9bcc7";
+                        const ringTertiary = tornadoLanding.sea ? "#d5f1fa" : "#e8f1f5";
+                        return (
+                          <g
+                            key={tornadoImpactKey}
+                            transform={`translate(${tornadoLanding.funnelHorizontal} ${tornadoLanding.funnelVertical - TORNADO_FUNNEL_GROUND_OFFSET})`}
+                            style={tornadoLandingDelayStyle}
+                            pointerEvents="none"
+                            aria-hidden="true"
+                          >
+                            <g className="board-tornado-impact-fx">
+                              <ellipse className="board-tornado-dust-ring" cx="0" cy={TORNADO_FUNNEL_GROUND_OFFSET} rx="22" ry="7.5" fill="none" stroke={ringPrimary} strokeOpacity="0.75" strokeWidth="2.4" />
+                              <g transform={`rotate(12 0 ${TORNADO_FUNNEL_GROUND_OFFSET})`}>
+                                <ellipse
+                                  className="board-tornado-dust-ring board-tornado-dust-ring-late"
+                                  style={{ "--dust-ring-delay": `${tornadoLanding.impactDelay + 90}ms` } as CSSProperties}
+                                  cx="-2"
+                                  cy={TORNADO_FUNNEL_GROUND_OFFSET + 1}
+                                  rx="22"
+                                  ry="7.5"
+                                  fill="none"
+                                  stroke={ringSecondary}
+                                  strokeOpacity="0.7"
+                                  strokeWidth="2.0"
+                                  strokeDasharray="16 9 24 12"
+                                />
+                              </g>
+                              <g transform={`rotate(-40 0 ${TORNADO_FUNNEL_GROUND_OFFSET})`}>
+                                <ellipse
+                                  className="board-tornado-dust-ring board-tornado-dust-ring-late"
+                                  style={{ "--dust-ring-delay": `${tornadoLanding.impactDelay + 90}ms` } as CSSProperties}
+                                  cx="2"
+                                  cy={TORNADO_FUNNEL_GROUND_OFFSET - 1}
+                                  rx="22"
+                                  ry="7.5"
+                                  fill="none"
+                                  stroke={ringTertiary}
+                                  strokeOpacity="0.7"
+                                  strokeWidth="1.6"
+                                  strokeDasharray="30 14 10 18"
+                                />
+                              </g>
+                              {tornadoImpactPuffs.map((puff, index) => (
+                                <circle
+                                  key={index}
+                                  className="board-tornado-puff"
+                                  style={{
+                                    "--puff-delay": `${tornadoLanding.impactDelay + puff.delay}ms`,
+                                    "--puff-duration": "840ms",
+                                  } as CSSProperties}
+                                  cx={puff.horizontal}
+                                  cy={puff.vertical}
+                                  r={puff.radius}
+                                  fill={impactFill}
+                                />
+                              ))}
+                              <ellipse
+                                className="board-tornado-puff"
+                                style={{ "--puff-delay": `${tornadoLanding.impactDelay + 40}ms`, "--puff-duration": "900ms" } as CSSProperties}
+                                cx="0"
+                                cy="21.5"
+                                rx="16"
+                                ry="10"
+                                fill={impactFill}
+                              />
+                              <circle
+                                className="board-tornado-burst-lifetime"
+                                style={{ "--piece-delay": "var(--impact-delay)", "--burst-lifetime": `${TORNADO_IMPACT_LIFETIME}ms` } as CSSProperties}
+                                r="0.01"
+                                fill="none"
+                                onAnimationEnd={event => {
+                                  if (tornadoImpactKey && event.animationName === "board-tornado-burst-lifetime") completeMotionKey(tornadoImpactKey);
+                                }}
+                              />
+                            </g>
+                          </g>
+                        );
+                      })()}
+
+                      {tornadoBursts.map(({ burst, plan }) => {
+                        const playerIndex = players.findIndex(candidate => candidate.id === burst.playerId) + 1;
+                        const label = getPlayerLabel(playersById.get(burst.playerId)!, playerIndex);
+                        const isRoute = isTornadoRoute(burst.kind);
+                        const dustFill = `url(#${effectsIllustrationId}-tornado-${burst.tornado!.sea ? "spray" : "dust"})`;
+                        const pieceDelayTotal = burst.tornado!.impactDelay + plan.pieceDelay;
+                        const shatterDelay = pieceDelayTotal + TORNADO_SHATTER_DELAY;
+                        return (
+                          <g
+                            key={burst.key}
+                            className="board-tornado-piece"
+                            transform={`translate(${burst.horizontal} ${burst.vertical})`}
+                            style={{ "--piece-delay": `${pieceDelayTotal}ms`, "--shatter-delay": `${shatterDelay}ms` } as CSSProperties}
+                            pointerEvents="none"
+                            aria-hidden="true"
+                            data-tornado-burst={burst.kind}
+                          >
+                            <g className="board-tornado-ghost">
+                              {match(burst.kind)
+                                .with("settlement", "city", kind => (
+                                  <BoardBuildingPiece kind={kind} playerColor={burst.color} playerLabel={label} selected={false} />
+                                ))
+                                .with("ship", () => (
+                                  <g transform={burst.rotation === 0 ? "scale(0.65)" : `rotate(${burst.rotation}) scale(0.65) translate(0 -12)`}>
+                                    <path d="M-19 6h38l-7 12H-12Z" fill={burst.color} stroke="#fff5dc" strokeWidth="2" />
+                                    <path d="M0-22V6M3-20 18 2H3ZM-4-15-16 2h12Z" fill={burst.color} stroke="#fff5dc" strokeWidth="1.5" />
+                                    <text y="15" transform={`rotate(${-burst.rotation} 0 12)`} textAnchor="middle" fill="#fff5dc" fontSize="10" fontWeight="800">
+                                      {label}
+                                    </text>
+                                  </g>
+                                ))
+                                .with("road", () => plan.route !== null && (
+                                  <>
+                                    <line x1={plan.route.start.x} y1={plan.route.start.y + 2} x2={plan.route.end.x} y2={plan.route.end.y + 2} stroke="#364b3a" strokeOpacity="0.3" strokeWidth="13" strokeLinecap="round" />
+                                    <line x1={plan.route.start.x} y1={plan.route.start.y} x2={plan.route.end.x} y2={plan.route.end.y} stroke="#fff5dc" strokeWidth="13" strokeLinecap="round" />
+                                    <line x1={plan.route.start.x} y1={plan.route.start.y} x2={plan.route.end.x} y2={plan.route.end.y} stroke={burst.color} strokeWidth="9" strokeLinecap="round" />
+                                    <line x1={plan.route.start.x} y1={plan.route.start.y - 1} x2={plan.route.end.x} y2={plan.route.end.y - 1} stroke="#fffdf6" strokeOpacity="0.28" strokeWidth="2" strokeLinecap="round" />
+                                    <circle r="6" fill="#fff7e2" stroke={burst.color} strokeWidth="1.4" />
+                                    <text y="2.6" textAnchor="middle" fill="#33483d" fontSize="7.5" fontWeight="800">
+                                      {label}
+                                    </text>
+                                  </>
+                                ))
+                                .exhaustive()}
+                            </g>
+                            {match(burst.kind)
+                              .with("road", () => (
+                                <g transform={`rotate(${plan.rotation}) scale(${plan.scale})`}>
+                                  <rect className="board-tornado-crack-flash" x="-30" y="-5.5" width="60" height="11" rx="5.5" fill="#fff7df" />
+                                </g>
+                              ))
+                              .with("ship", () => (
+                                <g transform={burst.rotation === 0 ? "scale(0.65)" : `rotate(${burst.rotation}) scale(0.65) translate(0 -12)`}>
+                                  <path className="board-tornado-crack-flash" d={SHIP_SILHOUETTE_PATH} fill="#fff7df" />
+                                </g>
+                              ))
+                              .with("city", () => (
+                                <path className="board-tornado-crack-flash" d={CITY_SILHOUETTE_PATH} fill="#fff7df" />
+                              ))
+                              .with("settlement", () => (
+                                <path className="board-tornado-crack-flash" d={SETTLEMENT_SILHOUETTE_PATH} fill="#fff7df" />
+                              ))
+                              .exhaustive()}
+                            <circle
+                              className="board-tornado-puff"
+                              style={{ "--puff-delay": `${shatterDelay}ms`, "--puff-duration": "640ms" } as CSSProperties}
+                              cx="-3"
+                              cy={isRoute ? 0 : 7}
+                              r="7"
+                              fill={dustFill}
+                            />
+                            <circle
+                              className="board-tornado-puff"
+                              style={{ "--puff-delay": `${shatterDelay + 70}ms`, "--puff-duration": "760ms" } as CSSProperties}
+                              cx="4"
+                              cy={isRoute ? -2 : 5}
+                              r="9.5"
+                              fill={dustFill}
+                            />
+                            <g className="board-tornado-fragments">
+                              {plan.fragments.map((fragment, index) => (
+                                <g key={index} className="board-tornado-fragment-path" style={fragment.style}>
+                                  <g className="board-tornado-fragment-spin">
+                                    <polygon points={fragment.points} fill={fragment.fill} stroke={TORNADO_FRAGMENT_OUTLINE} strokeWidth={fragment.strokeWidth} strokeLinejoin="round" />
+                                  </g>
+                                </g>
+                              ))}
+                            </g>
+                            <circle
+                              className="board-tornado-burst-lifetime"
+                              style={{ "--burst-lifetime": `${TORNADO_BURST_LIFETIME}ms` } as CSSProperties}
+                              r="0.01"
+                              fill="none"
+                              onAnimationEnd={event => {
+                                if (event.animationName === "board-tornado-burst-lifetime") completeMotionKey(burst.key);
+                              }}
+                            />
+                          </g>
+                        );
+                      })}
+
+                      {!visibleTornadoTile && tornadoExitActive && tornadoExit && (
+                        <g
+                          key={tornadoExitKey}
+                          data-tornado-exit="true"
+                          data-tornado-exit-travel={hasExitTravel ? `${Math.round(tornadoExit.travelHorizontal)},${Math.round(tornadoExit.travelVertical)}` : "0,0"}
+                          data-tornado-marker="true"
+                          pointerEvents="none"
+                          aria-hidden="true"
+                        />
+                      )}
+
+                      {visibleTornadoTile && visibleTornadoTouchdown && visibleTornadoPosition && (() => {
+                        const isSeaTornado = visibleTornadoTile.terrain === "sea";
+                        const { tokenX, tokenY, funnelGroundX, funnelGroundY } = visibleTornadoPosition;
+                        const tornadoBlockedShake = !tornadoTravelActive &&
+                          !tornadoEnterActive &&
+                          blockedRollActive &&
+                          visibleTornadoTile.number !== null &&
+                          visibleTornadoTile.number === rolledNumber;
+                        const tornadoMotionAttribute = tornadoTravelActive ? "moving" : tornadoEnterActive ? "entering" : "idle";
+                        return (
+                          <g
+                            key="tornado"
+                            pointerEvents="none"
+                            data-tornado-tile={visibleTornadoTile.id}
+                            data-tornado-motion={tornadoMotionAttribute}
+                            data-tornado-touchdown={`${visibleTornadoTouchdown.horizontal},${visibleTornadoTouchdown.vertical}`}
+                            data-tornado-enter-travel={hasEnterTravel && tornadoEnter ? `${Math.round(tornadoEnter.travelHorizontal)},${Math.round(tornadoEnter.travelVertical)}` : undefined}
+                          >
+                            {tornadoTrailActive && tornadoTravel && tornadoTravelWeave && (
+                              <g
+                                key={tornadoTrailKey}
+                                className="board-tornado-trail"
+                                transform={`translate(${funnelGroundX} ${funnelGroundY})`}
+                                aria-hidden="true"
+                              >
+                                {tornadoTravelWeave.windArcs.map((arc, index) => (
+                                  <path
+                                    key={`arc-${index}`}
+                                    className="board-tornado-trail-arc"
+                                    style={{ "--trail-delay": `${arc.delay}ms` } as CSSProperties}
+                                    d={arc.path}
+                                    fill="none"
+                                    stroke={(arc.fromSource ? tornadoTravel.fromSea : isSeaTornado) ? "#d9f3fc" : "#fff6dd"}
+                                    strokeOpacity="0.65"
+                                    strokeWidth="1.8"
+                                    strokeLinecap="round"
+                                  />
+                                ))}
+                              </g>
+                            )}
+                            {hasEnterTravel && tornadoEnterWeave && (
+                              <g
+                                key={`${tornadoEnterKey}:trail`}
+                                className="board-tornado-trail"
+                                transform={`translate(${funnelGroundX} ${funnelGroundY})`}
+                                aria-hidden="true"
+                              >
+                                {tornadoEnterWeave.windArcs.filter(arc => !arc.fromSource).map((arc, index) => (
+                                  <path
+                                    key={`arc-${index}`}
+                                    className="board-tornado-trail-arc"
+                                    style={{ "--trail-delay": `${arc.delay}ms` } as CSSProperties}
+                                    d={arc.path}
+                                    fill="none"
+                                    stroke={isSeaTornado ? "#d9f3fc" : "#fff6dd"}
+                                    strokeOpacity="0.65"
+                                    strokeWidth="1.8"
+                                    strokeLinecap="round"
+                                  />
+                                ))}
+                              </g>
+                            )}
+                            <g
+                              className={tornadoTravelActive
+                                ? "board-tornado-travel"
+                                : hasEnterTravel
+                                  ? "board-tornado-enter-travel"
+                                  : tornadoEnterActive
+                                    ? "board-tornado-enter"
+                                    : tornadoBlockedShake
+                                      ? "board-blocked-shake"
+                                      : undefined}
+                              data-tornado-marker="true"
+                            >
+                              <g
+                                transform={`translate(${tokenX} ${tokenY})`}
+                                role="img"
+                                aria-label={visibleTornadoTile.terrain === "fog"
+                                  ? translateText("Tornado in fog; location revealed")
+                                  : translateText(visibleTornadoTile.terrain === "sea"
+                                    ? "Tornado on sea; corners and routes at risk"
+                                    : visibleTornadoTile.number === null
+                                      ? "Tornado on {resource}; production blocked"
+                                      : "Tornado on {resource} {number}; production blocked", {
+                                      resource: terrainResourceName(visibleTornadoTile.terrain),
+                                      number: visibleTornadoTile.number ?? "",
+                                    })}
+                              >
+                                <g className={hasEnterTravel ? "board-tornado-enter-fade" : undefined}>
+                                  <TornadoTokenSemanticMarkers
+                                    surface={isSeaTornado ? "sea" : "land"}
+                                    leaning={tornadoTravelActive || hasEnterTravel}
+                                    active={tornadoTravelActive || hasEnterTravel || tornadoImpactActive || tornadoBlockedShake}
+                                    entering={tornadoEnterActive && !hasEnterTravel}
+                                    mirrored={visibleTornadoTouchdown.mirrored}
+                                  />
+                                </g>
+                              </g>
+                            </g>
+                          </g>
+                        );
+                      })()}
+                    </svg>
+                  )}
+
+                  {!visibleTornadoTile && tornadoExitActive && tornadoExit && (
+                    <>
+                      {tornadoExitWeave?.puffs.filter(puff => puff.fromSource).map((puff, index) => (
+                        <div
+                          key={`${tornadoExitKey}:trail:${index}`}
+                          className="board-tornado-composited-trail-puff"
+                          style={compositedTrailPuffStyle(
+                            tornadoExit.funnelHorizontal + puff.horizontal,
+                            tornadoExit.funnelVertical + puff.vertical,
+                            puff.radius,
+                            puff.delay,
+                            tornadoExit.sea,
+                            halfWidth,
+                            halfHeight,
+                            viewWidth,
+                            viewHeight,
+                          )}
+                          aria-hidden="true"
+                        />
+                      ))}
+                      <CompositedTornadoToken
+                        idPrefix={`${effectsIllustrationId}-tornado-exit`}
+                        surface={tornadoExit.sea ? "sea" : "land"}
+                        leanAngle={tornadoExitWeave?.leanAngle ?? 0}
+                        leanDuration={TORNADO_EXIT_DURATION}
+                        leaning={hasExitTravel}
+                        active={hasExitTravel}
+                        mirrored={tornadoExit.mirrored}
+                        hostClassName="board-tornado-composited-exit-host"
+                        hostStyle={compositedTornadoBoxStyle(
+                          tornadoExit.horizontal,
+                          tornadoExit.vertical,
+                          halfWidth,
+                          halfHeight,
+                          viewWidth,
+                          viewHeight,
+                        )}
+                        motionKey={tornadoExitKey ?? "tornado-exit"}
+                        motionClassName="board-tornado-composited-travel-exit"
+                        motionStyle={tornadoExitWeave
+                          ? compositedTornadoTravelStyle(
+                            tornadoExit.travelHorizontal,
+                            tornadoExit.travelVertical,
+                            tornadoExitWeave.midFirst,
+                            tornadoExitWeave.midSecond,
+                          )
+                          : undefined}
+                        fadeClassName="board-tornado-composited-fade-exit"
+                        onMotionAnimationEnd={event => {
+                          if (event.target !== event.currentTarget) return;
+                          if (tornadoExitKey && event.animationName === "board-tornado-exit") {
+                            completeMotionKey(tornadoExitKey);
+                          }
+                        }}
+                      />
+                    </>
+                  )}
+
+                  {visibleTornadoTile && visibleTornadoTouchdown && visibleTornadoPosition && (() => {
+                    const isSeaTornado = visibleTornadoTile.terrain === "sea";
+                    const { tokenX, tokenY, funnelGroundX, funnelGroundY } = visibleTornadoPosition;
+                    const tornadoBlockedShake = !tornadoTravelActive &&
+                      !tornadoEnterActive &&
+                      blockedRollActive &&
+                      visibleTornadoTile.number !== null &&
+                      visibleTornadoTile.number === rolledNumber;
+                    const activeMotionWeave = tornadoTravelActive ? tornadoTravelWeave : tornadoEnterWeave;
+                    const activeMotionOffset = tornadoTravelActive && tornadoTravel
+                      ? { horizontal: tornadoTravel.horizontal, vertical: tornadoTravel.vertical }
+                      : hasEnterTravel && tornadoEnter
+                        ? { horizontal: tornadoEnter.travelHorizontal, vertical: tornadoEnter.travelVertical }
+                        : null;
+                    const compositedMotionKey = tornadoTravelActive
+                      ? (tornadoTravelKey ?? "tornado-travel")
+                      : tornadoEnterActive
+                        ? (tornadoEnterKey ?? "tornado-enter")
+                        : tornadoBlockedShake
+                          ? (blockedRollKey ?? "tornado-blocked")
+                          : "tornado-still";
+                    const compositedMotionClassName = tornadoTravelActive
+                      ? "board-tornado-composited-travel-move"
+                      : hasEnterTravel
+                        ? "board-tornado-composited-travel-enter"
+                        : tornadoEnterActive
+                          ? "board-tornado-composited-enter-pop"
+                          : tornadoBlockedShake
+                            ? "board-tornado-composited-blocked"
+                            : undefined;
+                    return (
+                      <>
+                        {tornadoTrailActive && tornadoTravel && tornadoTravelWeave && tornadoTravelWeave.puffs.map((puff, index) => (
+                          <div
+                            key={`${tornadoTrailKey}:puff:${index}`}
+                            className="board-tornado-composited-trail-puff"
+                            style={compositedTrailPuffStyle(
+                              funnelGroundX + puff.horizontal,
+                              funnelGroundY + puff.vertical,
+                              puff.radius,
+                              puff.delay,
+                              puff.fromSource ? tornadoTravel.fromSea : isSeaTornado,
+                              halfWidth,
+                              halfHeight,
+                              viewWidth,
+                              viewHeight,
+                            )}
+                            aria-hidden="true"
+                            onAnimationEnd={index === tornadoTravelWeave.puffs.length - 1 ? event => {
+                              if (tornadoTrailKey && event.animationName === "board-tornado-puff") {
+                                completeMotionKey(tornadoTrailKey);
+                              }
+                            } : undefined}
+                          />
+                        ))}
+                        {hasEnterTravel && tornadoEnterWeave && tornadoEnterWeave.puffs.filter(puff => !puff.fromSource).map((puff, index) => (
+                          <div
+                            key={`${tornadoEnterKey}:puff:${index}`}
+                            className="board-tornado-composited-trail-puff"
+                            style={compositedTrailPuffStyle(
+                              funnelGroundX + puff.horizontal,
+                              funnelGroundY + puff.vertical,
+                              puff.radius,
+                              puff.delay,
+                              isSeaTornado,
+                              halfWidth,
+                              halfHeight,
+                              viewWidth,
+                              viewHeight,
+                            )}
+                            aria-hidden="true"
+                          />
+                        ))}
+                        <CompositedTornadoToken
+                          idPrefix={`${effectsIllustrationId}-tornado-live`}
+                          surface={isSeaTornado ? "sea" : "land"}
+                          leanAngle={activeMotionWeave?.leanAngle ?? 0}
+                          leanDuration={hasEnterTravel ? TORNADO_ENTER_DURATION : undefined}
+                          leaning={tornadoTravelActive || hasEnterTravel}
+                          active={tornadoTravelActive || hasEnterTravel || tornadoImpactActive || tornadoBlockedShake}
+                          mirrored={visibleTornadoTouchdown.mirrored}
+                          hostStyle={compositedTornadoBoxStyle(
+                            tokenX,
+                            tokenY,
+                            halfWidth,
+                            halfHeight,
+                            viewWidth,
+                            viewHeight,
+                          )}
+                          motionKey={compositedMotionKey}
+                          motionClassName={compositedMotionClassName}
+                          motionStyle={activeMotionOffset && activeMotionWeave
+                            ? compositedTornadoTravelStyle(
+                              activeMotionOffset.horizontal,
+                              activeMotionOffset.vertical,
+                              activeMotionWeave.midFirst,
+                              activeMotionWeave.midSecond,
+                            )
+                            : undefined}
+                          fadeClassName={hasEnterTravel ? "board-tornado-composited-fade-enter" : undefined}
+                          onMotionAnimationEnd={event => {
+                            if (event.target !== event.currentTarget) return;
+                            if (tornadoTravelKey && event.animationName === "board-tornado-travel") {
+                              completeMotionKey(tornadoTravelKey);
+                            }
+                            if (tornadoEnterKey && (event.animationName === "board-tornado-enter" || event.animationName === "board-tornado-enter-travel")) {
+                              completeMotionKey(tornadoEnterKey);
+                            }
+                            if (blockedRollKey && event.animationName === "board-blocked-shake") {
+                              completeMotionKey(blockedRollKey);
+                            }
+                          }}
+                        />
+                      </>
+                    );
+                  })()}
+
+                  {volcanoCropBox && resolvedEruption && (() => {
+                    const {
+                      eruption,
+                      craterHorizontal,
+                      craterVertical,
+                      resolvedStrikes,
+                      streams,
+                      canvasStrikes,
+                      destroyedRoads,
+                      canvasDestroyedRoads,
+                    } = resolvedEruption;
+                    const isSettled = eruptionInstanceKey !== null && settledEruptionKey === eruptionInstanceKey;
+                    return (
+                      <div
+                        className="board-fx-crop"
+                        style={cropOverlayStyle(volcanoCropBox, halfWidth, halfHeight, viewWidth, viewHeight)}
+                      >
+                        <VolcanoEruptionCanvas
+                          key={`eruption-canvas-${eruptionInstanceKey}`}
+                          cropBox={volcanoCropBox}
+                          eruptionId={eruption.id}
+                          craterHorizontal={craterHorizontal}
+                          craterVertical={craterVertical}
+                          streams={streams}
+                          strikes={canvasStrikes}
+                          destroyedRoads={canvasDestroyedRoads}
+                          citySilhouettePath={CITY_SILHOUETTE_PATH}
+                          settlementSilhouettePath={SETTLEMENT_SILHOUETTE_PATH}
+                          onAnimationSettled={() => {
+                            if (eruptionInstanceKey) setSettledEruptionKey(eruptionInstanceKey);
+                          }}
+                        />
+                        <svg
+                          className="board-volcano-eruption-markers absolute inset-0 block h-full w-full pointer-events-none select-none"
+                          viewBox={`${volcanoCropBox.x} ${volcanoCropBox.y} ${volcanoCropBox.width} ${volcanoCropBox.height}`}
+                          fontFamily="ui-sans-serif, system-ui, sans-serif"
+                        >
+                          <g
+                            key={`eruption-${eruption.id}`}
+                            className="board-volcano-eruption"
+                            data-eruption-tile={eruption.tileId}
+                            data-eruption-strikes={resolvedStrikes.length}
+                            pointerEvents="none"
+                            aria-hidden="true"
+                          >
+                            {resolvedStrikes.map(({ strike, lavaPath }) => (
+                              <g key={`stream-${strike.vertexId}`} className="board-volcano-lava-stream">
+                                <path
+                                  className="board-volcano-lava-body"
+                                  d={lavaPath}
+                                  fill="none"
+                                  stroke="none"
+                                  style={{ opacity: isSettled ? 0 : 1 }}
+                                />
+                                <path
+                                  className="board-volcano-lava-core"
+                                  d={lavaPath}
+                                  fill="none"
+                                  stroke="none"
+                                  style={{ opacity: isSettled ? 0 : 1 }}
+                                />
+                              </g>
+                            ))}
+
+                            <g transform={`translate(${craterHorizontal} ${craterVertical})`}>
+                              <ellipse
+                                className="board-volcano-crater-flare"
+                                cx="0"
+                                cy="0"
+                                rx="22"
+                                ry="11"
+                                fill="none"
+                              />
+                              {VOLCANO_CRATER_SMOKE_PUFFS.map((puff, index) => (
+                                <circle
+                                  key={`smoke-${index}`}
+                                  className="board-volcano-smoke"
+                                  cx="0"
+                                  cy="-2"
+                                  r={puff.radius}
+                                  fill="none"
+                                />
+                              ))}
+                            </g>
+
+                            {destroyedRoads.map(({ destroyedRoad, geometry }) => (
+                              <g
+                                key={`road-${destroyedRoad.edgeId}`}
+                                transform={`translate(${geometry.x} ${geometry.y})`}
+                                data-eruption-road={destroyedRoad.edgeId}
+                              />
+                            ))}
+
+                            {resolvedStrikes.map(({ strike, struckVertex }) => {
+                              const severeImpact = strike.effect === "destroyed" || strike.effect === "downgraded";
+                              return (
+                                <g
+                                  key={`impact-${strike.vertexId}`}
+                                  transform={`translate(${struckVertex.x} ${struckVertex.y})`}
+                                  data-eruption-vertex={strike.vertexId}
+                                  data-eruption-effect={strike.effect}
+                                >
+                                  <path
+                                    className="board-volcano-impact-pool"
+                                    d="M-16 -2 C-17 -11, -8 -18, 2 -14 C11 -17, 19 -8, 16 1 C19 10, 10 18, 1 15 C-8 19, -18 11, -16 2 Z"
+                                    fill="none"
+                                    style={{ opacity: isSettled ? 0 : 1 }}
+                                  />
+                                  {severeImpact && (
+                                    <g data-eruption-building={strike.effect === "downgraded" ? "city" : "settlement"} />
+                                  )}
+                                </g>
+                              );
+                            })}
+                          </g>
+                        </svg>
+                      </div>
+                    );
+                  })()}
+
+                  {transientEffectsCropBox && (
+                    <svg
+                      className="board-fx-crop"
+                      viewBox={`${transientEffectsCropBox.x} ${transientEffectsCropBox.y} ${transientEffectsCropBox.width} ${transientEffectsCropBox.height}`}
+                      style={cropOverlayStyle(transientEffectsCropBox, halfWidth, halfHeight, viewWidth, viewHeight)}
+                      fontFamily="ui-sans-serif, system-ui, sans-serif"
+                    >
+                      {activeBlessingBursts.length > 0 && (
+                        <defs>
+                          <radialGradient id={`${effectsIllustrationId}-blessed-flare`} cx="50%" cy="50%" r="50%">
+                            <stop offset="0%" stopColor="#ffffff" stopOpacity="0.96" />
+                            <stop offset="45%" stopColor="#fff3b0" stopOpacity="0.58" />
+                            <stop offset="100%" stopColor="#ffd244" stopOpacity="0" />
+                          </radialGradient>
+                          <linearGradient id={`${effectsIllustrationId}-blessing-beam`} x1="0%" y1="0%" x2="0%" y2="100%">
+                            <stop offset="0%" stopColor="#ffffff" stopOpacity="0.08" />
+                            <stop offset="35%" stopColor="#fffce8" stopOpacity="0.75" />
+                            <stop offset="82%" stopColor="#ffe680" stopOpacity="0.42" />
+                            <stop offset="100%" stopColor="#ffd244" stopOpacity="0" />
+                          </linearGradient>
+                        </defs>
+                      )}
+
+                      {activeBlessingBursts.map(burst => {
+                        const delayMilliseconds = Math.min(burst.index, 6) * 55;
+                        return (
+                          <g
+                            key={burst.key}
+                            transform={`translate(${burst.horizontal} ${burst.vertical})`}
+                            pointerEvents="none"
+                            aria-hidden="true"
+                            data-blessing-activation={burst.vertexId}
+                          >
+                            <polygon
+                              className="board-blessing-beam"
+                              points="-10,-46 10,-46 22,14 -22,14"
+                              fill={`url(#${effectsIllustrationId}-blessing-beam)`}
+                              style={{ animationDelay: `${delayMilliseconds}ms` }}
+                            />
+                            <circle
+                              className="board-blessing-glow"
+                              r="22"
+                              fill={`url(#${effectsIllustrationId}-blessed-flare)`}
+                              style={{ animationDelay: `${delayMilliseconds}ms` }}
+                              onAnimationEnd={event => {
+                                if (event.animationName === "board-blessing-glow") completeMotionKey(burst.key);
+                              }}
+                            />
+                            <ellipse
+                              className="board-blessing-ring"
+                              cy="9.5"
+                              rx="16"
+                              ry="5"
+                              fill="none"
+                              stroke="#ffd244"
+                              strokeWidth="2.4"
+                              style={{ animationDelay: `${delayMilliseconds + 100}ms` }}
+                            />
+                            <ellipse
+                              className="board-blessing-ring board-blessing-ring-secondary"
+                              cy="9.5"
+                              rx="14"
+                              ry="4.4"
+                              fill="none"
+                              stroke="#fffef2"
+                              strokeWidth="1.6"
+                              style={{ animationDelay: `${delayMilliseconds + 240}ms` }}
+                            />
+                            {BLESSING_SPARKLE_OFFSETS.map((sparkle, index) => (
+                              <g
+                                key={index}
+                                transform={`translate(${sparkle.horizontal} ${sparkle.vertical}) scale(${sparkle.size})`}
+                              >
+                                <path
+                                  className="board-blessing-sparkle"
+                                  style={{ animationDelay: `${delayMilliseconds + 260 + sparkle.delay}ms` }}
+                                  d={WINGED_STAR_CORE_PATH}
+                                  fill="#fffef5"
+                                  stroke="#ae7310"
+                                  strokeWidth="0.7"
+                                  strokeLinejoin="round"
+                                />
+                              </g>
+                            ))}
+                          </g>
+                        );
+                      })}
+
+                      {activeHarvestBursts.map((burst) => {
+                        const accent = burst.terrain === "gold" ? "#c9982c" : theme.resources[burst.terrain];
+                        return (
+                          <g
+                            key={burst.key}
+                            transform={`translate(${burst.horizontal} ${burst.vertical - 24})`}
+                            pointerEvents="none"
+                            aria-hidden="true"
+                          >
+                            <g
+                              className="board-harvest-chip"
+                              style={{ animationDelay: `${Math.min(burst.index, 6) * 45}ms` }}
+                              onAnimationEnd={event => {
+                                if (event.animationName === "board-harvest-rise") completeMotionKey(burst.key);
+                              }}
+                            >
+                              <rect
+                                x="-19"
+                                y="-10.5"
+                                width="38"
+                                height="21"
+                                rx="10.5"
+                                fill="#fffdf6"
+                                stroke={accent}
+                                strokeWidth="1.8"
+                              />
+                              {burst.terrain === "gold" ? (
+                                <g transform="translate(-8 0)">
+                                  <circle r="6" fill="#f7dc7a" stroke="#b5831d" strokeWidth="1.2" />
+                                  <circle r="3.4" fill="none" stroke="#c9982c" strokeWidth="0.9" />
+                                </g>
+                              ) : (
+                                <g transform="translate(-15 -6.5) scale(0.42)" color={accent}>
+                                  <ResourceArtwork resource={burst.terrain} theme={theme} />
+                                </g>
+                              )}
+                              <text
+                                x="7.5"
+                                y="3.5"
+                                textAnchor="middle"
+                                fill="#2f4239"
+                                fontSize="10.5"
+                                fontWeight="800"
+                              >
+                                +{burst.amount}
+                              </text>
+                            </g>
+                          </g>
+                        );
+                      })}
+
+                      {nonTornadoSabotageBursts.map((burst) => (
+                        <g
+                          key={burst.key}
+                          transform={`translate(${burst.horizontal} ${burst.vertical})`}
+                          pointerEvents="none"
+                          aria-hidden="true"
+                          data-sabotage-burst={burst.kind}
+                        >
+                          <circle className="board-sabotage-ring" r="28" fill="none" stroke="#d9483b" strokeWidth="3.2" />
+                          <circle className="board-sabotage-ring board-sabotage-ring-secondary" r="20" fill="none" stroke="#f59e0b" strokeWidth="2.4" />
+                          <g className="board-sabotage-piece">
+                            {burst.kind === "road" ? (
+                              <g transform={`rotate(${burst.rotation})`}>
+                                <rect x="-22" y="-5" width="44" height="10" rx="4" fill={burst.color} stroke="#3b1610" strokeWidth="1.5" />
+                                <path d="M-3 -6 L2 0 L-2 6" fill="none" stroke="#fff7ed" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                              </g>
+                            ) : burst.kind === "ship" ? (
+                              <g transform={`rotate(${burst.rotation})`}>
+                                <path d="M-16 3 L16 3 L11 10 L-11 10 Z" fill={burst.color} stroke="#3b1610" strokeWidth="1.5" />
+                                <path d="M0 -13 L12 1 L0 1 Z" fill={burst.color} fillOpacity=".82" stroke="#3b1610" strokeWidth="1.2" />
+                                <path d="M-4 -10 L3 0 L-3 9" fill="none" stroke="#fff7ed" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                              </g>
+                            ) : burst.kind === "city" ? (
+                              <path d={CITY_SILHOUETTE_PATH} fill={burst.color} stroke="#3b1610" strokeWidth="1.6" />
+                            ) : (
+                              <path d={SETTLEMENT_SILHOUETTE_PATH} fill={burst.color} stroke="#3b1610" strokeWidth="1.6" />
+                            )}
+                          </g>
+                          {SABOTAGE_SHARDS.map((shard, index) => (
+                            <polygon
+                              key={index}
+                              className="board-sabotage-shard"
+                              points="-4,-2 4,-3 2,3 -3,2"
+                              fill={index % 2 === 0 ? burst.color : "#f59e0b"}
+                              stroke="#3b1610"
+                              strokeWidth="0.9"
+                              style={{
+                                "--shard-x": `${shard.horizontal}px`,
+                                "--shard-y": `${shard.vertical}px`,
+                                "--shard-rotate": `${shard.rotate}deg`,
+                              } as CSSProperties}
+                            />
+                          ))}
+                          <g
+                            className="board-sabotage-emblem"
+                            onAnimationEnd={event => {
+                              if (event.animationName === "board-sabotage-emblem") completeMotionKey(burst.key);
+                            }}
+                          >
+                            <circle r="13" fill="#8a2f22" stroke="#fff7ed" strokeWidth="2.2" />
+                            <path d="M-4.5 -5.5 L0.5 -0.5 L-2.5 0.5 L4.5 6" fill="none" stroke="#fde047" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+                            <path d="M-5 5 L5 -5" fill="none" stroke="#fff7ed" strokeWidth="1.8" strokeLinecap="round" opacity=".85" />
+                          </g>
+                        </g>
+                      ))}
+                    </svg>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </div>
       {hasConfirmation && confirmation && (
@@ -4821,7 +5546,7 @@ export const Board = memo(function Board({
           aria-label={translateText("Placement confirmation")}
           data-selection-id={selectedId}
           className="placement-confirmation"
-          style={{ position: "absolute", left: 0, top: 0, visibility: "hidden" }}
+          style={INITIAL_CONFIRMATION_STYLE}
         >
           {confirmation.player && (
             <p className="placement-confirmation-player">

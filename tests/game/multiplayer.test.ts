@@ -2481,4 +2481,155 @@ describe("multiplayer board theme sync", () => {
       mock.module("peerjs", () => ({ default: OriginalPeer }));
     }
   });
+
+  test("hostSession flushes peer snapshots and command replies before rendering host view and defers AI work to timers", async () => {
+    const OriginalPeer = (await import("peerjs")).default;
+    const computerModule = await import("../../src/game/computer");
+    const chooseSpy = spyOn(computerModule, "chooseComputerAction");
+    const planSpy = spyOn(computerModule, "planComputerTurn");
+    class TestConnection extends EventEmitter {
+      open = true;
+      serialization = "binary";
+      send = mock((_message: unknown) => {});
+      close() { this.open = false; }
+    }
+    const peers: TestPeer[] = [];
+    class TestPeer extends EventEmitter {
+      open = true;
+      destroyed = false;
+      disconnected = false;
+      constructor() { super(); peers.push(this); }
+      connect() { return new TestConnection(); }
+      destroy() { this.destroyed = true; }
+    }
+    type Timer = ReturnType<typeof setTimeout>;
+    const timers = new Map<Timer, { callback: () => void; delay: number }>();
+    let timerNumber = 0;
+    const schedule = spyOn(globalThis, "setTimeout").mockImplementation(((callback: () => void, delay: number) => {
+      const timer = ++timerNumber as unknown as Timer;
+      timers.set(timer, { callback, delay });
+      return timer;
+    }) as typeof setTimeout);
+    const cancel = spyOn(globalThis, "clearTimeout").mockImplementation(timer => { timers.delete(timer as Timer); });
+    const previousLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
+    Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "https://catania.test", pathname: "/" } });
+    mock.module("peerjs", () => ({ default: TestPeer }));
+    let host: MultiplayerSession | undefined;
+    try {
+      const { hostSession } = await import("../../src/multiplayer/session");
+      const events: string[] = [];
+      let latestHostSnapshot: SessionView["snapshot"] = null;
+      let latestInvitationUrl: string | null = null;
+      host = hostSession(view => {
+        latestHostSnapshot = view.snapshot;
+        latestInvitationUrl = view.invitationUrl;
+        events.push("hostView");
+      });
+      const hostPeer = peers[0]!;
+      hostPeer.emit("open");
+      const invitation = parseInvitationUrl(latestInvitationUrl!)!;
+      const phoneConnection = new TestConnection();
+      const originalSend = phoneConnection.send;
+      phoneConnection.send = mock((message: unknown) => {
+        const parsed = parseServerMessage(message);
+        events.push(`send:${parsed.type}`);
+        originalSend(message);
+      });
+      hostPeer.emit("connection", phoneConnection);
+      phoneConnection.emit("data", { type: "join", secret: invitation.secret, name: "Ada" });
+      host.admit(latestHostSnapshot!.pendingPlayers![0]!.connectionId);
+      host.addComputer("en");
+      host.addComputer("en");
+      host.startGame();
+
+      let setupGuard = 0;
+      while (latestHostSnapshot!.game!.phase.type.startsWith("setup") && setupGuard++ < 30) {
+        const phase = latestHostSnapshot!.game!.phase;
+        if (latestHostSnapshot!.game!.activePlayerId !== "player-1") {
+          const timer = [...timers.entries()].find(([, candidate]) => candidate.delay === 450)!;
+          timers.delete(timer[0]);
+          timer[1].callback();
+          continue;
+        }
+        if (phase.type === "setup-settlement") {
+          host.perform({ type: "place-settlement", vertexId: latestHostSnapshot!.boardTargets.vertices[0]! }, latestHostSnapshot!.version);
+        } else if (phase.type === "setup-road") {
+          host.perform({ type: "place-road", edgeId: latestHostSnapshot!.boardTargets.edges[0]! }, latestHostSnapshot!.version);
+        }
+      }
+      // Advance computer turns until Ada's first roll.
+      let turnGuard = 0;
+      while (latestHostSnapshot!.game!.activePlayerId !== "player-1" && turnGuard++ < 100) {
+        const timer = [...timers.entries()].find(([, candidate]) => candidate.delay !== 15_000)!;
+        timers.delete(timer[0]);
+        timer[1].callback();
+        if (latestHostSnapshot!.game!.trade && !Object.hasOwn(latestHostSnapshot!.game!.trade.responses, "player-1")) {
+          phoneConnection.emit("data", {
+            type: "action",
+            requestId: `decl-${turnGuard}`,
+            version: latestHostSnapshot!.version,
+            action: { type: "respond-trade", accept: false },
+          });
+        }
+      }
+      expect(latestHostSnapshot!.game!.activePlayerId).toBe("player-1");
+      expect(latestHostSnapshot!.game!.phase.type).toBe("roll");
+
+      // Roll from phone: AI must not execute synchronously and peer snapshot + result must flush before hostView.
+      planSpy.mockClear();
+      chooseSpy.mockClear();
+      events.length = 0;
+      phoneConnection.emit("data", {
+        type: "action",
+        requestId: "phone-roll-1",
+        version: latestHostSnapshot!.version,
+        action: { type: "roll" },
+      });
+      expect(planSpy).not.toHaveBeenCalled();
+      expect(chooseSpy).not.toHaveBeenCalled();
+      expect(events).toEqual(["send:snapshot", "send:result", "hostView"]);
+
+      // Resolve robber/steal if Ada happened to roll 7 so she reaches actions phase.
+      if (latestHostSnapshot!.game!.phase.type === "robber") {
+        host.perform({ type: "move-robber", tileId: latestHostSnapshot!.boardTargets.tiles[0]! }, latestHostSnapshot!.version);
+      }
+      if (latestHostSnapshot!.game!.phase.type === "steal") {
+        phoneConnection.emit("data", {
+          type: "action",
+          requestId: "phone-steal-1",
+          version: latestHostSnapshot!.version,
+          action: { type: "steal", playerId: latestHostSnapshot!.game!.phase.victimIds[0]! },
+        });
+      }
+      expect(latestHostSnapshot!.game!.phase.type).toBe("actions");
+
+      // Trade request from phone with computer players seated: must reply immediately without running AI synchronously.
+      planSpy.mockClear();
+      chooseSpy.mockClear();
+      events.length = 0;
+      phoneConnection.emit("data", {
+        type: "action",
+        requestId: "phone-trade-1",
+        version: latestHostSnapshot!.version,
+        action: { type: "request-trade", receive: resources({ brick: 1 }) },
+      });
+      expect(planSpy).not.toHaveBeenCalled();
+      expect(chooseSpy).not.toHaveBeenCalled();
+      expect(events).toEqual(["send:snapshot", "send:result", "hostView"]);
+      const tradeTimer = [...timers.entries()].find(([, candidate]) => candidate.delay === 450);
+      expect(tradeTimer).toBeDefined();
+      timers.delete(tradeTimer![0]);
+      tradeTimer![1].callback();
+      expect(planSpy).toHaveBeenCalled();
+    } finally {
+      host?.close();
+      chooseSpy.mockRestore();
+      planSpy.mockRestore();
+      schedule.mockRestore();
+      cancel.mockRestore();
+      if (previousLocation) Object.defineProperty(globalThis, "location", previousLocation);
+      else Reflect.deleteProperty(globalThis, "location");
+      mock.module("peerjs", () => ({ default: OriginalPeer }));
+    }
+  });
 });

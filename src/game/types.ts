@@ -240,6 +240,7 @@ export type GameState = {
   startingVolcanoCount?: number;
   revealTornadoLocation?: boolean;
   tornadoTileId?: string | null;
+  tornadoVisitedTileIds?: string[];
   board: Board;
   players: Player[];
   bank: Resources;
