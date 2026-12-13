@@ -1568,6 +1568,31 @@ export function VictoryTargetBadge({ victoryTarget, disabled = false, onChange }
   );
 }
 
+type ConfirmationLayoutMetrics = {
+  mapScale: number;
+  mapOriginHorizontal: number;
+  mapOriginVertical: number;
+  viewportLeft: number;
+  viewportTop: number;
+  viewportClientWidth: number;
+  viewportClientHeight: number;
+  viewportClientLeft: number;
+  viewportClientTop: number;
+  surfaceLeft: number;
+  surfaceTop: number;
+  surfaceClientLeft: number;
+  surfaceClientTop: number;
+  popupWidth: number;
+  popupHeight: number;
+};
+
+const INITIAL_CONFIRMATION_STYLE: CSSProperties = {
+  position: "absolute",
+  left: 0,
+  top: 0,
+  visibility: "hidden",
+};
+
 export const Board = memo(function Board({
   board,
   fogRevealHistory,
@@ -1657,6 +1682,7 @@ export const Board = memo(function Board({
   const theme = useBoardTheme();
   const illustrationId = useId().replace(/:/g, "");
   const terrainIllustrationId = `${illustrationId}-terrain`;
+  const raisedIllustrationId = `${illustrationId}-raised`;
   const effectsIllustrationId = `${illustrationId}-fx`;
   const surfaceReference = useRef<HTMLDivElement>(null);
   const viewportReference = useRef<HTMLDivElement>(null);
@@ -1691,16 +1717,33 @@ export const Board = memo(function Board({
     const nextViewWidth = maxHorizontal * 2;
     const nextViewHeight = maxVertical * 2;
     const nextTilePointsById = new Map<string, string>();
+    const nextTileBoundsById = new Map<string, {
+      minimumHorizontal: number;
+      maximumHorizontal: number;
+      minimumVertical: number;
+      maximumVertical: number;
+    }>();
     for (const tile of board.tiles) {
-      nextTilePointsById.set(
-        tile.id,
-        tile.vertexIds
-          .map((id) => {
-            const vertex = nextVerticesById.get(id)!;
-            return `${vertex.x},${vertex.y}`;
-          })
-          .join(" "),
-      );
+      let minimumHorizontal = Infinity;
+      let maximumHorizontal = -Infinity;
+      let minimumVertical = Infinity;
+      let maximumVertical = -Infinity;
+      const pointStrings: string[] = [];
+      for (const id of tile.vertexIds) {
+        const vertex = nextVerticesById.get(id)!;
+        if (vertex.x < minimumHorizontal) minimumHorizontal = vertex.x;
+        if (vertex.x > maximumHorizontal) maximumHorizontal = vertex.x;
+        if (vertex.y < minimumVertical) minimumVertical = vertex.y;
+        if (vertex.y > maximumVertical) maximumVertical = vertex.y;
+        pointStrings.push(`${vertex.x},${vertex.y}`);
+      }
+      nextTilePointsById.set(tile.id, pointStrings.join(" "));
+      nextTileBoundsById.set(tile.id, {
+        minimumHorizontal,
+        maximumHorizontal,
+        minimumVertical,
+        maximumVertical,
+      });
     }
     const nextEdgeGeometry = board.edges.map((edge) => {
       const start = nextVerticesById.get(edge.vertexIds[0])!;
@@ -1728,6 +1771,7 @@ export const Board = memo(function Board({
       viewWidth: nextViewWidth,
       viewHeight: nextViewHeight,
       tilePointsById: nextTilePointsById,
+      tileBoundsById: nextTileBoundsById,
       edgeGeometry: nextEdgeGeometry,
       coastalEdges: nextCoastalEdges,
       edgeGeometryById: nextEdgeGeometryById,
@@ -1744,6 +1788,7 @@ export const Board = memo(function Board({
     viewWidth,
     viewHeight,
     tilePointsById,
+    tileBoundsById,
     edgeGeometry,
     coastalEdges,
     edgeGeometryById,
@@ -1757,7 +1802,7 @@ export const Board = memo(function Board({
   );
   const localFogRevealHistory = useFogRevealHistory();
   const fogRevealState = fogRevealHistory ?? localFogRevealHistory;
-  const [, setFogRevealRevision] = useState(0);
+  const [fogRevealRevision, setFogRevealRevision] = useState(0);
   const fogReveals = useMemo(() => {
     const { terrains, generations } = fogRevealState.current;
     // A genuine reveal only turns fog tiles into their discovered terrain; any other terrain
@@ -1788,10 +1833,28 @@ export const Board = memo(function Board({
   const legalVertices = useMemo(() => new Set(canSelect ? legalVertexIds : EMPTY_STRING_LIST), [canSelect, legalVertexIds]);
   const legalEdges = useMemo(() => new Set(canSelect ? legalEdgeIds : EMPTY_STRING_LIST), [canSelect, legalEdgeIds]);
   const legalTiles = useMemo(() => new Set(canSelect ? legalTileIds : EMPTY_STRING_LIST), [canSelect, legalTileIds]);
-  const raisedTileIds = useMemo(() => new Set(board.tiles.filter((tile) =>
-    (tile.terrain !== "fog" && tile.number !== null && tile.number === rolledNumber) ||
-    (legalTiles.has(tile.id) && (selectedId === tile.id || focusedId === tile.id)),
-  ).map((tile) => tile.id)), [board.tiles, rolledNumber, legalTiles, selectedId, focusedId]);
+  const rolledRaisedTileIds = useMemo(
+    () => new Set(
+      board.tiles
+        .filter((tile) => tile.terrain !== "fog" && tile.number !== null && tile.number === rolledNumber)
+        .map((tile) => tile.id),
+    ),
+    [board.tiles, rolledNumber],
+  );
+  const raisedTileIds = useMemo(
+    () => new Set(
+      board.tiles
+        .filter((tile) =>
+          rolledRaisedTileIds.has(tile.id) ||
+          (legalTiles.has(tile.id) && (selectedId === tile.id || focusedId === tile.id)),
+        )
+        .map((tile) => tile.id),
+    ),
+    [board.tiles, rolledRaisedTileIds, legalTiles, selectedId, focusedId],
+  );
+  const selectedNonLegalTileId = selectedId && tilesById.has(selectedId) && !legalTiles.has(selectedId)
+    ? selectedId
+    : null;
   const blockedVertices = useMemo(
     () => showBlockedSettlementLocations ? blockedSettlementVertices(board) : EMPTY_STRING_LIST,
     [board, showBlockedSettlementLocations],
@@ -2733,12 +2796,32 @@ export const Board = memo(function Board({
     () => board.tiles.filter((tile) => raisedTileIds.has(tile.id)),
     [board.tiles, raisedTileIds],
   );
-  const renderTerrainHex = (tile: Tile, targetIllustrationId: string, hiddenForRaisedOverlay = false) => {
+  const raisedCropBox = useMemo(() => {
+    if (dynamicTiles.length === 0) return null;
+    const bounds = createCropBounds();
+    for (const tile of dynamicTiles) {
+      const tileBounds = tileBoundsById.get(tile.id)!;
+      expandCropBounds(
+        bounds,
+        tileBounds.minimumHorizontal - 14,
+        tileBounds.minimumVertical - 20,
+        tileBounds.maximumHorizontal + 14,
+        tileBounds.maximumVertical + 24,
+      );
+    }
+    return finalizeCropBounds(bounds, halfWidth, halfHeight);
+  }, [dynamicTiles, tileBoundsById, halfWidth, halfHeight]);
+  const renderTerrainHex = (
+    tile: Tile,
+    targetIllustrationId: string,
+    hiddenForRaisedOverlay = false,
+    raised = false,
+    selectedHighlight = false,
+  ) => {
     const points = tilePointsById.get(tile.id)!;
     const number = tile.terrain === "fog" ? null : tile.number;
     const matchesRoll = !hiddenForRaisedOverlay && number !== null && number === rolledNumber;
     const blocked = !hiddenForRaisedOverlay && matchesRoll && (robberTileId === tile.id || tornadoTileId === tile.id);
-    const raised = !hiddenForRaisedOverlay && raisedTileIds.has(tile.id);
     const peekingThisTile = peekedTileId === tile.id && hiddenNumberIds.has(tile.id);
     const fogRevealGeneration = fogReveals.generations.get(tile.id);
     const rawVeilKey = fogRevealGeneration === undefined
@@ -2776,7 +2859,7 @@ export const Board = memo(function Board({
         tornadoLandingDelayStyle={hexShake || hexTintAnimating ? tornadoLandingDelayStyle : undefined}
         robberHere={tile.terrain !== "fog" && robberTileId === tile.id}
         tornadoHere={(revealTornadoInFog || tile.terrain !== "fog") && tornadoTileId === tile.id}
-        selectedHighlight={selectedId === tile.id && !legalTiles.has(tile.id)}
+        selectedHighlight={selectedHighlight}
         blockedShake={!hiddenForRaisedOverlay && blocked && blockedRollActive}
         illustrationId={targetIllustrationId}
         tornadoShakeKey={tornadoShakeKey}
@@ -3171,8 +3254,30 @@ export const Board = memo(function Board({
   const selectedIdReference = useRef(selectedId);
   selectedIdReference.current = selectedId;
   const appliedPopupMaxHeightReference = useRef<string | null>(null);
+  const viewWidthReference = useRef(viewWidth);
+  viewWidthReference.current = viewWidth;
+  const viewHeightReference = useRef(viewHeight);
+  viewHeightReference.current = viewHeight;
+  const halfWidthReference = useRef(halfWidth);
+  halfWidthReference.current = halfWidth;
+  const halfHeightReference = useRef(halfHeight);
+  halfHeightReference.current = halfHeight;
+  const tileBoundsByIdReference = useRef(tileBoundsById);
+  tileBoundsByIdReference.current = tileBoundsById;
+  const edgeGeometryByIdReference = useRef(edgeGeometryById);
+  edgeGeometryByIdReference.current = edgeGeometryById;
+  const verticesByIdReference = useRef(verticesById);
+  verticesByIdReference.current = verticesById;
+  const legalEdgeRadiiReference = useRef(legalEdgeRadii);
+  legalEdgeRadiiReference.current = legalEdgeRadii;
+  const legalVertexRadiiReference = useRef(legalVertexRadii);
+  legalVertexRadiiReference.current = legalVertexRadii;
+  const hitRadiusReference = useRef(hitRadius);
+  hitRadiusReference.current = hitRadius;
+  const confirmationLayoutCacheReference = useRef<ConfirmationLayoutMetrics | null>(null);
+  const confirmationLayoutSignatureReference = useRef<string | null>(null);
 
-  const positionConfirmation = useCallback(() => {
+  const positionConfirmation = useCallback((forceMeasure = false) => {
     const surface = surfaceReference.current;
     const viewport = viewportReference.current;
     const map = mapReference.current;
@@ -3180,48 +3285,116 @@ export const Board = memo(function Board({
     const activePoint = selectedPointReference.current;
     if (!activePoint || !surface || !viewport || !map || !popup) return;
 
-    const transformation = map.getScreenCTM();
-    const viewportClientWidth = viewport.clientWidth;
-    const viewportClientHeight = viewport.clientHeight;
-    if (!transformation || !viewportClientWidth || !viewportClientHeight) {
-      popup.style.visibility = "hidden";
-      return;
+    let metrics = forceMeasure ? null : confirmationLayoutCacheReference.current;
+    if (!metrics) {
+      const viewportClientWidth = viewport.clientWidth;
+      const viewportClientHeight = viewport.clientHeight;
+      const mapRect = map.getBoundingClientRect();
+      const currentViewWidth = viewWidthReference.current;
+      const currentViewHeight = viewHeightReference.current;
+      if (!viewportClientWidth || !viewportClientHeight || mapRect.width <= 0 || mapRect.height <= 0 || currentViewWidth <= 0 || currentViewHeight <= 0) {
+        confirmationLayoutCacheReference.current = null;
+        popup.style.visibility = "hidden";
+        return;
+      }
+      const nextMaxHeight = `${Math.max(0, viewportClientHeight - 16)}px`;
+      if (appliedPopupMaxHeightReference.current !== nextMaxHeight) {
+        popup.style.maxHeight = nextMaxHeight;
+        appliedPopupMaxHeightReference.current = nextMaxHeight;
+      }
+      const viewportRect = viewport.getBoundingClientRect();
+      const surfaceRect = surface.getBoundingClientRect();
+      const popupRect = popup.getBoundingClientRect();
+      const mapScale = Math.min(mapRect.width / currentViewWidth, mapRect.height / currentViewHeight);
+      const mapOriginHorizontal = mapRect.left + (mapRect.width - currentViewWidth * mapScale) / 2 + halfWidthReference.current * mapScale;
+      const mapOriginVertical = mapRect.top + (mapRect.height - currentViewHeight * mapScale) / 2 + halfHeightReference.current * mapScale;
+      metrics = {
+        mapScale,
+        mapOriginHorizontal,
+        mapOriginVertical,
+        viewportLeft: viewportRect.left,
+        viewportTop: viewportRect.top,
+        viewportClientWidth,
+        viewportClientHeight,
+        viewportClientLeft: viewport.clientLeft,
+        viewportClientTop: viewport.clientTop,
+        surfaceLeft: surfaceRect.left,
+        surfaceTop: surfaceRect.top,
+        surfaceClientLeft: surface.clientLeft,
+        surfaceClientTop: surface.clientTop,
+        popupWidth: popupRect.width,
+        popupHeight: popupRect.height,
+      };
+      confirmationLayoutCacheReference.current = metrics;
     }
-    const nextMaxHeight = `${Math.max(0, viewportClientHeight - 16)}px`;
-    if (appliedPopupMaxHeightReference.current !== nextMaxHeight) {
-      popup.style.maxHeight = nextMaxHeight;
-      appliedPopupMaxHeightReference.current = nextMaxHeight;
+
+    const selectionKey = selectedIdReference.current ?? null;
+    const anchorHorizontal = activePoint.x * metrics.mapScale + metrics.mapOriginHorizontal;
+    const anchorVertical = activePoint.y * metrics.mapScale + metrics.mapOriginVertical;
+    let targetLeft = anchorHorizontal;
+    let targetRight = anchorHorizontal;
+    let targetTop = anchorVertical;
+    let targetBottom = anchorVertical;
+
+    if (selectionKey) {
+      const selectedTileBounds = tileBoundsByIdReference.current.get(selectionKey);
+      if (selectedTileBounds) {
+        targetLeft = selectedTileBounds.minimumHorizontal * metrics.mapScale + metrics.mapOriginHorizontal;
+        targetRight = selectedTileBounds.maximumHorizontal * metrics.mapScale + metrics.mapOriginHorizontal;
+        targetTop = selectedTileBounds.minimumVertical * metrics.mapScale + metrics.mapOriginVertical;
+        targetBottom = selectedTileBounds.maximumVertical * metrics.mapScale + metrics.mapOriginVertical;
+      } else {
+        const selectedEdge = edgeGeometryByIdReference.current.get(selectionKey);
+        if (selectedEdge) {
+          const radius = legalEdgeRadiiReference.current.get(selectionKey) ?? hitRadiusReference.current;
+          const startHorizontal = selectedEdge.start.x * 0.85 + selectedEdge.end.x * 0.15;
+          const startVertical = selectedEdge.start.y * 0.85 + selectedEdge.end.y * 0.15;
+          const endHorizontal = selectedEdge.start.x * 0.15 + selectedEdge.end.x * 0.85;
+          const endVertical = selectedEdge.start.y * 0.15 + selectedEdge.end.y * 0.85;
+          const minimumHorizontal = Math.min(selectedEdge.x - radius, startHorizontal - 6, endHorizontal - 6);
+          const maximumHorizontal = Math.max(selectedEdge.x + radius, startHorizontal + 6, endHorizontal + 6);
+          const minimumVertical = Math.min(selectedEdge.y - radius, startVertical - 6, endVertical - 6);
+          const maximumVertical = Math.max(selectedEdge.y + radius, startVertical + 6, endVertical + 6);
+          targetLeft = minimumHorizontal * metrics.mapScale + metrics.mapOriginHorizontal;
+          targetRight = maximumHorizontal * metrics.mapScale + metrics.mapOriginHorizontal;
+          targetTop = minimumVertical * metrics.mapScale + metrics.mapOriginVertical;
+          targetBottom = maximumVertical * metrics.mapScale + metrics.mapOriginVertical;
+        } else {
+          const selectedVertex = verticesByIdReference.current.get(selectionKey);
+          if (selectedVertex) {
+            const baseRadius = legalVertexRadiiReference.current.get(selectionKey) ?? hitRadiusReference.current;
+            const extent = Math.max(baseRadius, (selectedVertex.building ? 24 : 17.5) + 1.6);
+            targetLeft = (selectedVertex.x - extent) * metrics.mapScale + metrics.mapOriginHorizontal;
+            targetRight = (selectedVertex.x + extent) * metrics.mapScale + metrics.mapOriginHorizontal;
+            targetTop = (selectedVertex.y - extent) * metrics.mapScale + metrics.mapOriginVertical;
+            targetBottom = (selectedVertex.y + extent) * metrics.mapScale + metrics.mapOriginVertical;
+          }
+        }
+      }
     }
-    const pressedTarget = map.querySelector<SVGGElement>('[role="button"][aria-pressed="true"]');
-    const anchor = new DOMPoint(activePoint.x, activePoint.y).matrixTransform(transformation);
-    const viewportBounds = viewport.getBoundingClientRect();
-    const surfaceBounds = surface.getBoundingClientRect();
-    const popupBounds = popup.getBoundingClientRect();
-    const targetBounds = pressedTarget?.getBoundingClientRect() ?? {
-      left: anchor.x, right: anchor.x, top: anchor.y, bottom: anchor.y,
-    };
-    const minimumLeft = viewportBounds.left + viewport.clientLeft + 8;
-    const minimumTop = viewportBounds.top + viewport.clientTop + 8;
-    const maximumLeft = Math.max(minimumLeft, minimumLeft + viewportClientWidth - 16 - popupBounds.width);
-    const maximumTop = Math.max(minimumTop, minimumTop + viewportClientHeight - 16 - popupBounds.height);
-    const below = targetBounds.bottom + 12;
-    const above = targetBounds.top - 12 - popupBounds.height;
-    let left = anchor.x - popupBounds.width / 2;
+
+    const minimumLeft = metrics.viewportLeft + metrics.viewportClientLeft + 8;
+    const minimumTop = metrics.viewportTop + metrics.viewportClientTop + 8;
+    const maximumLeft = Math.max(minimumLeft, minimumLeft + metrics.viewportClientWidth - 16 - metrics.popupWidth);
+    const maximumTop = Math.max(minimumTop, minimumTop + metrics.viewportClientHeight - 16 - metrics.popupHeight);
+    const below = targetBottom + 12;
+    const above = targetTop - 12 - metrics.popupHeight;
+    let left = anchorHorizontal - metrics.popupWidth / 2;
     let top = below;
     if (below > maximumTop) {
       if (above >= minimumTop) top = above;
-      else if (targetBounds.right + 12 <= maximumLeft) {
-        left = targetBounds.right + 12;
-        top = anchor.y - popupBounds.height / 2;
-      } else if (targetBounds.left - 12 - popupBounds.width >= minimumLeft) {
-        left = targetBounds.left - 12 - popupBounds.width;
-        top = anchor.y - popupBounds.height / 2;
+      else if (targetRight + 12 <= maximumLeft) {
+        left = targetRight + 12;
+        top = anchorVertical - metrics.popupHeight / 2;
+      } else if (targetLeft - 12 - metrics.popupWidth >= minimumLeft) {
+        left = targetLeft - 12 - metrics.popupWidth;
+        top = anchorVertical - metrics.popupHeight / 2;
       } else if (minimumTop - above < below - maximumTop) top = above;
     }
-    popup.style.left = `${Math.max(minimumLeft, Math.min(maximumLeft, left)) - surfaceBounds.left - surface.clientLeft}px`;
-    popup.style.top = `${Math.max(minimumTop, Math.min(maximumTop, top)) - surfaceBounds.top - surface.clientTop}px`;
+    const resolvedLeft = Math.max(minimumLeft, Math.min(maximumLeft, left)) - metrics.surfaceLeft - metrics.surfaceClientLeft;
+    const resolvedTop = Math.max(minimumTop, Math.min(maximumTop, top)) - metrics.surfaceTop - metrics.surfaceClientTop;
+    popup.style.transform = `translate3d(${resolvedLeft}px, ${resolvedTop}px, 0)`;
     popup.style.visibility = "visible";
-    const selectionKey = selectedIdReference.current ?? null;
     if (focusedConfirmationSelectionReference.current !== selectionKey) {
       focusedConfirmationSelectionReference.current = selectionKey;
       confirmButtonReference.current?.focus({ preventScroll: true });
@@ -3234,15 +3407,18 @@ export const Board = memo(function Board({
     const popup = confirmationReference.current;
     if (!hasConfirmation || !viewport || !map || !popup) {
       appliedPopupMaxHeightReference.current = null;
+      confirmationLayoutCacheReference.current = null;
+      confirmationLayoutSignatureReference.current = null;
       return;
     }
 
     let pendingFrame: number | null = null;
     const schedulePositionConfirmation = () => {
+      confirmationLayoutCacheReference.current = null;
       if (pendingFrame !== null) return;
       pendingFrame = window.requestAnimationFrame(() => {
         pendingFrame = null;
-        positionConfirmation();
+        positionConfirmation(true);
       });
     };
 
@@ -3251,20 +3427,30 @@ export const Board = memo(function Board({
     observer.observe(map);
     observer.observe(popup);
     viewport.addEventListener("scroll", schedulePositionConfirmation, { passive: true });
+    window.addEventListener("scroll", schedulePositionConfirmation, { passive: true });
     return () => {
       if (pendingFrame !== null) window.cancelAnimationFrame(pendingFrame);
       observer.disconnect();
       viewport.removeEventListener("scroll", schedulePositionConfirmation);
+      window.removeEventListener("scroll", schedulePositionConfirmation);
     };
   }, [hasConfirmation, positionConfirmation]);
+
+  const confirmationLayoutSignature = hasConfirmation && confirmation
+    ? `${zoom}:${viewportSize.width}:${viewportSize.height}:${viewWidth}:${viewHeight}:${confirmation.player?.name ?? ""}:${confirmation.title}:${confirmation.choices?.map((choice) => choice.label).join("|") ?? ""}`
+    : null;
 
   useLayoutEffect(() => {
     if (!hasConfirmation || !selectedPoint) {
       focusedConfirmationSelectionReference.current = null;
+      confirmationLayoutCacheReference.current = null;
+      confirmationLayoutSignatureReference.current = null;
       return;
     }
-    positionConfirmation();
-  }, [hasConfirmation, selectedId, selectedPoint, selectedPoint?.x, selectedPoint?.y, zoom, viewportSize.width, viewportSize.height, positionConfirmation]);
+    const layoutChanged = confirmationLayoutSignatureReference.current !== confirmationLayoutSignature;
+    confirmationLayoutSignatureReference.current = confirmationLayoutSignature;
+    positionConfirmation(layoutChanged);
+  }, [hasConfirmation, selectedId, selectedPoint, selectedPoint?.x, selectedPoint?.y, confirmationLayoutSignature, positionConfirmation]);
 
   function cancelConfirmation() {
     const target = mapReference.current?.querySelector<SVGGElement>('[role="button"][aria-pressed="true"]');
@@ -3356,6 +3542,216 @@ export const Board = memo(function Board({
     };
   }
 
+  const staticTerrainLayer = useMemo(() => (
+    <div className="board-terrain-layer">
+      <svg
+        viewBox={`${-halfWidth} ${-halfHeight} ${viewWidth} ${viewHeight}`}
+        className="block h-full w-full select-none"
+        fontFamily="ui-sans-serif, system-ui, sans-serif"
+      >
+        <defs>
+          <BoardSharedTerrainDefinitions idPrefix={terrainIllustrationId} theme={theme} includeSeaGradient />
+        </defs>
+
+        <g aria-hidden="true">
+          {!fillBoardWithWater && (
+            <>
+              <path
+                d="M-302-159C-273-260-165-318-40-315C95-340 245-274 296-169C350-67 332 92 267 195C198 291 72 322-42 309C-169 321-286 244-315 129C-345 26-341-54-302-159Z"
+                transform={`scale(${(halfWidth * 1.045) / 355} ${(halfHeight * 1.045) / 337})`}
+                fill={`url(#${terrainIllustrationId}-sea)`}
+              />
+              <path
+                d="M-302-159C-273-260-165-318-40-315C95-340 245-274 296-169C350-67 332 92 267 195C198 291 72 322-42 309C-169 321-286 244-315 129C-345 26-341-54-302-159Z"
+                transform={`scale(${(halfWidth * 0.995) / 355} ${(halfHeight * 0.995) / 337})`}
+                fill="none"
+                stroke="#ffffff"
+                strokeOpacity="0.24"
+                strokeWidth="1.2"
+              />
+              <ellipse
+                rx={halfWidth - 20}
+                ry={halfHeight - 19}
+                fill="none"
+                stroke="#86aca1"
+                strokeWidth="0.8"
+                strokeDasharray="2 7"
+                opacity="0.45"
+              />
+            </>
+          )}
+          <path
+            d="M-287-103q8-5 16 0t16 0M-306-88q8-5 16 0t16 0M240 134q8-5 16 0t16 0M250 148q8-5 16 0t16 0M-189 250q8-5 16 0t16 0M95-279q8-5 16 0t16 0M108-265q8-5 16 0t16 0"
+            fill="none"
+            stroke="#6e9c91"
+            strokeWidth="1.4"
+            strokeLinecap="round"
+            opacity="0.48"
+          />
+          <g
+            transform={`translate(${halfWidth - 52} ${-halfHeight + 52})`}
+            fill="none"
+            stroke="#7a9385"
+            opacity="0.72"
+          >
+            <circle r="18" strokeWidth="0.7" />
+            <circle r="13" strokeWidth="0.45" strokeDasharray="1.5 2.5" opacity="0.65" />
+            <path d="M0-24V24M-24 0H24" strokeWidth="0.7" />
+            <path
+              d="M0-17 3.8 0 0 17-3.8 0Z"
+              fill="#7a9385"
+              strokeWidth="0.8"
+            />
+            <path d="M0-17 3.8 0H0Z" fill="#fffdf6" fillOpacity="0.55" stroke="none" />
+            <text
+              y="-29"
+              textAnchor="middle"
+              fill="#678172"
+              stroke="none"
+              fontSize="8.5"
+              fontWeight="700"
+              letterSpacing="2"
+            >
+              {translateText("N")}
+            </text>
+          </g>
+          <g
+            stroke="#ffffff"
+            strokeOpacity="0.32"
+            strokeWidth="23"
+            strokeLinecap="round"
+          >
+            {coastalEdges.map(({ edge, start, end }) => (
+              <line
+                key={`foam-${edge.id}`}
+                x1={start.x}
+                y1={start.y}
+                x2={end.x}
+                y2={end.y}
+              />
+            ))}
+          </g>
+          <g
+            transform="translate(0 4)"
+            stroke="#294f46"
+            strokeOpacity="0.18"
+            strokeWidth="15.5"
+            strokeLinecap="round"
+          >
+            {coastalEdges.map(({ edge, start, end }) => (
+              <line
+                key={`coast-shadow-${edge.id}`}
+                x1={start.x}
+                y1={start.y}
+                x2={end.x}
+                y2={end.y}
+              />
+            ))}
+          </g>
+          <g
+            stroke={theme.coast}
+            strokeWidth="13.5"
+            strokeLinecap="round"
+          >
+            {coastalEdges.map(({ edge, start, end }) => (
+              <line
+                key={edge.id}
+                x1={start.x}
+                y1={start.y}
+                x2={end.x}
+                y2={end.y}
+              />
+            ))}
+          </g>
+        </g>
+
+        {board.tiles.map((tile) =>
+          renderTerrainHex(
+            tile,
+            terrainIllustrationId,
+            rolledRaisedTileIds.has(tile.id),
+            false,
+            selectedNonLegalTileId === tile.id,
+          ),
+        )}
+
+        <g
+          aria-hidden="true"
+          stroke="#b8a777"
+          strokeWidth="1.2"
+          strokeLinecap="round"
+          opacity="0.75"
+        >
+          {coastalEdges.map(({ edge, start, end }) => (
+            <line
+              key={edge.id}
+              x1={start.x}
+              y1={start.y}
+              x2={end.x}
+              y2={end.y}
+            />
+          ))}
+        </g>
+
+        {legalTiles.size > 0 && (
+          <g aria-hidden="true" pointerEvents="none">
+            {board.tiles
+              .filter((tile) => legalTiles.has(tile.id))
+              .map((tile) => (
+                <polygon
+                  key={tile.id}
+                  points={tilePointsById.get(tile.id)!}
+                  fill={tileSelectionMode === "volcano-gold" ? "#fff2b3" : "transparent"}
+                  fillOpacity={tileSelectionMode === "volcano-gold" ? "0.1" : "1"}
+                  stroke={tileSelectionMode === "volcano-gold" ? "#f2c249" : "#fff4d4"}
+                  strokeWidth="2.5"
+                  strokeDasharray="5 5"
+                  strokeLinejoin="round"
+                />
+              ))}
+          </g>
+        )}
+      </svg>
+    </div>
+  ), [
+    selectedNonLegalTileId,
+    rolledRaisedTileIds,
+    legalTiles,
+    tileSelectionMode,
+    board.tiles,
+    theme,
+    language,
+    translateText,
+    fillBoardWithWater,
+    terrainIllustrationId,
+    halfWidth,
+    halfHeight,
+    viewWidth,
+    viewHeight,
+    coastalEdges,
+    tilePointsById,
+    tileDescriptionsById,
+    rolledNumber,
+    robberTileId,
+    tornadoTileId,
+    revealTornadoInFog,
+    peekedTileId,
+    hiddenNumberIds,
+    fogReveals,
+    fogRevealRevision,
+    boardMotion,
+    tornadoShakeActive,
+    tornadoTintActive,
+    tornadoLanding,
+    tornadoLandingDelayStyle,
+    blockedRollActive,
+    isMotionActive,
+    tornadoShakeKey,
+    tornadoTintKey,
+    completeMotionKey,
+    handleFogLiftComplete,
+  ]);
+
   return (
     <div
       ref={surfaceReference}
@@ -3443,148 +3839,51 @@ export const Board = memo(function Board({
             aspectRatio: fit ? undefined : `${viewWidth} / ${viewHeight}`,
           }}
         >
-          <div className="board-terrain-layer">
-            <svg
-              viewBox={`${-halfWidth} ${-halfHeight} ${viewWidth} ${viewHeight}`}
-              className="block h-full w-full select-none"
-              fontFamily="ui-sans-serif, system-ui, sans-serif"
-            >
-              <defs>
-                <BoardSharedTerrainDefinitions idPrefix={terrainIllustrationId} theme={theme} includeSeaGradient />
-              </defs>
-
-              <g aria-hidden="true">
-                {!fillBoardWithWater && (
-                  <>
-                    <path
-                      d="M-302-159C-273-260-165-318-40-315C95-340 245-274 296-169C350-67 332 92 267 195C198 291 72 322-42 309C-169 321-286 244-315 129C-345 26-341-54-302-159Z"
-                      transform={`scale(${(halfWidth * 1.045) / 355} ${(halfHeight * 1.045) / 337})`}
-                      fill={`url(#${terrainIllustrationId}-sea)`}
-                    />
-                    <path
-                      d="M-302-159C-273-260-165-318-40-315C95-340 245-274 296-169C350-67 332 92 267 195C198 291 72 322-42 309C-169 321-286 244-315 129C-345 26-341-54-302-159Z"
-                      transform={`scale(${(halfWidth * 0.995) / 355} ${(halfHeight * 0.995) / 337})`}
-                      fill="none"
-                      stroke="#ffffff"
-                      strokeOpacity="0.24"
-                      strokeWidth="1.2"
-                    />
-                    <ellipse
-                      rx={halfWidth - 20}
-                      ry={halfHeight - 19}
-                      fill="none"
-                      stroke="#86aca1"
-                      strokeWidth="0.8"
-                      strokeDasharray="2 7"
-                      opacity="0.45"
-                    />
-                  </>
-                )}
-                <path
-                  d="M-287-103q8-5 16 0t16 0M-306-88q8-5 16 0t16 0M240 134q8-5 16 0t16 0M250 148q8-5 16 0t16 0M-189 250q8-5 16 0t16 0M95-279q8-5 16 0t16 0M108-265q8-5 16 0t16 0"
-                  fill="none"
-                  stroke="#6e9c91"
-                  strokeWidth="1.4"
-                  strokeLinecap="round"
-                  opacity="0.48"
-                />
-                <g
-                  transform={`translate(${halfWidth - 52} ${-halfHeight + 52})`}
-                  fill="none"
-                  stroke="#7a9385"
-                  opacity="0.72"
-                >
-                  <circle r="18" strokeWidth="0.7" />
-                  <circle r="13" strokeWidth="0.45" strokeDasharray="1.5 2.5" opacity="0.65" />
-                  <path d="M0-24V24M-24 0H24" strokeWidth="0.7" />
-                  <path
-                    d="M0-17 3.8 0 0 17-3.8 0Z"
-                    fill="#7a9385"
-                    strokeWidth="0.8"
-                  />
-                  <path d="M0-17 3.8 0H0Z" fill="#fffdf6" fillOpacity="0.55" stroke="none" />
-                  <text
-                    y="-29"
-                    textAnchor="middle"
-                    fill="#678172"
-                    stroke="none"
-                    fontSize="8.5"
-                    fontWeight="700"
-                    letterSpacing="2"
+          {staticTerrainLayer}
+          <div className="board-raised-layer">
+            {raisedCropBox && (
+              <div className="board-fx-frame">
+                <div className="board-fx-viewport" style={fxViewportStyle}>
+                  <svg
+                    className="board-fx-crop"
+                    viewBox={`${raisedCropBox.x} ${raisedCropBox.y} ${raisedCropBox.width} ${raisedCropBox.height}`}
+                    style={cropOverlayStyle(raisedCropBox, halfWidth, halfHeight, viewWidth, viewHeight)}
+                    fontFamily="ui-sans-serif, system-ui, sans-serif"
                   >
-                    {translateText("N")}
-                  </text>
-                </g>
-                <g
-                  stroke="#ffffff"
-                  strokeOpacity="0.32"
-                  strokeWidth="23"
-                  strokeLinecap="round"
-                >
-                  {coastalEdges.map(({ edge, start, end }) => (
-                    <line
-                      key={`foam-${edge.id}`}
-                      x1={start.x}
-                      y1={start.y}
-                      x2={end.x}
-                      y2={end.y}
-                    />
-                  ))}
-                </g>
-                <g
-                  transform="translate(0 4)"
-                  stroke="#294f46"
-                  strokeOpacity="0.18"
-                  strokeWidth="15.5"
-                  strokeLinecap="round"
-                >
-                  {coastalEdges.map(({ edge, start, end }) => (
-                    <line
-                      key={`coast-shadow-${edge.id}`}
-                      x1={start.x}
-                      y1={start.y}
-                      x2={end.x}
-                      y2={end.y}
-                    />
-                  ))}
-                </g>
-                <g
-                  stroke={theme.coast}
-                  strokeWidth="13.5"
-                  strokeLinecap="round"
-                >
-                  {coastalEdges.map(({ edge, start, end }) => (
-                    <line
-                      key={edge.id}
-                      x1={start.x}
-                      y1={start.y}
-                      x2={end.x}
-                      y2={end.y}
-                    />
-                  ))}
-                </g>
-              </g>
-
-              {board.tiles.map((tile) => renderTerrainHex(tile, terrainIllustrationId, raisedTileIds.has(tile.id)))}
-
-              <g
-                aria-hidden="true"
-                stroke="#b8a777"
-                strokeWidth="1.2"
-                strokeLinecap="round"
-                opacity="0.75"
-              >
-                {coastalEdges.map(({ edge, start, end }) => (
-                  <line
-                    key={edge.id}
-                    x1={start.x}
-                    y1={start.y}
-                    x2={end.x}
-                    y2={end.y}
-                  />
-                ))}
-              </g>
-            </svg>
+                    <defs>
+                      <BoardSharedTerrainDefinitions idPrefix={raisedIllustrationId} theme={theme} />
+                    </defs>
+                    {dynamicTiles.map((tile) => renderTerrainHex(tile, raisedIllustrationId, false, true, false))}
+                    {dynamicTiles
+                      .filter((tile) => legalTiles.has(tile.id) && (selectedId === tile.id || focusedId === tile.id))
+                      .map((tile) => {
+                        const points = tilePointsById.get(tile.id)!;
+                        return (
+                          <g key={`raised-highlight-${tile.id}`} pointerEvents="none">
+                            <polygon
+                              points={points}
+                              transform={`translate(0 ${-tileElevation})`}
+                              fill={tileSelectionMode === "volcano-gold" ? "#ffe375" : "#fff5cb"}
+                              fillOpacity={tileSelectionMode === "volcano-gold" ? "0.28" : "0.2"}
+                              stroke={tileSelectionMode === "volcano-gold" ? "#7a520d" : "#553e20"}
+                              strokeWidth="5"
+                              strokeLinejoin="round"
+                            />
+                            <polygon
+                              points={points}
+                              transform={`translate(0 ${-tileElevation})`}
+                              fill="none"
+                              stroke="#fff5d8"
+                              strokeWidth="1"
+                              strokeLinejoin="round"
+                            />
+                          </g>
+                        );
+                      })}
+                  </svg>
+                </div>
+              </div>
+            )}
           </div>
           <svg
             ref={mapReference}
@@ -3638,8 +3937,7 @@ export const Board = memo(function Board({
               </clipPath>
             </defs>
 
-            {/* Paint raised terrain last, beneath pieces and fixed interaction targets. */}
-            {dynamicTiles.map((tile) => renderTerrainHex(tile, illustrationId))}
+            {/* Pieces, coastal harbors, and interaction targets paint above static and raised terrain. */}
 
             {visiblePortAnchors.map(({ port, anchor }) => {
               const { x, y, portX, portY } = anchor;
@@ -3806,8 +4104,6 @@ export const Board = memo(function Board({
             {board.tiles
               .filter((tile) => legalTiles.has(tile.id))
               .map((tile) => {
-                const highlighted =
-                  selectedId === tile.id || focusedId === tile.id;
                 const points = tilePointsById.get(tile.id)!;
                 return (
                   <g
@@ -3827,28 +4123,6 @@ export const Board = memo(function Board({
                     )}
                   >
                     <polygon points={points} fill="transparent" />
-                    <polygon
-                      points={points}
-                      transform={raisedTileIds.has(tile.id) ? `translate(0 ${-tileElevation})` : undefined}
-                      fill={tileSelectionMode === "volcano-gold" ? (highlighted ? "#ffe375" : "#fff2b3") : highlighted ? "#fff5cb" : "transparent"}
-                      fillOpacity={tileSelectionMode === "volcano-gold" ? (highlighted ? "0.28" : "0.1") : highlighted ? "0.2" : "1"}
-                      stroke={tileSelectionMode === "volcano-gold" ? (highlighted ? "#7a520d" : "#f2c249") : (highlighted ? "#553e20" : "#fff4d4")}
-                      strokeWidth={highlighted ? "5" : "2.5"}
-                      strokeDasharray={highlighted ? undefined : "5 5"}
-                      strokeLinejoin="round"
-                      pointerEvents="none"
-                    />
-                    {highlighted && (
-                      <polygon
-                        points={points}
-                        transform={`translate(0 ${-tileElevation})`}
-                        fill="none"
-                        stroke="#fff5d8"
-                        strokeWidth="1"
-                        strokeLinejoin="round"
-                        pointerEvents="none"
-                      />
-                    )}
                   </g>
                 );
               })}
@@ -5272,7 +5546,7 @@ export const Board = memo(function Board({
           aria-label={translateText("Placement confirmation")}
           data-selection-id={selectedId}
           className="placement-confirmation"
-          style={{ position: "absolute", left: 0, top: 0, visibility: "hidden" }}
+          style={INITIAL_CONFIRMATION_STYLE}
         >
           {confirmation.player && (
             <p className="placement-confirmation-player">

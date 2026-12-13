@@ -1567,6 +1567,7 @@
   background: #fffaf0;
   box-shadow: 0 5px 20px #253b3633;
   overflow: auto;
+  will-change: transform, opacity;
   animation: board-confirmation-fade 140ms ease-out both;
 }
 
@@ -3256,9 +3257,19 @@
   contain: layout style paint;
 }
 
+.board-raised-layer {
+  position: absolute;
+  inset: 0;
+  padding-bottom: inherit;
+  pointer-events: none;
+  z-index: 1;
+}
+
 .board-map > svg {
   position: relative;
-  z-index: 1;
+  z-index: 2;
+  will-change: transform;
+  transform: translateZ(0);
   contain: layout style paint;
 }
 
@@ -3267,7 +3278,7 @@
   inset: 0;
   padding-bottom: inherit;
   pointer-events: none;
-  z-index: 2;
+  z-index: 3;
 }
 
 .board-fx-frame {
