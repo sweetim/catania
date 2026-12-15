@@ -1732,6 +1732,9 @@ describe("untrusted multiplayer protocol", () => {
     expect(() => parseClientMessage({ ...valid, playerId: "player-1" })).toThrow();
     expect(() => parseClientMessage({ type: "join", secret, name: "Ada", metadata: { secret } })).toThrow();
     expect(() => parseClientMessage({ type: "join", secret, name: "Ada", credential: null })).toThrow();
+    expect(parseClientMessage({ type: "sync" })).toEqual({ type: "sync" });
+    expect(() => parseClientMessage({ type: "sync", extra: true })).toThrow();
+    expect(() => parseClientMessage({ type: "sync", requestId: "request", version: 0 })).toThrow();
   });
 
   test("action commands accept one well-formed trade identity and reject forged or malformed ones", () => {
@@ -2630,6 +2633,272 @@ describe("multiplayer board theme sync", () => {
       if (previousLocation) Object.defineProperty(globalThis, "location", previousLocation);
       else Reflect.deleteProperty(globalThis, "location");
       mock.module("peerjs", () => ({ default: OriginalPeer }));
+    }
+  });
+});
+
+describe("guest visibility-resume snapshot resync", () => {
+  async function setupResyncHarness() {
+    const OriginalPeer = (await import("peerjs")).default;
+    type Timer = ReturnType<typeof setTimeout>;
+    const timers = new Map<Timer, { callback: () => void; delay: number }>();
+    let timerNumber = 0;
+    const schedule = spyOn(globalThis, "setTimeout").mockImplementation(((callback: () => void, delay: number) => {
+      const timer = ++timerNumber as unknown as Timer;
+      timers.set(timer, { callback, delay });
+      return timer;
+    }) as typeof setTimeout);
+    const cancel = spyOn(globalThis, "clearTimeout").mockImplementation(timer => { timers.delete(timer as Timer); });
+
+    class TestConnection extends EventEmitter {
+      open = true;
+      serialization = "binary";
+      peerConnection = { iceConnectionState: "connected", iceGatheringState: "complete", remoteDescription: null };
+      messages: unknown[] = [];
+      onSend?: (message: unknown) => boolean;
+      send = mock((message: unknown) => {
+        this.messages.push(message);
+        if (this.onSend && !this.onSend(message)) return;
+      });
+      close() { this.open = false; }
+    }
+
+    const peers: TestPeer[] = [];
+    class TestPeer extends EventEmitter {
+      open = true;
+      destroyed = false;
+      disconnected = false;
+      connections: TestConnection[] = [];
+      constructor() { super(); peers.push(this); }
+      connect() {
+        const connection = new TestConnection();
+        connection.open = false;
+        this.connections.push(connection);
+        return connection;
+      }
+      disconnect() { this.disconnected = true; this.open = false; }
+      reconnect() { this.disconnected = false; this.open = true; this.emit("open"); }
+      destroy() { this.destroyed = true; this.open = false; }
+    }
+
+    const previousLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
+    const previousStorage = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+    const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+    const previousDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+    const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    const storage = new Map<string, string>();
+    const windowTarget = new EventTarget();
+    const documentTarget = new EventTarget() as EventTarget & { visibilityState: string };
+    documentTarget.visibilityState = "visible";
+    let online = true;
+
+    Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "https://catania.test", pathname: "/" } });
+    Object.defineProperty(globalThis, "sessionStorage", {
+      configurable: true,
+      value: {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => { storage.set(key, value); },
+        removeItem: (key: string) => { storage.delete(key); },
+      },
+    });
+    Object.defineProperty(globalThis, "window", { configurable: true, value: windowTarget });
+    Object.defineProperty(globalThis, "document", { configurable: true, value: documentTarget });
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: { get onLine() { return online; } } });
+
+    mock.module("peerjs", () => ({ default: TestPeer }));
+    const { hostSession, joinSession } = await import("../../src/multiplayer/session");
+
+    const hostViews: SessionView[] = [];
+    const guestViews: SessionView[] = [];
+    const host = hostSession(view => hostViews.push(view));
+    const hostPeer = peers[0]!;
+    hostPeer.emit("open");
+    const invitation = parseInvitationUrl(hostViews.at(-1)!.invitationUrl!)!;
+    const guest = joinSession(invitation, "Ada", view => guestViews.push(view));
+    const guestPeer = peers[1]!;
+    guestPeer.emit("open");
+
+    const clientConnection = guestPeer.connections[0]!;
+    const serverConnection = new TestConnection();
+    let deliverServerMessages = true;
+    let deliverClientMessages = true;
+    serverConnection.onSend = message => {
+      if (deliverServerMessages) clientConnection.emit("data", message);
+      return true;
+    };
+    clientConnection.onSend = message => {
+      if (deliverClientMessages) serverConnection.emit("data", message);
+      return true;
+    };
+    hostPeer.emit("connection", serverConnection);
+    clientConnection.open = true;
+    clientConnection.emit("open");
+    host.admit(hostViews.at(-1)!.snapshot!.pendingPlayers![0]!.connectionId);
+
+    return {
+      host,
+      guest,
+      hostViews,
+      guestViews,
+      timers,
+      clientConnection,
+      serverConnection,
+      setDeliverServerMessages: (value: boolean) => { deliverServerMessages = value; },
+      setDeliverClientMessages: (value: boolean) => { deliverClientMessages = value; },
+      setHidden: (hidden: boolean) => {
+        documentTarget.visibilityState = hidden ? "hidden" : "visible";
+        documentTarget.dispatchEvent(new Event("visibilitychange"));
+      },
+      setOnline: (value: boolean) => {
+        online = value;
+        windowTarget.dispatchEvent(new Event(value ? "online" : "offline"));
+      },
+      cleanup: () => {
+        guest.close();
+        host.close();
+        schedule.mockRestore();
+        cancel.mockRestore();
+        if (previousLocation) Object.defineProperty(globalThis, "location", previousLocation);
+        else Reflect.deleteProperty(globalThis, "location");
+        if (previousStorage) Object.defineProperty(globalThis, "sessionStorage", previousStorage);
+        else Reflect.deleteProperty(globalThis, "sessionStorage");
+        if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow);
+        else Reflect.deleteProperty(globalThis, "window");
+        if (previousDocument) Object.defineProperty(globalThis, "document", previousDocument);
+        else Reflect.deleteProperty(globalThis, "document");
+        if (previousNavigator) Object.defineProperty(globalThis, "navigator", previousNavigator);
+        else Reflect.deleteProperty(globalThis, "navigator");
+        mock.module("peerjs", () => ({ default: OriginalPeer }));
+      },
+    };
+  }
+
+  test("resyncs missed steal snapshot on visibility resume without bumping host version", async () => {
+    const harness = await setupResyncHarness();
+    const randomSpy = spyOn(crypto, "getRandomValues");
+    try {
+      const { host, hostViews, guestViews, timers, clientConnection, serverConnection, setDeliverServerMessages, setHidden } = harness;
+      host.addComputer("en");
+      host.addComputer("en");
+      host.startGame();
+
+      // Complete setup turns until Ada reaches her first roll.
+      let guard = 0;
+      while (hostViews.at(-1)!.snapshot!.game!.activePlayerId !== "player-1" || hostViews.at(-1)!.snapshot!.game!.phase.type !== "roll") {
+        if (guard++ > 100) throw new Error("Setup did not reach Ada's roll phase");
+        const snapshot = hostViews.at(-1)!.snapshot!;
+        const currentGame = snapshot.game!;
+        const active = currentGame.players.find(player => player.id === currentGame.activePlayerId)!;
+        if (active.control === "computer") {
+          const timer = [...timers.entries()].find(([, entry]) => entry.delay !== 15000)!;
+          timers.delete(timer[0]);
+          timer[1].callback();
+          continue;
+        }
+        if (currentGame.phase.type === "setup-settlement") {
+          host.perform({ type: "place-settlement", vertexId: snapshot.boardTargets.vertices[0]! }, snapshot.version);
+        } else if (currentGame.phase.type === "setup-road") {
+          host.perform({ type: "place-road", edgeId: snapshot.boardTargets.edges[0]! }, snapshot.version);
+        } else if (currentGame.phase.type === "robber") {
+          host.perform({ type: "move-robber", tileId: snapshot.boardTargets.tiles[0]! }, snapshot.version);
+        } else if (currentGame.phase.type === "steal") {
+          clientConnection.emit("data", {
+            type: "action",
+            requestId: `steal-setup-${guard}`,
+            version: snapshot.version,
+            action: { type: "steal", playerId: currentGame.phase.victimIds[0]! },
+          });
+        }
+      }
+
+      // Force Ada's roll to 3 + 4 = 7 to enter the robber phase.
+      let rollCalls = 0;
+      randomSpy.mockImplementation(((array: Uint32Array) => {
+        array[0] = rollCalls++ === 0 ? 0x60000000 : 0x90000000;
+        return array;
+      }) as typeof crypto.getRandomValues);
+      clientConnection.send({
+        type: "action",
+        requestId: "roll-seven",
+        version: hostViews.at(-1)!.snapshot!.version,
+        action: { type: "roll" },
+      });
+      randomSpy.mockRestore();
+
+      expect(hostViews.at(-1)!.snapshot!.game!.phase.type).toBe("robber");
+      expect(guestViews.at(-1)!.snapshot!.game!.phase.type).toBe("robber");
+
+      // Background the phone and drop the pushed steal snapshot to simulate a missed message while asleep.
+      setHidden(true);
+      setDeliverServerMessages(false);
+
+      const robberSnapshot = hostViews.at(-1)!.snapshot!;
+      const board = robberSnapshot.game!.board;
+      const targetTileId = robberSnapshot.boardTargets.tiles.find(tileId => {
+        const tile = board.tiles.find(candidate => candidate.id === tileId)!;
+        return tile.vertexIds.some(vertexId => {
+          const building = board.vertices.find(vertex => vertex.id === vertexId)?.building;
+          return building && building.playerId !== "player-1";
+        });
+      })!;
+      expect(targetTileId).toBeTruthy();
+      host.perform({ type: "move-robber", tileId: targetTileId }, robberSnapshot.version);
+
+      const stealHostSnapshot = hostViews.at(-1)!.snapshot!;
+      expect(stealHostSnapshot.game!.phase.type).toBe("steal");
+      expect(guestViews.at(-1)!.snapshot!.game!.phase.type).toBe("robber");
+
+      const hostViewCountBeforeSync = hostViews.length;
+      const serverMessagesBeforeSync = serverConnection.messages.length;
+      setDeliverServerMessages(true);
+
+      // Returning the phone to the foreground probes the host and catches up to "steal".
+      setHidden(false);
+
+      expect(clientConnection.messages.at(-1)).toEqual({ type: "sync" });
+      expect(serverConnection.messages.length).toBe(serverMessagesBeforeSync + 1);
+      expect(hostViews.length).toBe(hostViewCountBeforeSync);
+      expect(hostViews.at(-1)!.snapshot!.version).toBe(stealHostSnapshot.version);
+      expect(guestViews.at(-1)!.status).toBe("connected");
+      expect(guestViews.at(-1)!.snapshot!.game!.phase).toEqual(stealHostSnapshot.game!.phase);
+      expect([...timers.values()].some(entry => entry.delay === 4000)).toBe(false);
+    } finally {
+      randomSpy.mockRestore();
+      harness.cleanup();
+    }
+  });
+
+  test("disconnects and schedules reconnect when sync probe times out on silent channel, and cancels probe if hidden again", async () => {
+    const harness = await setupResyncHarness();
+    try {
+      const { guestViews, timers, clientConnection, setDeliverClientMessages, setHidden } = harness;
+      expect(guestViews.at(-1)!.status).toBe("connected");
+      expect(guestViews.at(-1)!.snapshot).not.toBeNull();
+
+      // Going hidden then visible again starts a 4000ms probe; re-hiding cancels it cleanly.
+      setDeliverClientMessages(false);
+      setHidden(true);
+      setHidden(false);
+      expect(clientConnection.messages.at(-1)).toEqual({ type: "sync" });
+      expect([...timers.values()].some(entry => entry.delay === 4000)).toBe(true);
+
+      setHidden(true);
+      expect([...timers.values()].some(entry => entry.delay === 4000)).toBe(false);
+
+      // Returning visible again while the host never answers disconnects after 4000ms and schedules reconnect.
+      setHidden(false);
+      const probeTimer = [...timers.entries()].find(([, entry]) => entry.delay === 4000);
+      expect(probeTimer).toBeDefined();
+      timers.delete(probeTimer![0]);
+      probeTimer![1].callback();
+
+      expect(guestViews.at(-1)!.status).toBe("disconnected");
+      expect(guestViews.at(-1)!.error).toEqual({
+        key: "Connection to the host was lost. Keep both pages open. Reconnecting automatically.",
+      });
+      expect([...timers.values()].some(entry => entry.delay === 2000)).toBe(true);
+    } finally {
+      harness.cleanup();
     }
   });
 });

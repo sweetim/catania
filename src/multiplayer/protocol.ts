@@ -9,6 +9,7 @@ import type { BuildMode, RoomSnapshot } from "./types";
 
 export type JoinMessage = { type: "join"; secret: string; name: string; credential?: string; userId?: string };
 export type ProfileStatsMessage = { type: "profile-stats"; stats: ProfileStats };
+export type SyncRequestMessage = { type: "sync" };
 /** Identifies the open trade a player is acting on, so concurrent trade actions survive unrelated version bumps. */
 export type TradeIdentity = {
   offeredBy: string;
@@ -123,13 +124,16 @@ export function parseAction(value: unknown): GameAction {
   return value as GameAction;
 }
 
-export function parseClientMessage(value: unknown): JoinMessage | Command | ProfileStatsMessage {
+export function parseClientMessage(value: unknown): JoinMessage | Command | ProfileStatsMessage | SyncRequestMessage {
   const message = messageRecord(value, 8192);
   if (message.type === "join" && fields(message, ["type", "secret", "name"], ["credential", "userId"]) && token(message.secret) && validName(message.name) &&
     (!Object.hasOwn(message, "credential") || token(message.credential)) &&
     (!Object.hasOwn(message, "userId") || token(message.userId))) return message as JoinMessage;
   if (message.type === "profile-stats" && fields(message, ["type", "stats"]) && profileStats(message.stats)) {
     return message as ProfileStatsMessage;
+  }
+  if (message.type === "sync" && fields(message, ["type"])) {
+    return { type: "sync" };
   }
   if (token(message.requestId) && integer(message.version)) {
     if (message.type === "action" && fields(message, ["type", "requestId", "version", "action"], ["trade"]) &&
