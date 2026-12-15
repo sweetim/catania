@@ -1,4 +1,18 @@
-import type { Board, CustomMapConfig, GameAction, GamePhase, GameState, GameVariant, MonopolyEvent, Player, TheftEvent } from "../game/types";
+import type {
+  Board,
+  CustomMapConfig,
+  GameAction,
+  GamePhase,
+  GameState,
+  GameVariant,
+  MonopolyEvent,
+  Player,
+  Resource,
+  Resources,
+  TheftEvent,
+  TradeOffer,
+  VolcanoEruption,
+} from "../game/types";
 import type { Language } from "../i18n";
 import type { GameMessage } from "../game/messages";
 import type { ProfileStats } from "../profile";
@@ -37,12 +51,36 @@ export type ScoreBreakdown = {
   islands?: number;
 };
 
+export type PhoneCapabilities = {
+  tradeRatios: Record<Resource, number>;
+  pieceCounts: {
+    settlements: number;
+    cities: number;
+    roads: number;
+    ships: number;
+  };
+  canPlace: {
+    road: boolean;
+    ship: boolean;
+    settlement: boolean;
+    city: boolean;
+    moveShip: boolean;
+    sabotage: boolean;
+  };
+  fogWorld: boolean;
+  hasVolcanoes: boolean;
+  hasRevealedVolcano: boolean;
+  secondSettlement: boolean;
+  canSkipRoads: boolean;
+};
+
 export type PublicGame = Pick<GameState,
   "bank" | "activePlayerId" | "turnNumber" | "dice" | "diceRollTotals" |
-  "robberTileId" | "pirateTileId" | "variant" | "victoryPointsToWin" | "sabotageEnabled" | "tornadoEnabled" | "tornadoRemoved" | "startingVolcanoCount" | "revealTornadoLocation" | "tornadoTileId" | "shipMoved" | "shipsBuiltThisTurn" |
+  "variant" | "victoryPointsToWin" | "sabotageEnabled" | "tornadoEnabled" | "tornadoRemoved" | "startingVolcanoCount" | "revealTornadoLocation" | "tornadoTileId" | "shipMoved" |
   "awards" | "winnerId" | "log" | "trade" | "developmentPlayed" | "lastEruption"
-> & {
-  board: Omit<Board, "fogDiscoveryDeck" | "fogDiscoveriesByTileId">;
+> & Partial<Pick<GameState, "robberTileId" | "pirateTileId" | "shipsBuiltThisTurn">> & {
+  board?: Omit<Board, "fogDiscoveryDeck" | "fogDiscoveriesByTileId">;
+  capabilities?: PhoneCapabilities;
   gameId: string;
   players: PublicPlayer[];
   phase: Exclude<GamePhase, { type: "robber" | "gold" | "volcano-gold" }> | {
@@ -78,7 +116,52 @@ export type RoomSnapshot = {
   privateMonopolies: MonopolyEvent[];
   privateScore: number | null;
   buildMode: BuildMode;
-  boardTargets: { vertices: string[]; edges: string[]; tiles: string[] };
+  boardTargets?: { vertices: string[]; edges: string[]; tiles: string[] };
+};
+
+export type PublicPlayerDelta = Partial<Omit<PublicPlayer, "id" | "scoreBreakdown">> & {
+  scoreBreakdown?: ScoreBreakdown | null;
+};
+
+export type PublicGameDelta = {
+  bank?: Resources;
+  activePlayerId?: string;
+  turnNumber?: number;
+  dice?: [number, number] | null;
+  diceRollDelta?: [number, number][];
+  tornadoRemoved?: boolean;
+  tornadoTileId?: string | null;
+  shipMoved?: boolean;
+  awards?: PublicGame["awards"];
+  winnerId?: string | null;
+  trade?: TradeOffer | null;
+  lastEruption?: VolcanoEruption | null;
+  addedLog?: GameMessage[];
+  developmentPlayed?: boolean;
+  players?: Record<string, PublicPlayerDelta>;
+  phase?: PublicGame["phase"];
+  canCancelKnight?: boolean;
+  canCancelVolcanoGold?: boolean;
+  developmentRemaining?: number;
+  capabilities?: PhoneCapabilities;
+};
+
+export type RoomSnapshotDelta = {
+  baseVersion: number;
+  version: number;
+  variant?: GameVariant;
+  victoryPointsToWin?: number;
+  boardThemeId?: BoardThemeId | null;
+  customMapConfig?: CustomMapConfig | null;
+  mapSeed?: string | null;
+  players?: RoomPlayer[];
+  playerId?: string | null;
+  privatePlayer?: Player | null;
+  addedThefts?: TheftEvent[];
+  addedMonopolies?: MonopolyEvent[];
+  privateScore?: number | null;
+  buildMode?: BuildMode;
+  game?: PublicGameDelta;
 };
 
 export type Invitation = { hostId: string; secret: string };
@@ -86,6 +169,7 @@ export type Invitation = { hostId: string; secret: string };
 export type SessionView = {
   role: "host" | "player";
   status: "connecting" | "connected" | "disconnected" | "closed";
+  signalingDisconnected?: boolean;
   invitationUrl: string | null;
   snapshot: RoomSnapshot | null;
   error: GameMessage | null;
@@ -110,6 +194,7 @@ export type MultiplayerSession = {
   perform: (action: GameAction, expectedVersion?: number, trade?: TradeIdentity) => void;
   selectBuild: (piece: BuildMode, expectedVersion?: number) => void;
   reconnect: () => void;
+  refreshSignaling?: () => void;
   announceClose?: () => void;
   close: () => void;
 };

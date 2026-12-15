@@ -320,8 +320,11 @@ A phone that lost its credential entirely (closed progressive-web-app session,
 cleared storage, a new tab, or a different device) can still rejoin both the
 lobby (including when all four seats are filled or after returning to the lobby)
 and a running game: the host displays the room's QR code and invitation link
-in the lobby or via **Game > Show invitation** during play, and the phone joins
-with its name as usual. When the joining phone's device profile id or entered
+in the lobby or via **Game > Show invitation** during play (which also refreshes
+the host's PeerJS signaling connection without interrupting active players; if
+host signaling drops while a game is running, the shared board shows a
+**Reconnect** button on both the status bar and inside **Room invitation**), and
+the phone joins with its name as usual. When the joining phone's device profile id or entered
 name matches a **disconnected** human seat, the host reclaims that seat for it
 automatically without needing host admission again and issues a fresh seat
 credential; the previous credential stops working. Scanning or reopening the
@@ -355,7 +358,13 @@ PeerJS Cloud supplies connection signaling. It does not run game rules or store
 gameplay. Google STUN (`stun:stun.l.google.com:19302`) helps browsers discover
 reachable addresses while retaining local connection candidates. STUN receives
 address-discovery traffic, not game messages, invitation secrets, or seat credentials.
-Gameplay uses direct, encrypted WebRTC data channels; no TURN relay is configured.
+Gameplay uses direct, encrypted WebRTC data channels with raw UTF-8 JSON framing;
+no TURN relay is configured. Phones receive compact phone-tailored snapshots
+(omitting the host's SVG board graph and board-only targets, and capping the recent
+activity log to 12 entries) on join, game start, reset, or lobby return, followed
+by small incremental state deltas during play. Off-turn phones receive no message
+when the active player toggles a build mode, and any version-gap mismatch triggers
+an automatic single-peer resync snapshot without disconnecting.
 The website and QR image
 are served/rendered by this application; no online QR-generation service is used.
 Internet access is needed to load the deployed site and for signaling when joining

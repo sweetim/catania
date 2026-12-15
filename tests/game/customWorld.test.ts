@@ -618,9 +618,9 @@ describe("Custom World Sabotage build action", () => {
       if (current.control === "computer") {
         room.performComputer();
       } else if (room.game!.phase.type === "setup-settlement") {
-        room.performBoard({ type: "place-settlement", vertexId: room.snapshot().boardTargets.vertices[0]! });
+        room.performBoard({ type: "place-settlement", vertexId: room.snapshot().boardTargets!.vertices[0]! });
       } else if (room.game!.phase.type === "setup-road") {
-        room.performBoard({ type: "place-road", edgeId: room.snapshot().boardTargets.edges[0]! });
+        room.performBoard({ type: "place-road", edgeId: room.snapshot().boardTargets!.edges[0]! });
       }
     }
     const humanId = room.snapshot("phone-1").playerId!;
@@ -636,22 +636,24 @@ describe("Custom World Sabotage build action", () => {
       type: "select-build", requestId: "req-select", version: room.version, piece: "sabotage",
     });
     expect(selectResult.error).toBeNull();
+    const hostSabotageSnapshot = room.snapshot();
     const sabotageSnapshot = room.snapshot("phone-1");
     expect(sabotageSnapshot.buildMode).toBe("sabotage");
     expect(sabotageSnapshot.game!.sabotageEnabled).toBe(true);
-    expect(sabotageSnapshot.boardTargets.edges.length).toBeGreaterThan(0);
-    expect(sabotageSnapshot.boardTargets.vertices.length).toBeGreaterThan(0);
+    expect(sabotageSnapshot.game!.capabilities!.canPlace.sabotage).toBe(true);
+    expect(hostSabotageSnapshot.boardTargets!.edges.length).toBeGreaterThan(0);
+    expect(hostSabotageSnapshot.boardTargets!.vertices.length).toBeGreaterThan(0);
     expect(parseServerMessage({ type: "snapshot", snapshot: sabotageSnapshot })).toEqual({ type: "snapshot", snapshot: sabotageSnapshot });
 
     // Phone cannot execute board sabotage directly.
     const phoneSabotage = room.command("phone-1", {
       type: "action", requestId: "req-illegal", version: room.version,
-      action: { type: "sabotage-building", vertexId: sabotageSnapshot.boardTargets.vertices[0]! },
+      action: { type: "sabotage-building", vertexId: hostSabotageSnapshot.boardTargets!.vertices[0]! },
     });
     expect(phoneSabotage.error).not.toBeNull();
 
     // Shared board resolves Sabotage building destruction and spends 1 of each resource.
-    const targetVertexId = sabotageSnapshot.boardTargets.vertices[0]!;
+    const targetVertexId = hostSabotageSnapshot.boardTargets!.vertices[0]!;
     room.performBoard({ type: "sabotage-building", vertexId: targetVertexId });
     expect(room.game!.board.vertices.find(vertex => vertex.id === targetVertexId)!.building).toBeNull();
     expect(room.game!.players.find(player => player.id === humanId)!.resources).toEqual({ wood: 0, brick: 0, wool: 0, grain: 0, ore: 0 });
@@ -1049,7 +1051,8 @@ describe("Custom World Tornado", () => {
     room.version++;
     const next = room.snapshot("phone-1").game!;
     expect(next.tornadoTileId).toBe(destination.id);
-    expect(next.board.vertices.filter(vertex => vertex.building?.playerId === humanId)).toHaveLength(1);
+    expect(next.capabilities!.pieceCounts.settlements).toBe(1);
+    expect(room.snapshot().game!.board!.vertices.filter(vertex => vertex.building?.playerId === humanId)).toHaveLength(1);
     expect(detectPlayerSabotages(previous, next, humanId, () => 1)).toEqual([]);
     expect(parseServerMessage({ type: "snapshot", snapshot: room.snapshot("phone-1") })).toEqual({ type: "snapshot", snapshot: room.snapshot("phone-1") });
   });
@@ -1493,11 +1496,13 @@ describe("Custom World Tornado", () => {
       room.admit(`connection-${index + 1}`);
     }
     room.start();
+    const hostSnapshot = room.snapshot();
     const snapshot = room.snapshot("connection-1");
     expect(snapshot.game?.revealTornadoLocation).toBe(true);
     expect(snapshot.game?.tornadoTileId).toBe(room.game!.tornadoTileId);
-    expect(snapshot.game?.board.tiles.find(tile => tile.id === snapshot.game?.tornadoTileId)?.terrain).toBe("fog");
-    expect("fogDiscoveriesByTileId" in snapshot.game!.board).toBe(false);
+    expect(hostSnapshot.game?.board!.tiles.find(tile => tile.id === hostSnapshot.game?.tornadoTileId)?.terrain).toBe("fog");
+    expect("fogDiscoveriesByTileId" in hostSnapshot.game!.board!).toBe(false);
+    expect(snapshot.game?.board).toBeUndefined();
     expect(parseServerMessage({ type: "snapshot", snapshot })).toEqual({ type: "snapshot", snapshot });
   });
 

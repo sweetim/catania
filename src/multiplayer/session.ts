@@ -6,10 +6,21 @@ import { getComputerTurnScheduleDelay, planComputerTurn } from "../game/computer
 import { GameError, gameErrorMessage } from "../game/messages";
 import type { GameMessage } from "../game/messages";
 import { profileStats, recordGameResultForActive } from "../profile";
-import { parseClientMessage, parseServerMessage } from "./protocol";
-import type { Command, CommandResult, ServerMessage, TradeIdentity } from "./protocol";
+import {
+  applyRoomSnapshotDelta,
+  buildRoomSnapshotDelta,
+  isEmptyRoomSnapshotDelta,
+} from "./delta";
+import {
+  decodeClientWireMessage,
+  decodeServerWireMessage,
+  encodeWireMessage,
+  parseClientMessage,
+  validatePhoneSnapshot,
+} from "./protocol";
+import type { ClientMessage, Command, CommandResult, ServerMessage, TradeIdentity } from "./protocol";
 import { HostRoom } from "./state";
-import type { BuildMode, Invitation, MultiplayerSession, SessionView } from "./types";
+import type { BuildMode, Invitation, MultiplayerSession, RoomSnapshot, SessionView } from "./types";
 import { generateIdentifier } from "../identity";
 
 type Timer = ReturnType<typeof setTimeout>;
@@ -18,6 +29,32 @@ const MAXIMUM_RETRY_BACKOFF_EXPONENT = 4;
 const CONNECTION_TIMEOUT = 15000;
 const ICE_DISCONNECT_GRACE = 4000;
 const SYNC_PROBE_TIMEOUT = 4000;
+const SIGNALING_REATTACH_POLL_INTERVAL = 500;
+const SIGNALING_REATTACH_SETTLE_DELAY = 1500;
+const SIGNALING_REFRESH_THROTTLE = 5000;
+
+type PeerSocketShape = {
+  _wsOpen?: () => boolean;
+  _socket?: { readyState?: number } | null;
+};
+
+function inspectSignalingSocket(peer: Peer): { hasSocket: boolean; open: boolean } {
+  const socket = (peer as unknown as { socket?: PeerSocketShape }).socket;
+  if (socket && typeof socket._wsOpen === "function") {
+    return { hasSocket: true, open: Boolean(socket._wsOpen()) };
+  }
+  if (socket && "_socket" in socket) {
+    return { hasSocket: true, open: socket._socket?.readyState === 1 };
+  }
+  return { hasSocket: false, open: Boolean(peer.open) };
+}
+
+function isSignalingHealthy(peer: Peer, signalingReady: boolean): boolean {
+  if (peer.destroyed || peer.disconnected) return false;
+  const inspected = inspectSignalingSocket(peer);
+  if (inspected.hasSocket) return inspected.open && (peer.open || signalingReady);
+  return Boolean(peer.open || signalingReady);
+}
 
 function nextRetryDelay(attempt: number): number {
   return RETRY_DELAY * 2 ** Math.min(attempt, MAXIMUM_RETRY_BACKOFF_EXPONENT);
@@ -46,25 +83,54 @@ function subscribeActiveVisibility(onActive: () => void, onPause: () => void): (
   };
 }
 
-function send(connection: DataConnection, message: unknown, failed: () => void): void {
+function sendBytes(connection: DataConnection, bytes: Uint8Array, failed: () => void): void {
   try {
     if (!connection.open) return failed();
-    void Promise.resolve(connection.send(message)).catch(failed);
+    void Promise.resolve(connection.send(bytes)).catch(failed);
   } catch { failed(); }
+}
+
+function send(connection: DataConnection, message: ClientMessage | ServerMessage, failed: () => void): void {
+  sendBytes(connection, encodeWireMessage(message), failed);
 }
 
 function signaling(id: string, callbacks: {
   ready: () => void;
   failed: (message: GameMessage) => void;
   connection: (connection: DataConnection) => void;
+  refreshOnResume?: boolean;
 }) {
+  // Reuse one stable PeerServer token so reconnecting or recreating the Peer reclaims the same ID instead of hitting ID-TAKEN.
+  const token = generateIdentifier();
   let peer: Peer;
   let closed = false;
   let retry: Timer | undefined;
   let timeout: Timer | undefined;
+  let reattachTimer: Timer | undefined;
   let retryAttempt = 0;
   let pendingRetry = false;
   let timeoutHandledDisconnect = false;
+  let signalingReady = false;
+  let reattachOpenDuration = 0;
+  let suppressDisconnect = false;
+  let lastRefreshAt = 0;
+  let wasInactive = isPageOfflineOrHidden();
+  function clearReattach() {
+    clearTimeout(reattachTimer);
+    reattachTimer = undefined;
+    reattachOpenDuration = 0;
+  }
+  function markReady() {
+    if (closed) return;
+    clearTimeout(retry); retry = undefined;
+    clearTimeout(timeout); timeout = undefined;
+    clearReattach();
+    retryAttempt = 0;
+    pendingRetry = false;
+    timeoutHandledDisconnect = false;
+    signalingReady = true;
+    callbacks.ready();
+  }
   function schedule() {
     if (closed || retry) return;
     if (isPageOfflineOrHidden()) {
@@ -75,33 +141,58 @@ function signaling(id: string, callbacks: {
     const delay = nextRetryDelay(retryAttempt++);
     retry = setTimeout(() => { retry = undefined; attemptReconnect(); }, delay);
   }
-  function watch() {
+  function watch(expectSilentReattach = false) {
     clearTimeout(timeout);
+    clearReattach();
     timeoutHandledDisconnect = false;
     timeout = setTimeout(() => {
-      if (closed || peer.open) return;
+      timeout = undefined;
+      if (closed || isSignalingHealthy(peer, signalingReady)) return;
       timeoutHandledDisconnect = true;
+      signalingReady = false;
+      clearReattach();
       callbacks.failed({ key: "PeerJS signaling timed out. Check internet access; reconnecting automatically." });
-      peer.disconnect();
+      if (typeof peer.disconnect === "function") peer.disconnect();
       schedule();
     }, CONNECTION_TIMEOUT);
+    // PeerServer omits the OPEN message when a client reattaches with the same ID and token; confirm the open WebSocket settles cleanly.
+    if (expectSilentReattach && inspectSignalingSocket(peer).hasSocket) {
+      const pollReattach = () => {
+        reattachTimer = undefined;
+        if (closed || signalingReady || peer.destroyed || peer.disconnected) {
+          reattachOpenDuration = 0;
+          return;
+        }
+        if (inspectSignalingSocket(peer).open) {
+          reattachOpenDuration += SIGNALING_REATTACH_POLL_INTERVAL;
+          if (reattachOpenDuration >= SIGNALING_REATTACH_SETTLE_DELAY) {
+            markReady();
+            return;
+          }
+        } else {
+          reattachOpenDuration = 0;
+        }
+        reattachTimer = setTimeout(pollReattach, SIGNALING_REATTACH_POLL_INTERVAL);
+      };
+      reattachTimer = setTimeout(pollReattach, SIGNALING_REATTACH_POLL_INTERVAL);
+    }
   }
-  function create() {
+  function create(expectSilentReattach = false) {
     peer?.removeAllListeners();
+    clearReattach();
+    signalingReady = false;
     timeoutHandledDisconnect = false;
-    peer = new Peer(id, { config: { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] } });
+    peer = new Peer(id, { token, config: { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] } });
     peer.on("open", () => {
-      clearTimeout(retry); retry = undefined;
-      clearTimeout(timeout); timeout = undefined;
-      retryAttempt = 0;
-      pendingRetry = false;
-      timeoutHandledDisconnect = false;
-      callbacks.ready();
+      markReady();
     });
     peer.on("connection", callbacks.connection);
     peer.on("call", connection => connection.close());
     peer.on("disconnected", () => {
       if (closed) return;
+      signalingReady = false;
+      clearReattach();
+      if (suppressDisconnect) return;
       if (timeoutHandledDisconnect) {
         timeoutHandledDisconnect = false;
         schedule();
@@ -112,30 +203,57 @@ function signaling(id: string, callbacks: {
     });
     peer.on("error", error => {
       if (closed) return;
+      if (error.type !== "peer-unavailable") {
+        signalingReady = false;
+        clearReattach();
+      }
       callbacks.failed(error.type === "peer-unavailable"
         ? { key: "The target device is unavailable through PeerJS signaling. Keep both pages open and use the host's latest invitation." }
         : { key: "PeerJS connection failed ({failureType}). Check internet access and keep both pages open.", parameters: { failureType: error.type } });
-      if (!peer.open) schedule();
+      if (!isSignalingHealthy(peer, signalingReady)) schedule();
     });
     peer.on("close", () => {
       if (closed) return;
+      signalingReady = false;
+      clearReattach();
       callbacks.failed({ key: "PeerJS signaling closed unexpectedly. Reconnecting automatically." });
       schedule();
     });
-    watch();
+    watch(expectSilentReattach);
   }
-  function attemptReconnect() {
+  function attemptReconnect(forceRefresh = false) {
     if (closed) return;
     clearTimeout(retry); retry = undefined;
     pendingRetry = false;
     try {
-      if (peer.destroyed) create();
-      else if (peer.disconnected) { peer.reconnect(); watch(); }
-      else if (peer.open) callbacks.ready();
-      else {
+      if (peer.destroyed) create(true);
+      else if (peer.disconnected) {
+        signalingReady = false;
+        peer.reconnect();
+        watch(true);
+      } else if (!forceRefresh && isSignalingHealthy(peer, signalingReady)) {
+        callbacks.ready();
+      } else if (typeof peer.disconnect === "function" && typeof peer.reconnect === "function") {
+        // Recycle only the signaling WebSocket so active WebRTC data channels remain undisturbed.
+        clearTimeout(timeout); timeout = undefined;
+        clearReattach();
+        signalingReady = false;
+        suppressDisconnect = true;
+        try { peer.disconnect(); } finally { suppressDisconnect = false; }
+        if (closed) return;
+        if (peer.destroyed) create(true);
+        else if (peer.disconnected) {
+          peer.reconnect();
+          watch(true);
+        } else if (isSignalingHealthy(peer, signalingReady)) {
+          callbacks.ready();
+        }
+      } else if (peer.open) {
+        callbacks.ready();
+      } else {
         peer.removeAllListeners();
         peer.destroy();
-        create();
+        create(true);
       }
     } catch {
       callbacks.failed({ key: "Unable to reconnect to PeerJS signaling. Check internet access." });
@@ -144,11 +262,20 @@ function signaling(id: string, callbacks: {
   }
   const unsubscribeVisibility = subscribeActiveVisibility(
     () => {
-      if (closed || !pendingRetry) return;
-      attemptReconnect();
+      if (closed) return;
+      const returningFromInactive = wasInactive;
+      wasInactive = false;
+      if (pendingRetry) {
+        attemptReconnect(false);
+      } else if (returningFromInactive && (callbacks.refreshOnResume || !isSignalingHealthy(peer, signalingReady))) {
+        retryAttempt = 0;
+        attemptReconnect(true);
+      }
     },
     () => {
-      if (closed || !retry) return;
+      if (closed) return;
+      wasInactive = true;
+      if (!retry) return;
       clearTimeout(retry);
       retry = undefined;
       pendingRetry = true;
@@ -157,15 +284,29 @@ function signaling(id: string, callbacks: {
   create();
   return {
     get peer() { return peer; },
-    reconnect: (resetBackoff = true) => {
+    isHealthy: () => !closed && isSignalingHealthy(peer, signalingReady),
+    reconnect: (resetBackoff = true, forceRefresh = false) => {
+      if (closed) return;
       if (resetBackoff) retryAttempt = 0;
-      attemptReconnect();
+      attemptReconnect(forceRefresh);
+    },
+    refresh: () => {
+      if (closed) return;
+      const now = Date.now();
+      const healthy = isSignalingHealthy(peer, signalingReady);
+      if (!peer.destroyed && !peer.disconnected && now - lastRefreshAt < SIGNALING_REFRESH_THROTTLE && (healthy || timeout !== undefined)) {
+        return;
+      }
+      lastRefreshAt = now;
+      retryAttempt = 0;
+      attemptReconnect(true);
     },
     close() {
       closed = true;
       unsubscribeVisibility();
       clearTimeout(retry); retry = undefined;
       clearTimeout(timeout); timeout = undefined;
+      clearReattach();
       peer.removeAllListeners();
       peer.destroy();
     },
@@ -179,8 +320,16 @@ export function hostSession(onChange: (view: SessionView) => void): MultiplayerS
   let closed = false;
   let signalingError: GameMessage | null = null;
   let computerTimer: Timer | undefined;
+  type HostConnectionEntry = {
+    connection: DataConnection;
+    joined: boolean;
+    timeout: Timer;
+    iceGraceTimeout?: Timer;
+    lastSnapshot: RoomSnapshot | null;
+    lastFullLog: readonly GameMessage[] | null;
+  };
   let view: SessionView = { role: "host", status: "connecting", invitationUrl: null, snapshot: room.snapshot(), error: null, pending: false };
-  const connections = new Map<string, { connection: DataConnection; joined: boolean; timeout: Timer; iceGraceTimeout?: Timer }>();
+  const connections = new Map<string, HostConnectionEntry>();
   let publishing = false;
   let publishQueued = false;
   let requestedProfileGameId: string | null = null;
@@ -188,7 +337,41 @@ export function hostSession(onChange: (view: SessionView) => void): MultiplayerS
   const pendingReplies: { connectionId: string; connection: DataConnection; result: CommandResult }[] = [];
   const emitHostView = () => {
     if (closed) return;
-    onChange({ ...view, error: view.error || signalingError });
+    onChange({
+      ...view,
+      error: view.error || signalingError,
+      signalingDisconnected: Boolean(signalingError),
+    });
+  };
+  const sendPeerUpdate = (
+    connectionId: string,
+    entry: HostConnectionEntry,
+    peerSnapshot: RoomSnapshot,
+    currentFullLog: readonly GameMessage[] | null,
+  ) => {
+    const delta = entry.lastSnapshot
+      ? buildRoomSnapshotDelta(
+          entry.lastSnapshot,
+          peerSnapshot,
+          entry.lastFullLog ?? undefined,
+          currentFullLog ?? undefined,
+        )
+      : null;
+    if (delta !== null) {
+      if (isEmptyRoomSnapshotDelta(delta)) {
+        return;
+      }
+      const deltaBytes = encodeWireMessage({ type: "delta", delta });
+      const snapshotBytes = encodeWireMessage({ type: "snapshot", snapshot: peerSnapshot });
+      const bytesToSend = deltaBytes.byteLength < snapshotBytes.byteLength ? deltaBytes : snapshotBytes;
+      entry.lastSnapshot = structuredClone(peerSnapshot);
+      entry.lastFullLog = currentFullLog ? [...currentFullLog] : null;
+      sendBytes(entry.connection, bytesToSend, () => remove(connectionId));
+      return;
+    }
+    entry.lastSnapshot = structuredClone(peerSnapshot);
+    entry.lastFullLog = currentFullLog ? [...currentFullLog] : null;
+    send(entry.connection, { type: "snapshot", snapshot: peerSnapshot }, () => remove(connectionId));
   };
   const scheduleComputerTimer = (expectedVersion: number, delay: number) => {
     clearTimeout(computerTimer);
@@ -234,14 +417,15 @@ export function hostSession(onChange: (view: SessionView) => void): MultiplayerS
         for (const [connectionId, entry] of connections) {
           if (entry.joined) joinedIds.push(connectionId);
         }
-        const { host, peers } = room.createBroadcastSnapshots(joinedIds);
+        const { host, peers } = room.createBroadcastSnapshots(joinedIds, { clonePeers: false });
+        const currentFullLog = room.game ? room.game.log : null;
         view = { ...view, snapshot: host };
-        // Flush peer snapshots and command acknowledgements before triggering the shared-board React render.
+        // Flush peer snapshots/deltas and command acknowledgements before triggering the shared-board React render.
         for (const connectionId of joinedIds) {
           const entry = connections.get(connectionId);
           const peerSnapshot = peers.get(connectionId);
           if (!entry?.joined || !peerSnapshot) continue;
-          send(entry.connection, { type: "snapshot", snapshot: peerSnapshot }, () => remove(connectionId));
+          sendPeerUpdate(connectionId, entry, peerSnapshot, currentFullLog);
         }
         for (const reply of pendingReplies.splice(0)) {
           if (connections.get(reply.connectionId)?.connection === reply.connection) {
@@ -287,11 +471,16 @@ export function hostSession(onChange: (view: SessionView) => void): MultiplayerS
     if (!closed && (hadJoined || room.version !== previousVersion)) {
       publish();
     }
+    if (!closed && hadJoined && (signalingError !== null || !link.isHealthy())) {
+      link.reconnect(true, false);
+    }
   }
   function deny(connectionId: string, error: GameMessage) {
     const entry = connections.get(connectionId);
     if (!entry) return;
     entry.joined = false;
+    entry.lastSnapshot = null;
+    entry.lastFullLog = null;
     room.disconnect(connectionId);
     send(entry.connection, { type: "error", error, terminal: true }, () => remove(connectionId));
     clearTimeout(entry.timeout);
@@ -301,6 +490,7 @@ export function hostSession(onChange: (view: SessionView) => void): MultiplayerS
     entry.timeout = setTimeout(() => remove(connectionId), 250);
   }
   const link = signaling(hostId, {
+    refreshOnResume: true,
     ready: () => {
       signalingError = null;
       view = { ...view, status: "connected", error: null, invitationUrl: `${location.origin}${location.pathname}?multiplayer=1#host=${hostId}&secret=${secret}` };
@@ -312,12 +502,14 @@ export function hostSession(onChange: (view: SessionView) => void): MultiplayerS
       emitHostView();
     },
     connection: connection => {
-      if (closed || connections.size >= 24 || connection.serialization !== "binary") { connection.close(); return; }
+      if (closed || connections.size >= 24 || connection.serialization !== "raw") { connection.close(); return; }
       const connectionId = generateIdentifier();
-      const entry: { connection: DataConnection; joined: boolean; timeout: Timer; iceGraceTimeout?: Timer } = {
+      const entry: HostConnectionEntry = {
         connection,
         joined: false,
         timeout: setTimeout(() => remove(connectionId), CONNECTION_TIMEOUT),
+        lastSnapshot: null,
+        lastFullLog: null,
       };
       connections.set(connectionId, entry);
       connection.on("close", () => remove(connectionId));
@@ -344,7 +536,7 @@ export function hostSession(onChange: (view: SessionView) => void): MultiplayerS
       connection.on("data", value => {
         if (closed || connections.get(connectionId) !== entry) return;
         try {
-          const message = parseClientMessage(value);
+          const message = decodeClientWireMessage(value);
           if (message.type === "join") {
             if (entry.joined) throw new GameError("This connection has already joined.");
             const joined = room.join(connectionId, message);
@@ -357,9 +549,14 @@ export function hostSession(onChange: (view: SessionView) => void): MultiplayerS
             if (!entry.joined) throw new GameError("Join this room before sending commands.");
             room.submitProfile(connectionId, message.stats);
             publish();
-          } else if (message.type === "sync") {
+          } else if (message.type === "resync") {
             if (!entry.joined) throw new GameError("Join this room before sending commands.");
-            send(connection, { type: "snapshot", snapshot: room.snapshot(connectionId) }, () => remove(connectionId));
+            entry.lastSnapshot = null;
+            entry.lastFullLog = null;
+            const peerSnapshot = room.snapshot(connectionId);
+            entry.lastSnapshot = peerSnapshot;
+            entry.lastFullLog = room.game ? [...room.game.log] : null;
+            send(connection, { type: "snapshot", snapshot: peerSnapshot }, () => remove(connectionId));
           } else {
             if (!entry.joined) throw new GameError("Join this room before sending commands.");
             const result = room.command(connectionId, message);
@@ -373,7 +570,7 @@ export function hostSession(onChange: (view: SessionView) => void): MultiplayerS
       });
     },
   });
-  function perform(operation: () => void) {
+  function perform(operation: () => void, options?: { broadcastPeers?: boolean }) {
     if (closed) return;
     const previousVersion = room.version;
     try { operation(); view = { ...view, error: null }; }
@@ -382,8 +579,14 @@ export function hostSession(onChange: (view: SessionView) => void): MultiplayerS
       emitHostView();
       return;
     }
-    if (room.version !== previousVersion) publish();
-    else emitHostView();
+    if (room.version !== previousVersion) {
+      if (options?.broadcastPeers === false) {
+        view = { ...view, snapshot: room.snapshot() };
+        emitHostView();
+      } else {
+        publish();
+      }
+    } else emitHostView();
   }
   onChange(view);
   return {
@@ -391,8 +594,8 @@ export function hostSession(onChange: (view: SessionView) => void): MultiplayerS
     setVictoryPointsToWin: points => perform(() => room.setVictoryPointsToWin(points)),
     setBoardTheme: theme => perform(() => room.setBoardTheme(theme)),
     setCustomMapConfig: config => perform(() => room.setCustomMapConfig(config)),
-    shuffleBoard: () => perform(() => room.shuffleBoard()),
-    useMapSeed: seed => perform(() => room.useMapSeed(seed)),
+    shuffleBoard: () => perform(() => room.shuffleBoard(), { broadcastPeers: false }),
+    useMapSeed: seed => perform(() => room.useMapSeed(seed), { broadcastPeers: false }),
     startGame: () => perform(() => {
       const waiting = room.snapshot().pendingPlayers ?? [];
       room.start();
@@ -415,7 +618,8 @@ export function hostSession(onChange: (view: SessionView) => void): MultiplayerS
     renameComputer: (playerId, name) => perform(() => room.renameComputer(playerId, name)),
     perform: (action, expectedVersion) => perform(() => room.performBoard(action, expectedVersion)),
     selectBuild: (piece, expectedVersion) => perform(() => room.selectBuild(piece, undefined, expectedVersion)),
-    reconnect: () => { if (!closed) link.reconnect(); },
+    reconnect: () => { if (!closed) link.reconnect(true, true); },
+    refreshSignaling: () => { if (!closed) link.refresh(); },
     announceClose: () => {
       if (closed) return;
       for (const entry of connections.values()) {
@@ -453,6 +657,7 @@ export function joinSession(invitation: Invitation, name: string, onChange: (vie
   let retryAttempt = 0;
   let pendingRetry = false;
   let requestId: string | null = null;
+  let resyncRequestedVersion: number | null = null;
   let guestWasInactive = isPageOfflineOrHidden();
   let view: SessionView = { role: "player", status: "connecting", invitationUrl: null, snapshot: null, error: null, pending: false };
   function publish() { onChange({ ...view, error: view.error || signalingError || storageError }); }
@@ -487,6 +692,7 @@ export function joinSession(invitation: Invitation, name: string, onChange: (vie
     if (closed) return;
     clearIceGrace();
     clearSyncProbe();
+    resyncRequestedVersion = null;
     const previous = connection;
     connection = null;
     previous?.removeAllListeners();
@@ -507,17 +713,25 @@ export function joinSession(invitation: Invitation, name: string, onChange: (vie
       syncProbeTimeout = undefined;
       handleProbeFailure();
     }, SYNC_PROBE_TIMEOUT);
-    send(activeConnection, { type: "sync" }, handleProbeFailure);
+    send(activeConnection, { type: "resync" }, handleProbeFailure);
   }
   function connect() {
     if (closed || stopped || connection) return;
+    if (link.peer.destroyed || link.peer.disconnected) {
+      link.reconnect(false);
+      return;
+    }
     clearTimeout(retry); retry = undefined;
     pendingRetry = false;
     clearIceGrace();
     clearSyncProbe();
     view = { ...view, status: "connecting", error: null };
     publish();
-    const current = link.peer.connect(invitation.hostId, { reliable: true, serialization: "binary" });
+    const current = link.peer.connect(invitation.hostId, { reliable: true, serialization: "raw" });
+    if (!current) {
+      disconnect({ key: "PeerJS signaling disconnected. Existing local connections may continue; reconnecting automatically." });
+      return;
+    }
     connection = current;
     const failed = (reason:
       | "Connection to the host was lost. Keep both pages open."
@@ -566,7 +780,7 @@ export function joinSession(invitation: Invitation, name: string, onChange: (vie
     current.on("data", value => {
       if (closed || connection !== current) return;
       let message: ServerMessage;
-      try { message = parseServerMessage(value); }
+      try { message = decodeServerWireMessage(value); }
       catch { stopped = true; disconnect({ key: "The host sent an invalid network message. Reconnect only to a trusted host." }, false); return; }
       clearSyncProbe();
       switch (message.type) {
@@ -607,6 +821,7 @@ export function joinSession(invitation: Invitation, name: string, onChange: (vie
         }
         case "snapshot":
           if (view.snapshot && message.snapshot.version < view.snapshot.version) return;
+          resyncRequestedVersion = null;
           retryAttempt = 0;
           pendingRetry = false;
           if (message.snapshot.game?.gameId !== view.snapshot?.game?.gameId) clearPending();
@@ -614,6 +829,30 @@ export function joinSession(invitation: Invitation, name: string, onChange: (vie
           view = { ...view, status: "connected", snapshot: message.snapshot, error: null };
           publish();
           break;
+        case "delta": {
+          const currentSnapshot = view.snapshot;
+          if (currentSnapshot && message.delta.version <= currentSnapshot.version) return;
+          if (!currentSnapshot || message.delta.baseVersion !== currentSnapshot.version) {
+            if (resyncRequestedVersion !== message.delta.version) {
+              resyncRequestedVersion = message.delta.version;
+              send(current, { type: "resync" }, failed);
+            }
+            return;
+          }
+          const nextSnapshot = applyRoomSnapshotDelta(currentSnapshot, message.delta);
+          if (!nextSnapshot || !validatePhoneSnapshot(nextSnapshot)) {
+            stopped = true;
+            disconnect({ key: "The host sent an invalid network message. Reconnect only to a trusted host." }, false);
+            return;
+          }
+          resyncRequestedVersion = null;
+          retryAttempt = 0;
+          pendingRetry = false;
+          if (!requestId) { clearTimeout(timeout); timeout = undefined; }
+          view = { ...view, status: "connected", snapshot: nextSnapshot, error: null };
+          publish();
+          break;
+        }
         case "result":
           if (message.requestId !== requestId) return;
           clearPending();
@@ -653,7 +892,7 @@ export function joinSession(invitation: Invitation, name: string, onChange: (vie
     failed: error => {
       signalingError = error;
       if (connection?.open) publish();
-      else disconnect(error);
+      else disconnect(error, link.isHealthy());
     },
     connection: connection => connection.close(),
   });
@@ -684,7 +923,9 @@ export function joinSession(invitation: Invitation, name: string, onChange: (vie
       }
       if (pendingRetry) {
         pendingRetry = false;
-        link.reconnect(false);
+        link.reconnect(false, !link.isHealthy());
+      } else if (returningFromInactive && !retry) {
+        link.reconnect(false, !link.isHealthy());
       }
     },
     () => {
@@ -712,7 +953,7 @@ export function joinSession(invitation: Invitation, name: string, onChange: (vie
       clearSyncProbe();
       clearTimeout(retry); retry = undefined;
       if (!connection?.open) disconnect({ key: "Reconnecting to the host." }, false);
-      link.reconnect();
+      link.reconnect(true, !link.isHealthy());
     },
     close: () => {
       if (closed) return;

@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { emptyResources, getTradeRatio, RESOURCES, resourceTotal } from "../game/engine";
 import type { Board, GameAction, Player, Resource, Resources, TradeOffer } from "../game/types";
+import type { PhoneCapabilities } from "../multiplayer/types";
 import { resourceName } from "../i18n";
 import { useLanguage, useTranslation } from "../localization";
 import { gameplayTranslations } from "../translations/gameplay";
@@ -26,7 +27,7 @@ export function TradeDialog({
   onSubmit,
   onModeChange,
 }: {
-  game: { board: Board; bank: Resources; players: Pick<Player, "id">[] };
+  game: { board?: Board; capabilities?: Pick<PhoneCapabilities, "tradeRatios">; bank: Resources; players: Pick<Player, "id">[] };
   player: Pick<Player, "id" | "resources">;
   initialOffer?: TradeOffer | null;
   initialMode?: "bank" | "players";
@@ -41,8 +42,9 @@ export function TradeDialog({
   const [tradeMode, setTradeMode] = useState<"bank" | "players">(() => initialOffer ? "players" : initialMode);
   const [playerTradeMode, setPlayerTradeMode] = useState<"request" | "offer">(() => initialOffer?.give ? "offer" : "request");
   const tradeRatios = useMemo(
-    () => Object.fromEntries(RESOURCES.map(resource => [resource, getTradeRatio(game, player.id, resource)])) as Record<Resource, number>,
-    [game, player.id],
+    () => game.capabilities?.tradeRatios
+      ?? Object.fromEntries(RESOURCES.map(resource => [resource, getTradeRatio({ board: game.board!, players: game.players }, player.id, resource)])) as Record<Resource, number>,
+    [game.board, game.capabilities?.tradeRatios, game.players, player.id],
   );
   const [giveResource, setGiveResource] = useState<Resource>(() =>
     RESOURCES.find(resource => player.resources[resource] >= tradeRatios[resource]) ?? "wood",

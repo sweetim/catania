@@ -19,7 +19,7 @@ export type SharedRollProduction = {
 };
 
 export function computeSharedRollProduction(previous: PublicGame, next: PublicGame): SharedRollProduction {
-  if (!next.dice) return { producingTileIds: [], shortages: [] };
+  if (!next.dice || !next.board) return { producingTileIds: [], shortages: [] };
   const rolledNumber = next.dice[0] + next.dice[1];
   if (rolledNumber === 7) return { producingTileIds: [], shortages: [] };
 

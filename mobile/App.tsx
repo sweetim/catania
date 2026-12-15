@@ -97,8 +97,8 @@ function CataniaMobileShell() {
   const lastInvalidScanTimestampReference = useRef<number>(0);
   const scannerCopy = SCANNER_COPY[scannerLanguage];
 
-  const navigateOffline = useCallback((targetUrl: string) => {
-    if (targetUrl === currentUrlReference.current) return;
+  const navigateOffline = useCallback((targetUrl: string, forceReload = false) => {
+    if (!forceReload && targetUrl === currentUrlReference.current) return;
     currentUrlReference.current = targetUrl;
     setCurrentUrl(targetUrl);
     setReloadKey((previousKey) => previousKey + 1);
@@ -122,7 +122,7 @@ function CataniaMobileShell() {
     const subscription = Linking.addEventListener("url", ({ url }) => {
       const normalized = normalizeDeepLinkUrl(url);
       if (normalized) {
-        navigateOffline(normalized);
+        navigateOffline(normalized, true);
       }
     });
 
@@ -166,7 +166,7 @@ function CataniaMobileShell() {
       hasScannedReference.current = true;
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       setScannerVisible(false);
-      navigateOffline(invitationUrl);
+      navigateOffline(invitationUrl, true);
     },
     [navigateOffline],
   );
