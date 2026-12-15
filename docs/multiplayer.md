@@ -135,7 +135,9 @@ connected roads, and awards, with the same active-turn and public-score-leader
 highlights as single-device play (plus stat-change bumps and award-claim pops).
 Disconnected human players are marked. During active attention phases (discards,
 gold selection, theft, robber/pirate movement, Road Building, or active build
-placement), a compact floating phase pill appears over the board mat, and brief
+placement), a compact floating phase pill appears over the board mat (with urgent
+styling for discards, robber/pirate movement, theft selection, volcano alchemy,
+and sabotage), and brief
 public event callouts announce claimed or stolen awards, island bonuses, played
 development cards, robberies, sabotage, and bank shortages. Dice rolls finish
 tumbling before matching tiles highlight and harvest bursts play, and accurate
@@ -235,7 +237,9 @@ cannot yet be played; eligible action cards are confirmed in the same dialog.
 Resource-affecting choices show your hand, and discards show selected and remaining
 counts. Only your own development cards and exact resource counts are shown. The
 host checks the state version of submitted choices, so an outdated dialog cannot
-silently apply its selection to a changed game.
+silently apply its selection to a changed game; if a theft confirmation fails on a
+stale version while the theft phase remains active, the victim picker reopens with
+the error message.
 
 New rolls animate the actual dice received from the host without delaying game
 state or computer turns, and show any resources you gained from that roll right
@@ -303,7 +307,10 @@ room by entering the code before starting.
 ## Reconnect A Phone
 
 A disconnected phone can use **Reconnect** or reload the invitation in the same
-tab. Its room-specific reconnect credential is kept in `sessionStorage`; clearing
+tab. Returning a backgrounded or offline phone tab to the foreground also probes
+the host for the latest snapshot so missed updates (such as a robber-move theft
+prompt) arrive immediately, and automatically reconnects if the direct channel went
+silently unresponsive. Its room-specific reconnect credential is kept in `sessionStorage`; clearing
 that storage, changing browsers, or opening a new tab can lose access to the
 seat. A stored credential, not a name, authorizes this reconnection. Admitted
 phones can reclaim their existing seats while the original host remains open;

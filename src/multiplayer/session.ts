@@ -28,6 +28,7 @@ const RETRY_DELAY = 2000;
 const MAXIMUM_RETRY_BACKOFF_EXPONENT = 4;
 const CONNECTION_TIMEOUT = 15000;
 const ICE_DISCONNECT_GRACE = 4000;
+const SYNC_PROBE_TIMEOUT = 4000;
 const SIGNALING_REATTACH_POLL_INTERVAL = 500;
 const SIGNALING_REATTACH_SETTLE_DELAY = 1500;
 const SIGNALING_REFRESH_THROTTLE = 5000;
@@ -652,6 +653,7 @@ export function joinSession(invitation: Invitation, name: string, onChange: (vie
   let retry: Timer | undefined;
   let timeout: Timer | undefined;
   let iceGraceTimeout: Timer | undefined;
+  let syncProbeTimeout: Timer | undefined;
   let retryAttempt = 0;
   let pendingRetry = false;
   let requestId: string | null = null;
@@ -663,6 +665,12 @@ export function joinSession(invitation: Invitation, name: string, onChange: (vie
     if (iceGraceTimeout !== undefined) {
       clearTimeout(iceGraceTimeout);
       iceGraceTimeout = undefined;
+    }
+  }
+  function clearSyncProbe() {
+    if (syncProbeTimeout !== undefined) {
+      clearTimeout(syncProbeTimeout);
+      syncProbeTimeout = undefined;
     }
   }
   function scheduleRetry() {
@@ -683,6 +691,7 @@ export function joinSession(invitation: Invitation, name: string, onChange: (vie
   function disconnect(error: GameMessage, retryConnection = true) {
     if (closed) return;
     clearIceGrace();
+    clearSyncProbe();
     resyncRequestedVersion = null;
     const previous = connection;
     connection = null;
@@ -693,6 +702,19 @@ export function joinSession(invitation: Invitation, name: string, onChange: (vie
     publish();
     if (retryConnection) scheduleRetry();
   }
+  function probeConnection() {
+    const activeConnection = connection;
+    if (closed || stopped || !activeConnection?.open || !view.snapshot || requestId || syncProbeTimeout !== undefined) return;
+    const handleProbeFailure = () => {
+      if (closed || connection !== activeConnection) return;
+      disconnect({ key: "Connection to the host was lost. Keep both pages open. Reconnecting automatically." });
+    };
+    syncProbeTimeout = setTimeout(() => {
+      syncProbeTimeout = undefined;
+      handleProbeFailure();
+    }, SYNC_PROBE_TIMEOUT);
+    send(activeConnection, { type: "resync" }, handleProbeFailure);
+  }
   function connect() {
     if (closed || stopped || connection) return;
     if (link.peer.destroyed || link.peer.disconnected) {
@@ -702,6 +724,7 @@ export function joinSession(invitation: Invitation, name: string, onChange: (vie
     clearTimeout(retry); retry = undefined;
     pendingRetry = false;
     clearIceGrace();
+    clearSyncProbe();
     view = { ...view, status: "connecting", error: null };
     publish();
     const current = link.peer.connect(invitation.hostId, { reliable: true, serialization: "raw" });
@@ -759,6 +782,7 @@ export function joinSession(invitation: Invitation, name: string, onChange: (vie
       let message: ServerMessage;
       try { message = decodeServerWireMessage(value); }
       catch { stopped = true; disconnect({ key: "The host sent an invalid network message. Reconnect only to a trusted host." }, false); return; }
+      clearSyncProbe();
       switch (message.type) {
         case "admitted":
           credential = message.credential;
@@ -892,7 +916,11 @@ export function joinSession(invitation: Invitation, name: string, onChange: (vie
       if (closed) return;
       const returningFromInactive = guestWasInactive;
       guestWasInactive = false;
-      if (stopped || connection?.open) return;
+      if (stopped) return;
+      if (connection?.open) {
+        if (returningFromInactive) probeConnection();
+        return;
+      }
       if (pendingRetry) {
         pendingRetry = false;
         link.reconnect(false, !link.isHealthy());
@@ -903,6 +931,7 @@ export function joinSession(invitation: Invitation, name: string, onChange: (vie
     () => {
       if (closed) return;
       guestWasInactive = true;
+      clearSyncProbe();
       if (!retry) return;
       clearTimeout(retry);
       retry = undefined;
@@ -921,6 +950,7 @@ export function joinSession(invitation: Invitation, name: string, onChange: (vie
       retryAttempt = 0;
       pendingRetry = false;
       clearIceGrace();
+      clearSyncProbe();
       clearTimeout(retry); retry = undefined;
       if (!connection?.open) disconnect({ key: "Reconnecting to the host." }, false);
       link.reconnect(true, !link.isHealthy());
@@ -930,6 +960,7 @@ export function joinSession(invitation: Invitation, name: string, onChange: (vie
       closed = true;
       unsubscribeGuestVisibility();
       clearIceGrace();
+      clearSyncProbe();
       clearTimeout(retry); retry = undefined;
       clearPending();
       connection?.removeAllListeners(); connection?.close(); connection = null;

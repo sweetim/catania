@@ -229,7 +229,7 @@ const SharedBoardPhaseBanner = memo(function SharedBoardPhaseBanner({ game, buil
     .otherwise(() => null);
 
   if (!label) return null;
-  const urgent = game.phase.type === "discard" || game.phase.type === "robber" || game.phase.type === "volcano-gold" || buildMode === "sabotage";
+  const urgent = game.phase.type === "discard" || game.phase.type === "robber" || game.phase.type === "steal" || game.phase.type === "volcano-gold" || buildMode === "sabotage";
 
   return (
     <div
@@ -468,6 +468,7 @@ function PlayerControls({ snapshot, disabled, syncing, error, perform, selectBui
   const [turnArrived, setTurnArrived] = useState(false);
   const previousActiveReference = useRef<{ gameId: string; active: boolean }>({ gameId: game.gameId, active });
   const pendingDevelopmentPurchase = useRef<{ gameId: string; existingIds: Set<string> } | null>(null);
+  const pendingStealSubmission = useRef(false);
   const rollIdentity = game.dice ? `${game.gameId}:${game.turnNumber}:${game.activePlayerId}:${game.dice[0]}:${game.dice[1]}` : null;
   const previousRollReference = useRef<{
     gameId: string;
@@ -725,6 +726,21 @@ function PlayerControls({ snapshot, disabled, syncing, error, perform, selectBui
     };
   }, [discardCount, choosingGold, active && game.phase.type === "steal", tradeIdentity]);
 
+  useEffect(() => {
+    if (!pendingStealSubmission.current) return;
+    if (!active || game.phase.type !== "steal") {
+      pendingStealSubmission.current = false;
+      return;
+    }
+    if (syncing) return;
+    pendingStealSubmission.current = false;
+    if (error) {
+      setEditor(null);
+      setConfirmation(null);
+      setDetails("steal");
+    }
+  }, [syncing, error, active, game.phase.type]);
+
   function openTradeEditor(mode?: "bank" | "players") {
     if (mode) setTradeMode(mode);
     setEditorVersion(snapshot.version);
@@ -734,6 +750,7 @@ function PlayerControls({ snapshot, disabled, syncing, error, perform, selectBui
   }
 
   function send(action: GameAction, expectedVersion = snapshot.version, trade?: TradeIdentity) {
+    pendingStealSubmission.current = action.type === "steal";
     if (action.type === "buy-development") {
       pendingDevelopmentPurchase.current = {
         gameId: game.gameId,
@@ -1105,6 +1122,7 @@ function PlayerControls({ snapshot, disabled, syncing, error, perform, selectBui
         setDetails(null);
         setConfirmation({ action: { type: "steal", playerId }, title: "Confirm theft", description: victim.resourceCount > 0 ? "Steal one random resource from {name}." : "{name} has no resources. Finish without taking a card.", parameters: { name: victim.name }, version: snapshot.version, returnTo: "steal" });
       }} /></div>
+      {error && <p role="alert" className="mt-3 text-sm text-clay">{error}</p>}
     </Dialog>}
     {details === "trade-response" && trade && <Dialog title={translateText(trade.give ? "Trade offer" : "Trade request")} onClose={() => setDetails(null)} summary={<ResourceInventory resources={player.resources} />}>
       <OpenTrade trade={trade} viewer={player} players={game.players} chosenResources={chosen} disabled={disabled} error={error}

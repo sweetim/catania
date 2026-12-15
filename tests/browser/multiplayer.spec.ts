@@ -3271,7 +3271,13 @@ test("private dialogs keep development cards, discards, theft and trades accessi
   await screenshot(phone, testInfo, "private-theft-confirmation");
   await confirmTheft.getByRole("button", { name: "Confirm", exact: true }).click();
   await expect.poll(async () => (await sentActions(phone)).at(-1)).toMatchObject({ version: snapshot.version, action: { type: "steal", playerId: opponent.id } });
+  await expect(theft).toBeVisible();
+  await expect(theft.getByRole("alert")).toContainText("The game changed");
+  await theft.getByRole("button", { name: "Close dialog", exact: true }).click();
+  await expect(theft).toHaveCount(0);
   await expect(phone.getByRole("alert")).toContainText("The game changed");
+  await phone.getByRole("button", { name: "Choose player", exact: true }).click();
+  await expect(theft).toBeVisible();
 
   await phone.emulateMedia({ reducedMotion: "no-preference" });
   game.phase = { type: "finished" };
@@ -4681,6 +4687,198 @@ test("host and phone keep multiplayer parity for Reveal tornado location, Blessi
 });
 
 for (const locale of ["en-US", "ja-JP"] as const) {
+  test(`moving the robber on the shared board opens the steal dialog on the active phone in ${locale}`, { tag: "@desktop-only" }, async ({ multiplayer }, testInfo) => {
+    const japanese = locale === "ja-JP";
+    const labels = japanese ? {
+      invitation: "ゲームへの招待",
+      yourName: "あなたの名前",
+      connect: "ゲームに接続",
+      admit: (name: string) => `${name}の参加を承認`,
+      startGame: "ゲームを開始",
+      copyMapCode: "マップコードをコピー",
+      placeSettlement: /に開拓地を配置$/,
+      buildRoad: /に街道を建設$/,
+      confirmPlacement: "配置を確定",
+      rollDice: "サイコロを振る",
+      moveRobberTile: /^盗賊を/,
+      confirmRobberPopup: "ここに盗賊を移動しますか？",
+      tablePhase: "ゲームの進行状況",
+      choosingTheft: (name: string) => `${name}が奪う相手を選んでいます`,
+      stealDialog: "資源を奪う相手を選ぶ",
+      confirmTheftDialog: "強奪の確認",
+      confirmTheftButton: "確定",
+      robberyNotice: "資源強奪のお知らせ",
+      victimLabel: (seatNumber: number, name: string, count: number) => `${seatNumber} ${name} 資源${count}枚`,
+    } : {
+      invitation: "Game invitation",
+      yourName: "Your name",
+      connect: "Connect to game",
+      admit: (name: string) => `Admit ${name}`,
+      startGame: "Start game",
+      copyMapCode: "Copy map code",
+      placeSettlement: /^Place settlement at /,
+      buildRoad: /^Build road at /,
+      confirmPlacement: "Confirm placement",
+      rollDice: "Roll the dice",
+      moveRobberTile: /^Move robber to /,
+      confirmRobberPopup: "Move the robber here?",
+      tablePhase: "Table phase",
+      choosingTheft: (name: string) => `${name} is choosing a theft target`,
+      stealDialog: "Choose a player to steal from",
+      confirmTheftDialog: "Confirm theft",
+      confirmTheftButton: "Confirm",
+      robberyNotice: "Robbery notification",
+      victimLabel: (seatNumber: number, name: string, count: number) => `${seatNumber} ${name} ${count} resources`,
+    };
+
+    const host = await multiplayer.newPage("Host", false, locale);
+    await host.addInitScript(() => {
+      let seed = 1;
+      Object.defineProperty(crypto, "getRandomValues", {
+        configurable: true,
+        value: (values: Uint32Array) => {
+          for (let index = 0; index < values.length; index++) {
+            seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+            values[index] = seed;
+          }
+          return values;
+        },
+      });
+    });
+    await host.goto("/?multiplayer=1");
+    const invitationField = host.getByLabel(labels.invitation, { exact: true });
+    await expect(invitationField).toHaveValue(/#host=.+&secret=.+/);
+    const invitation = await invitationField.inputValue();
+
+    const phones = new Map<string, Page>();
+    for (const name of ["Alex", "Sam", "Taylor"]) {
+      const phone = await multiplayer.newPage(name, true, locale);
+      phones.set(name, phone);
+      await phone.goto(invitation);
+      await phone.getByLabel(labels.yourName, { exact: true }).fill(name);
+      await phone.getByRole("button", { name: labels.connect, exact: true }).click();
+      await host.getByRole("button", { name: labels.admit(name), exact: true }).click();
+      await expect.poll(async () => (await latestSnapshot(phone)).playerId).toBeTruthy();
+    }
+    await host.getByRole("button", { name: labels.startGame, exact: true }).click();
+    await expect(host.getByTestId("game-phase")).toBeVisible();
+    const mapSeed = (await host.getByRole("button", { name: labels.copyMapCode, exact: true }).innerText()).trim();
+    const board = createBoard(seededRandom(mapSeed));
+
+    const settlementOwnersByVertex = new Map<string, string>();
+    for (let placement = 0; placement < 6; placement++) {
+      await expect(host.getByTestId("game-phase")).toHaveAttribute("data-phase", "setup-settlement");
+      const ownerName = (await host.getByTestId("game-phase").getAttribute("data-active-player"))!;
+      const settlementButton = host.getByRole("button", { name: labels.placeSettlement }).first();
+      const vertexMatch = (await settlementButton.getAttribute("aria-label"))?.match(/vertex-\d+/);
+      expect(vertexMatch).toBeTruthy();
+      settlementOwnersByVertex.set(vertexMatch![0], ownerName);
+      await settlementButton.click();
+      await host.getByRole("button", { name: labels.confirmPlacement, exact: true }).click();
+      await host.getByRole("button", { name: labels.buildRoad }).first().click();
+      await host.getByRole("button", { name: labels.confirmPlacement, exact: true }).click();
+    }
+
+    const pages = [host, ...phones.values()];
+    await expect(host.getByTestId("game-phase")).toHaveAttribute("data-phase", "roll");
+    const activeName = (await host.getByTestId("game-phase").getAttribute("data-active-player"))!;
+    const activePhone = phones.get(activeName)!;
+    await expectPhase(pages, "roll", activeName);
+    await activePhone.setViewportSize({ width: 320, height: 568 });
+    await expect(activePhone.getByRole("button", { name: labels.rollDice, exact: true })).toBeEnabled();
+
+    // Deterministically force the next two Uint32Array(1) draws (dice 3 and 4) to roll a 7.
+    await host.evaluate(() => {
+      const previous = crypto.getRandomValues.bind(crypto);
+      const forcedValues = [0x60000000, 0x90000000];
+      Object.defineProperty(crypto, "getRandomValues", {
+        configurable: true,
+        value: <T extends ArrayBufferView>(array: T): T => {
+          if (array instanceof Uint32Array && array.length === 1 && forcedValues.length > 0) {
+            array[0] = forcedValues.shift()!;
+            if (forcedValues.length === 0) {
+              Object.defineProperty(crypto, "getRandomValues", { configurable: true, value: previous });
+            }
+            return array;
+          }
+          return previous(array);
+        },
+      });
+    });
+
+    await activePhone.getByRole("button", { name: labels.rollDice, exact: true }).click();
+    await expectPhase(pages, "robber", activeName);
+
+    const robberSnapshot = await latestSnapshot(activePhone);
+    const legalTiles = board.tiles.filter(tile => tile.terrain !== "desert");
+    let targetIndex = -1;
+    let chosenVictimName = "";
+    for (let index = 0; index < legalTiles.length; index++) {
+      const tile = legalTiles[index]!;
+      const adjacentOpponentNames = new Set<string>();
+      for (const vertexId of tile.vertexIds) {
+        const ownerName = settlementOwnersByVertex.get(vertexId);
+        if (ownerName && ownerName !== activeName) {
+          adjacentOpponentNames.add(ownerName);
+        }
+      }
+      const richVictimName = [...adjacentOpponentNames].find(name =>
+        (robberSnapshot.game!.players.find(player => player.name === name)?.resourceCount ?? 0) > 0,
+      );
+      if (richVictimName) {
+        targetIndex = index;
+        chosenVictimName = richVictimName;
+        break;
+      }
+    }
+    expect(targetIndex).toBeGreaterThanOrEqual(0);
+    const victimPlayer = robberSnapshot.game!.players.find(player => player.name === chosenVictimName)!;
+    const victimSeatNumber = robberSnapshot.game!.players.indexOf(victimPlayer) + 1;
+    const victimPhone = phones.get(victimPlayer.name)!;
+    const bystanderPhone = [...phones.entries()].find(([name]) => name !== activeName && name !== victimPlayer.name)![1];
+
+    await host.getByRole("button", { name: labels.moveRobberTile }).nth(targetIndex).click();
+    await expect(host.getByRole("group", { name: japanese ? "配置の確認" : "Placement confirmation", exact: true }))
+      .toContainText(labels.confirmRobberPopup);
+    await host.getByRole("button", { name: labels.confirmPlacement, exact: true }).click();
+
+    await expectPhase(pages, "steal", activeName);
+    const phaseBanner = host.getByRole("status", { name: labels.tablePhase, exact: true });
+    await expect(phaseBanner).toBeVisible();
+    await expect(phaseBanner).toHaveAttribute("data-urgent", "true");
+    await expect(phaseBanner).toContainText(labels.choosingTheft(activeName));
+
+    const stealDialog = activePhone.getByRole("dialog", { name: labels.stealDialog, exact: true });
+    await expect(stealDialog).toBeVisible();
+    const victimChoice = stealDialog.getByRole("button", {
+      name: labels.victimLabel(victimSeatNumber, victimPlayer.name, victimPlayer.resourceCount),
+      exact: true,
+    });
+    await expect(victimChoice).toBeVisible();
+    await noHorizontalOverflow(activePhone);
+    expect(await stealDialog.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+    await screenshot(host, testInfo, `e2e-shared-steal-${locale}`);
+    await screenshot(activePhone, testInfo, `e2e-phone-steal-${locale}`);
+
+    for (const [name, phone] of phones) {
+      if (name === activeName) continue;
+      await expect(phone.getByRole("dialog", { name: labels.stealDialog, exact: true })).toHaveCount(0);
+      await expect(phone.locator("dialog")).toHaveCount(0);
+    }
+
+    await victimChoice.click();
+    const confirmTheft = activePhone.getByRole("dialog", { name: labels.confirmTheftDialog, exact: true });
+    await expect(confirmTheft).toBeVisible();
+    await confirmTheft.getByRole("button", { name: labels.confirmTheftButton, exact: true }).click();
+
+    await expectPhase(pages, "actions", activeName);
+    await expect(phaseBanner).toHaveCount(0);
+    await expect(activePhone.getByRole("region", { name: labels.robberyNotice, exact: true })).toBeVisible();
+    await expect(victimPhone.getByRole("region", { name: labels.robberyNotice, exact: true })).toBeVisible();
+    await expect(bystanderPhone.getByRole("region", { name: labels.robberyNotice, exact: true, includeHidden: true })).toHaveCount(0);
+    await expect(host.getByRole("region", { name: labels.robberyNotice, exact: true, includeHidden: true })).toHaveCount(0);
+  });
+
   test(`host recovers dropped signaling on Show invitation and lets disconnected phones rejoin mid-game in ${locale}`, async ({ multiplayer }, testInfo) => {
     const isJapanese = locale === "ja-JP";
     const host = await multiplayer.newPage(`Host-${locale}`);
@@ -4841,4 +5039,3 @@ test("WebRTC gameplay uses compact incremental deltas without board payloads and
   await expect(alex.getByLabel("Your hand and actions", { exact: true })).toBeVisible();
   expect((await latestSnapshot(alex)).version).toBeGreaterThanOrEqual(snapshotBeforeGap.version);
 });
-
