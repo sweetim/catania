@@ -234,9 +234,10 @@ describe("Volcano Islands", () => {
     expect(parseServerMessage({ type: "snapshot", snapshot })).toEqual({ type: "snapshot", snapshot });
 
     // Validate multiplayer snapshot protocol with a populated multi-strike + road-destruction eruption.
+    const hostBoard = room.snapshot().game!.board!;
     const populatedSnapshot = structuredClone(snapshot);
-    const volcanoTile = populatedSnapshot.game!.board.tiles.find(tile => tile.terrain === "volcano")!;
-    const struckEdge = populatedSnapshot.game!.board.edges.find(edge => edge.vertexIds.includes(volcanoTile.vertexIds[0]!))!;
+    const volcanoTile = hostBoard.tiles.find(tile => tile.terrain === "volcano")!;
+    const struckEdge = hostBoard.edges.find(edge => edge.vertexIds.includes(volcanoTile.vertexIds[0]!))!;
     populatedSnapshot.game!.lastEruption = {
       id: 1,
       tileId: volcanoTile.id,

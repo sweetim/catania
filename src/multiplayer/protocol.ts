@@ -1,14 +1,18 @@
 import { RESOURCES } from "../game/engine";
 import { GameError, isGameMessage } from "../game/messages";
 import type { GameMessage } from "../game/messages";
-import { isCustomMapConfigDraft, isFogWorld, isGameVariant, isVictoryPointsToWin, type GameAction, type Resources } from "../game/types";
+import { isCustomMapConfigDraft, isGameVariant, isVictoryPointsToWin, type GameAction, type Resources } from "../game/types";
 import { normalizeMapSeed } from "../game/board";
 import type { ProfileStats } from "../profile";
 import { isBoardThemeId } from "../themes";
-import type { BuildMode, RoomSnapshot } from "./types";
+import type { BuildMode, RoomSnapshot, RoomSnapshotDelta } from "./types";
+
+export const MAXIMUM_CLIENT_MESSAGE_BYTES = 8192;
+export const MAXIMUM_SERVER_MESSAGE_BYTES = 32768;
 
 export type JoinMessage = { type: "join"; secret: string; name: string; credential?: string; userId?: string };
 export type ProfileStatsMessage = { type: "profile-stats"; stats: ProfileStats };
+export type ResyncMessage = { type: "resync" };
 /** Identifies the open trade a player is acting on, so concurrent trade actions survive unrelated version bumps. */
 export type TradeIdentity = {
   offeredBy: string;
@@ -20,9 +24,11 @@ export type Command = { requestId: string; version: number } & (
   | { type: "action"; action: GameAction; trade?: TradeIdentity }
   | { type: "select-build"; piece: BuildMode }
 );
+export type ClientMessage = JoinMessage | Command | ProfileStatsMessage | ResyncMessage;
 export type CommandResult = { type: "result"; requestId: string; error: GameMessage | null };
 export type ServerMessage =
   | { type: "snapshot"; snapshot: RoomSnapshot }
+  | { type: "delta"; delta: RoomSnapshotDelta }
   | { type: "admitted"; credential: string }
   | { type: "request-profile" }
   | CommandResult
@@ -67,8 +73,8 @@ const IDENTIFIER_PATTERNS = {
   tile: /^tile-[0-9]{1,3}$/,
   development: /^development-[0-9]{1,3}$/,
 } as const;
-const ISLAND_ID_PATTERN = /^(main|island-[1-9][0-9]{0,2})$/;
 const TEXT_ENCODER = new TextEncoder();
+const TEXT_DECODER = new TextDecoder("utf-8", { fatal: true });
 
 function identifier(value: unknown, kind: "player" | "vertex" | "edge" | "tile" | "development"): value is string {
   return typeof value === "string" && IDENTIFIER_PATTERNS[kind].test(value);
@@ -76,13 +82,38 @@ function identifier(value: unknown, kind: "player" | "vertex" | "edge" | "tile" 
 function buildMode(value: unknown): value is BuildMode {
   return value === null || value === "road" || value === "ship" || value === "move-ship" || value === "settlement" || value === "city" || value === "sabotage";
 }
-function messageRecord(value: unknown, maximum: number): RecordValue {
+function messageRecord(value: unknown, maximumBytes: number, checkSize: boolean): RecordValue {
   if (!record(value)) throw new GameError("Invalid network message.");
-  let size: number;
-  try { size = TEXT_ENCODER.encode(JSON.stringify(value)).byteLength; }
-  catch { throw new GameError("Invalid network message."); }
-  if (size > maximum) throw new GameError("Network message is too large.");
+  if (checkSize) {
+    let byteLength: number;
+    try { byteLength = TEXT_ENCODER.encode(JSON.stringify(value)).byteLength; }
+    catch { throw new GameError("Invalid network message."); }
+    if (byteLength > maximumBytes) throw new GameError("Network message is too large.");
+  }
   return value;
+}
+
+export function encodeWireMessage(message: ClientMessage | ServerMessage): Uint8Array {
+  return TEXT_ENCODER.encode(JSON.stringify(message));
+}
+
+function decodeWirePayload(raw: unknown, maximumBytes: number, invalidMessage: GameMessage["key"]): unknown {
+  let bytes: Uint8Array;
+  if (raw instanceof ArrayBuffer) {
+    bytes = new Uint8Array(raw);
+  } else if (ArrayBuffer.isView(raw)) {
+    bytes = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+  } else {
+    throw new GameError(invalidMessage);
+  }
+  if (bytes.byteLength > maximumBytes) {
+    throw new GameError("Network message is too large.");
+  }
+  try {
+    return JSON.parse(TEXT_DECODER.decode(bytes));
+  } catch {
+    throw new GameError(invalidMessage);
+  }
 }
 
 export function parseAction(value: unknown): GameAction {
@@ -123,13 +154,16 @@ export function parseAction(value: unknown): GameAction {
   return value as GameAction;
 }
 
-export function parseClientMessage(value: unknown): JoinMessage | Command | ProfileStatsMessage {
-  const message = messageRecord(value, 8192);
+function parseClientMessageInternal(value: unknown, checkSize: boolean): ClientMessage {
+  const message = messageRecord(value, MAXIMUM_CLIENT_MESSAGE_BYTES, checkSize);
   if (message.type === "join" && fields(message, ["type", "secret", "name"], ["credential", "userId"]) && token(message.secret) && validName(message.name) &&
     (!Object.hasOwn(message, "credential") || token(message.credential)) &&
     (!Object.hasOwn(message, "userId") || token(message.userId))) return message as JoinMessage;
   if (message.type === "profile-stats" && fields(message, ["type", "stats"]) && profileStats(message.stats)) {
     return message as ProfileStatsMessage;
+  }
+  if (message.type === "resync" && fields(message, ["type"])) {
+    return { type: "resync" };
   }
   if (token(message.requestId) && integer(message.version)) {
     if (message.type === "action" && fields(message, ["type", "requestId", "version", "action"], ["trade"]) &&
@@ -142,6 +176,15 @@ export function parseClientMessage(value: unknown): JoinMessage | Command | Prof
     }
   }
   throw new GameError("Invalid network message or unexpected fields.");
+}
+
+export function parseClientMessage(value: unknown): ClientMessage {
+  return parseClientMessageInternal(value, true);
+}
+
+export function decodeClientWireMessage(raw: unknown): ClientMessage {
+  const parsed = decodeWirePayload(raw, MAXIMUM_CLIENT_MESSAGE_BYTES, "Invalid network message.");
+  return parseClientMessageInternal(parsed, false);
 }
 
 function array(value: unknown, maximum: number, check: (value: unknown) => boolean): boolean {
@@ -197,23 +240,37 @@ function phase(value: unknown): boolean {
     default: return false;
   }
 }
-function board(value: unknown): boolean {
-  const position = (value: RecordValue) => typeof value.x === "number" && Number.isFinite(value.x) && typeof value.y === "number" && Number.isFinite(value.y);
-  return record(value) && fields(value, ["tiles", "vertices", "edges", "ports"], ["variant", "fogWorld"]) &&
-    (!Object.hasOwn(value, "variant") || isGameVariant(value.variant)) &&
-    (!Object.hasOwn(value, "fogWorld") || typeof value.fogWorld === "boolean") &&
-    array(value.tiles, 42, tile => record(tile) && fields(tile, ["id", "x", "y", "terrain", "number", "vertexIds"], ["islandId"]) && identifier(tile.id, "tile") && position(tile) &&
-      (!Object.hasOwn(tile, "islandId") || (typeof tile.islandId === "string" && ISLAND_ID_PATTERN.test(tile.islandId))) &&
-      (resource(tile.terrain) || ["desert", "sea", "gold", "fog", "volcano"].includes(tile.terrain as string)) && (tile.number === null || integer(tile.number, 12)) && array(tile.vertexIds, 6, value => identifier(value, "vertex"))) &&
-    array(value.vertices, 130, vertex => record(vertex) && fields(vertex, ["id", "x", "y", "tileIds", "edgeIds", "building"]) && identifier(vertex.id, "vertex") && position(vertex) &&
-      array(vertex.tileIds, 3, value => identifier(value, "tile")) && array(vertex.edgeIds, 3, value => identifier(value, "edge")) &&
-      (vertex.building === null || (record(vertex.building) && fields(vertex.building, ["playerId", "kind"]) && identifier(vertex.building.playerId, "player") && ["settlement", "city"].includes(vertex.building.kind as string)))) &&
-    array(value.edges, 180, edge => record(edge) && fields(edge, ["id", "vertexIds", "playerId"], ["kind"]) &&
-      (!Object.hasOwn(edge, "kind") || edge.kind === "road" || edge.kind === "ship") && identifier(edge.id, "edge") && Array.isArray(edge.vertexIds) && edge.vertexIds.length === 2 &&
-      edge.vertexIds.every(value => identifier(value, "vertex")) && (edge.playerId === null || identifier(edge.playerId, "player"))) &&
-    array(value.ports, 9, port => record(port) && fields(port, ["edgeId", "resource"], ["awaitingCoast"]) &&
-      (!Object.hasOwn(port, "awaitingCoast") || typeof port.awaitingCoast === "boolean") &&
-      identifier(port.edgeId, "edge") && (port.resource === "any" || resource(port.resource)));
+function phoneCapabilities(value: unknown): boolean {
+  if (!record(value) || !fields(value, [
+    "tradeRatios",
+    "pieceCounts",
+    "canPlace",
+    "fogWorld",
+    "hasVolcanoes",
+    "hasRevealedVolcano",
+    "secondSettlement",
+    "canSkipRoads",
+  ])) return false;
+  const tradeRatios = value.tradeRatios;
+  const pieceCounts = value.pieceCounts;
+  const canPlace = value.canPlace;
+  return record(tradeRatios) &&
+    fields(tradeRatios, RESOURCES) &&
+    RESOURCES.every(item => integer(tradeRatios[item], 4) && (tradeRatios[item] as number) >= 2) &&
+    record(pieceCounts) &&
+    fields(pieceCounts, ["settlements", "cities", "roads", "ships"]) &&
+    integer(pieceCounts.settlements, 5) &&
+    integer(pieceCounts.cities, 4) &&
+    integer(pieceCounts.roads, 15) &&
+    integer(pieceCounts.ships, 15) &&
+    record(canPlace) &&
+    fields(canPlace, ["road", "ship", "settlement", "city", "moveShip", "sabotage"]) &&
+    ["road", "ship", "settlement", "city", "moveShip", "sabotage"].every(key => typeof canPlace[key] === "boolean") &&
+    typeof value.fogWorld === "boolean" &&
+    typeof value.hasVolcanoes === "boolean" &&
+    typeof value.hasRevealedVolcano === "boolean" &&
+    typeof value.secondSettlement === "boolean" &&
+    typeof value.canSkipRoads === "boolean";
 }
 function volcanoEruption(value: unknown): boolean {
   return value === null || (
@@ -238,9 +295,168 @@ function volcanoEruption(value: unknown): boolean {
     )
   );
 }
+function diceValue(value: unknown): boolean {
+  return value === null || (Array.isArray(value) && value.length === 2 && value.every(entry => integer(entry, 6) && entry >= 1));
+}
+function awardsValue(value: unknown): boolean {
+  return record(value) &&
+    fields(value, ["longestRoad", "largestArmy"], ["masterSaboteur", "disasterSurvivor"]) &&
+    Object.values(value).every(entry => entry === null || identifier(entry, "player"));
+}
+function tradeOfferValue(value: unknown): boolean {
+  return value === null || (
+    record(value) &&
+    fields(value, ["offeredBy", "give", "receive", "responses"], ["expiresAt"]) &&
+    (!Object.hasOwn(value, "expiresAt") || integer(value.expiresAt)) &&
+    identifier(value.offeredBy, "player") &&
+    (value.give === null || resources(value.give)) &&
+    resources(value.receive) &&
+    record(value.responses) &&
+    Object.entries(value.responses).every(([key, entry]) => identifier(key, "player") && (entry === false || resources(entry)))
+  );
+}
+function diceRollDeltaValue(value: unknown): boolean {
+  if (!Array.isArray(value) || value.length > 11) return false;
+  const seenIndices = new Set<number>();
+  for (const entry of value) {
+    if (!Array.isArray(entry) || entry.length !== 2) return false;
+    const [index, count] = entry;
+    if (!integer(index, 10) || !integer(count, 10_000) || seenIndices.has(index)) return false;
+    seenIndices.add(index);
+  }
+  return true;
+}
+function theftEventList(value: unknown): boolean {
+  let previousTheftId = 0;
+  return array(value, 100, theft => {
+    if (
+      !record(theft) ||
+      !fields(theft, ["id", "thiefId", "victimId", "resource"]) ||
+      !integer(theft.id) ||
+      theft.id <= previousTheftId ||
+      !identifier(theft.thiefId, "player") ||
+      !identifier(theft.victimId, "player") ||
+      theft.thiefId === theft.victimId ||
+      !resource(theft.resource)
+    ) {
+      return false;
+    }
+    previousTheftId = theft.id;
+    return true;
+  });
+}
+function monopolyEventList(value: unknown): boolean {
+  let previousMonopolyId = 0;
+  return array(value, 100, monopoly => {
+    if (
+      !record(monopoly) ||
+      !fields(monopoly, ["id", "playerId", "resource", "losses"]) ||
+      !integer(monopoly.id) ||
+      monopoly.id <= previousMonopolyId ||
+      !identifier(monopoly.playerId, "player") ||
+      !resource(monopoly.resource) ||
+      !record(monopoly.losses)
+    ) {
+      return false;
+    }
+    const lossEntries = Object.entries(monopoly.losses);
+    if (
+      lossEntries.length === 0 ||
+      !lossEntries.every(([playerId, count]) =>
+        identifier(playerId, "player") &&
+        playerId !== monopoly.playerId &&
+        integer(count, 19) &&
+        count > 0,
+      )
+    ) {
+      return false;
+    }
+    previousMonopolyId = monopoly.id;
+    return true;
+  });
+}
+function publicPlayerDelta(value: unknown): boolean {
+  if (!record(value) || !fields(value, [], [
+    "name", "color", "control", "connected", "resourceCount", "developmentCount", "knightsPlayed",
+    "sabotagesPlayed", "blessed", "disasterLosses", "longestRoad", "score", "islands", "scoreBreakdown",
+  ])) return false;
+  return (!Object.hasOwn(value, "name") || validName(value.name)) &&
+    (!Object.hasOwn(value, "color") || (typeof value.color === "string" && /^#[a-f0-9]{6}$/i.test(value.color))) &&
+    (!Object.hasOwn(value, "control") || value.control === "human" || value.control === "computer") &&
+    (!Object.hasOwn(value, "connected") || typeof value.connected === "boolean") &&
+    (!Object.hasOwn(value, "resourceCount") || integer(value.resourceCount, 95)) &&
+    (!Object.hasOwn(value, "developmentCount") || integer(value.developmentCount, 95)) &&
+    (!Object.hasOwn(value, "knightsPlayed") || integer(value.knightsPlayed, 95)) &&
+    (!Object.hasOwn(value, "sabotagesPlayed") || integer(value.sabotagesPlayed, 95)) &&
+    (!Object.hasOwn(value, "blessed") || typeof value.blessed === "boolean") &&
+    (!Object.hasOwn(value, "disasterLosses") || integer(value.disasterLosses, 95)) &&
+    (!Object.hasOwn(value, "longestRoad") || integer(value.longestRoad, 95)) &&
+    (!Object.hasOwn(value, "score") || integer(value.score, 95)) &&
+    (!Object.hasOwn(value, "islands") || integer(value.islands, 6)) &&
+    (!Object.hasOwn(value, "scoreBreakdown") || value.scoreBreakdown === null || scoreBreakdown(value.scoreBreakdown));
+}
+function publicGameDelta(value: unknown): boolean {
+  if (!record(value) || !fields(value, [], [
+    "bank", "activePlayerId", "turnNumber", "dice", "diceRollDelta", "tornadoRemoved", "tornadoTileId",
+    "shipMoved", "awards", "winnerId", "trade", "lastEruption", "addedLog", "developmentPlayed",
+    "players", "phase", "canCancelKnight", "canCancelVolcanoGold", "developmentRemaining", "capabilities",
+  ])) return false;
+  return (!Object.hasOwn(value, "bank") || resources(value.bank)) &&
+    (!Object.hasOwn(value, "activePlayerId") || identifier(value.activePlayerId, "player")) &&
+    (!Object.hasOwn(value, "turnNumber") || integer(value.turnNumber)) &&
+    (!Object.hasOwn(value, "dice") || diceValue(value.dice)) &&
+    (!Object.hasOwn(value, "diceRollDelta") || diceRollDeltaValue(value.diceRollDelta)) &&
+    (!Object.hasOwn(value, "tornadoRemoved") || typeof value.tornadoRemoved === "boolean") &&
+    (!Object.hasOwn(value, "tornadoTileId") || value.tornadoTileId === null || identifier(value.tornadoTileId, "tile")) &&
+    (!Object.hasOwn(value, "shipMoved") || typeof value.shipMoved === "boolean") &&
+    (!Object.hasOwn(value, "awards") || awardsValue(value.awards)) &&
+    (!Object.hasOwn(value, "winnerId") || value.winnerId === null || identifier(value.winnerId, "player")) &&
+    (!Object.hasOwn(value, "trade") || tradeOfferValue(value.trade)) &&
+    (!Object.hasOwn(value, "lastEruption") || volcanoEruption(value.lastEruption)) &&
+    (!Object.hasOwn(value, "addedLog") || array(value.addedLog, 12, isGameMessage)) &&
+    (!Object.hasOwn(value, "developmentPlayed") || typeof value.developmentPlayed === "boolean") &&
+    (!Object.hasOwn(value, "players") || (
+      record(value.players) &&
+      Object.keys(value.players).length <= 4 &&
+      Object.entries(value.players).every(([playerId, playerDelta]) => identifier(playerId, "player") && publicPlayerDelta(playerDelta))
+    )) &&
+    (!Object.hasOwn(value, "phase") || phase(value.phase)) &&
+    (!Object.hasOwn(value, "canCancelKnight") || typeof value.canCancelKnight === "boolean") &&
+    (!Object.hasOwn(value, "canCancelVolcanoGold") || typeof value.canCancelVolcanoGold === "boolean") &&
+    (!Object.hasOwn(value, "developmentRemaining") || integer(value.developmentRemaining, 70)) &&
+    (!Object.hasOwn(value, "capabilities") || phoneCapabilities(value.capabilities));
+}
+function roomSnapshotDelta(value: unknown): value is RoomSnapshotDelta {
+  if (!record(value) || !fields(value, ["baseVersion", "version"], [
+    "variant", "victoryPointsToWin", "boardThemeId", "customMapConfig", "mapSeed", "players",
+    "playerId", "privatePlayer", "addedThefts", "addedMonopolies", "privateScore", "buildMode", "game",
+  ])) return false;
+  return integer(value.baseVersion) &&
+    integer(value.version) &&
+    value.version > value.baseVersion &&
+    (!Object.hasOwn(value, "variant") || isGameVariant(value.variant)) &&
+    (!Object.hasOwn(value, "victoryPointsToWin") || isVictoryPointsToWin(value.victoryPointsToWin)) &&
+    (!Object.hasOwn(value, "boardThemeId") || value.boardThemeId === null || isBoardThemeId(value.boardThemeId)) &&
+    (!Object.hasOwn(value, "customMapConfig") || value.customMapConfig === null || isCustomMapConfigDraft(value.customMapConfig)) &&
+    (!Object.hasOwn(value, "mapSeed") || value.mapSeed === null || (typeof value.mapSeed === "string" && normalizeMapSeed(value.mapSeed) === value.mapSeed)) &&
+    (!Object.hasOwn(value, "players") || array(value.players, 4, entry => roomPlayer(entry))) &&
+    (!Object.hasOwn(value, "playerId") || value.playerId === null || identifier(value.playerId, "player")) &&
+    (!Object.hasOwn(value, "privatePlayer") || value.privatePlayer === null || privatePlayer(value.privatePlayer)) &&
+    (!Object.hasOwn(value, "addedThefts") || theftEventList(value.addedThefts)) &&
+    (!Object.hasOwn(value, "addedMonopolies") || monopolyEventList(value.addedMonopolies)) &&
+    (!Object.hasOwn(value, "privateScore") || value.privateScore === null || integer(value.privateScore, 30)) &&
+    (!Object.hasOwn(value, "buildMode") || buildMode(value.buildMode)) &&
+    (!Object.hasOwn(value, "game") || publicGameDelta(value.game));
+}
 function publicGame(value: unknown): boolean {
-  if (!record(value) || !fields(value, ["variant", "victoryPointsToWin", "gameId", "pirateTileId", "shipMoved", "shipsBuiltThisTurn", "board", "bank", "activePlayerId", "turnNumber", "dice", "diceRollTotals", "robberTileId", "awards", "winnerId", "trade", "log", "developmentPlayed", "players", "phase", "canCancelKnight", "canCancelVolcanoGold", "developmentRemaining"], ["sabotageEnabled", "tornadoEnabled", "tornadoRemoved", "startingVolcanoCount", "revealTornadoLocation", "tornadoTileId", "lastEruption"])) return false;
-  const trade = value.trade;
+  if (!record(value) || !fields(value, [
+    "variant", "victoryPointsToWin", "gameId", "shipMoved", "capabilities", "bank", "activePlayerId", "turnNumber",
+    "dice", "diceRollTotals", "awards", "winnerId", "trade", "log", "developmentPlayed", "players", "phase",
+    "canCancelKnight", "canCancelVolcanoGold", "developmentRemaining",
+  ], [
+    "sabotageEnabled", "tornadoEnabled", "tornadoRemoved", "startingVolcanoCount", "revealTornadoLocation",
+    "tornadoTileId", "lastEruption",
+  ])) return false;
   return isGameVariant(value.variant) && isVictoryPointsToWin(value.victoryPointsToWin) &&
     (!Object.hasOwn(value, "sabotageEnabled") || typeof value.sabotageEnabled === "boolean") &&
     (!Object.hasOwn(value, "tornadoEnabled") || typeof value.tornadoEnabled === "boolean") &&
@@ -249,21 +465,18 @@ function publicGame(value: unknown): boolean {
     (!Object.hasOwn(value, "revealTornadoLocation") || typeof value.revealTornadoLocation === "boolean") &&
     (!Object.hasOwn(value, "tornadoTileId") || value.tornadoTileId === null || identifier(value.tornadoTileId, "tile")) &&
     (!Object.hasOwn(value, "lastEruption") || volcanoEruption(value.lastEruption)) && token(value.gameId) &&
-    (value.pirateTileId === null || identifier(value.pirateTileId, "tile")) && typeof value.shipMoved === "boolean" &&
-    array(value.shipsBuiltThisTurn, 15, value => identifier(value, "edge")) &&
-    board(value.board) && resources(value.bank) && identifier(value.activePlayerId, "player") && integer(value.turnNumber) &&
-    (value.dice === null || (Array.isArray(value.dice) && value.dice.length === 2 && value.dice.every(value => integer(value, 6) && value >= 1))) &&
-    Array.isArray(value.diceRollTotals) && value.diceRollTotals.length === 11 && value.diceRollTotals.every(value => integer(value, 10_000)) && (identifier(value.robberTileId, "tile") || ((value.variant === "four-islands" || value.variant === "custom-world" || isFogWorld(value.variant)) && value.robberTileId === "")) &&
-    record(value.awards) && fields(value.awards, ["longestRoad", "largestArmy"], ["masterSaboteur", "disasterSurvivor"]) && Object.values(value.awards).every(value => value === null || identifier(value, "player")) &&
+    typeof value.shipMoved === "boolean" &&
+    phoneCapabilities(value.capabilities) && resources(value.bank) && identifier(value.activePlayerId, "player") && integer(value.turnNumber) &&
+    diceValue(value.dice) &&
+    Array.isArray(value.diceRollTotals) && value.diceRollTotals.length === 11 && value.diceRollTotals.every(entry => integer(entry, 10_000)) &&
+    awardsValue(value.awards) &&
     (value.winnerId === null || identifier(value.winnerId, "player")) &&
-    (trade === null || (record(trade) && fields(trade, ["offeredBy", "give", "receive", "responses"], ["expiresAt"]) &&
-      (!Object.hasOwn(trade, "expiresAt") || integer(trade.expiresAt)) && identifier(trade.offeredBy, "player") &&
-      (trade.give === null || resources(trade.give)) && resources(trade.receive) && record(trade.responses) && Object.entries(trade.responses).every(([key, value]) => identifier(key, "player") && (value === false || resources(value))))) &&
-    array(value.log, 100, isGameMessage) && typeof value.developmentPlayed === "boolean" &&
-    array(value.players, 4, value => roomPlayer(value, true)) && phase(value.phase) && typeof value.canCancelKnight === "boolean" && typeof value.canCancelVolcanoGold === "boolean" && integer(value.developmentRemaining, 70);
+    tradeOfferValue(value.trade) &&
+    array(value.log, 12, isGameMessage) && typeof value.developmentPlayed === "boolean" &&
+    array(value.players, 4, entry => roomPlayer(entry, true)) && phase(value.phase) && typeof value.canCancelKnight === "boolean" && typeof value.canCancelVolcanoGold === "boolean" && integer(value.developmentRemaining, 70);
 }
-function snapshot(value: unknown): value is RoomSnapshot {
-  if (!record(value) || !fields(value, ["variant", "victoryPointsToWin", "version", "players", "game", "playerId", "privatePlayer", "privateThefts", "privateMonopolies", "privateScore", "buildMode", "boardTargets"], ["mapSeed", "customMapConfig", "boardThemeId"])) return false;
+export function validatePhoneSnapshot(value: unknown): value is RoomSnapshot {
+  if (!record(value) || !fields(value, ["variant", "victoryPointsToWin", "version", "players", "game", "playerId", "privatePlayer", "privateThefts", "privateMonopolies", "privateScore", "buildMode"], ["mapSeed", "customMapConfig", "boardThemeId"])) return false;
   let previousTheftId = 0;
   let previousMonopolyId = 0;
   return (!Object.hasOwn(value, "mapSeed") || (typeof value.mapSeed === "string" && normalizeMapSeed(value.mapSeed) === value.mapSeed)) &&
@@ -271,7 +484,7 @@ function snapshot(value: unknown): value is RoomSnapshot {
     (!Object.hasOwn(value, "boardThemeId") || isBoardThemeId(value.boardThemeId)) &&
     isGameVariant(value.variant) && isVictoryPointsToWin(value.victoryPointsToWin) &&
     (value.game === null || (record(value.game) && value.game.victoryPointsToWin === value.victoryPointsToWin)) &&
-    integer(value.version) && array(value.players, 4, value => roomPlayer(value)) && (value.game === null || publicGame(value.game)) &&
+    integer(value.version) && array(value.players, 4, entry => roomPlayer(entry)) && (value.game === null || publicGame(value.game)) &&
     (value.playerId === null || (identifier(value.playerId, "player") && (value.players as RecordValue[]).some(player => player.id === value.playerId && player.control === "human"))) &&
     (value.privatePlayer === null || (privatePlayer(value.privatePlayer) && (value.privatePlayer as RecordValue).id === value.playerId)) &&
     array(value.privateThefts, 100, theft => {
@@ -294,17 +507,26 @@ function snapshot(value: unknown): value is RoomSnapshot {
       previousMonopolyId = monopoly.id;
       return true;
     }) &&
-    (value.privateScore === null || integer(value.privateScore, 30)) && buildMode(value.buildMode) && record(value.boardTargets) && fields(value.boardTargets, ["vertices", "edges", "tiles"]) &&
-    array(value.boardTargets.vertices, 130, value => identifier(value, "vertex")) && array(value.boardTargets.edges, 180, value => identifier(value, "edge")) && array(value.boardTargets.tiles, 42, value => identifier(value, "tile"));
+    (value.privateScore === null || integer(value.privateScore, 30)) && buildMode(value.buildMode);
 }
 
-export function parseServerMessage(value: unknown): ServerMessage {
-  const message = messageRecord(value, 131072);
-  if (message.type === "snapshot" && fields(message, ["type", "snapshot"]) && snapshot(message.snapshot)) return message as ServerMessage;
+function parseServerMessageInternal(value: unknown, checkSize: boolean): ServerMessage {
+  const message = messageRecord(value, MAXIMUM_SERVER_MESSAGE_BYTES, checkSize);
+  if (message.type === "snapshot" && fields(message, ["type", "snapshot"]) && validatePhoneSnapshot(message.snapshot)) return message as ServerMessage;
+  if (message.type === "delta" && fields(message, ["type", "delta"]) && roomSnapshotDelta(message.delta)) return message as ServerMessage;
   if (message.type === "admitted" && fields(message, ["type", "credential"]) && token(message.credential)) return message as ServerMessage;
   if (message.type === "request-profile" && fields(message, ["type"])) return { type: "request-profile" };
   if (message.type === "result" && fields(message, ["type", "requestId", "error"]) && token(message.requestId) &&
     (message.error === null || isGameMessage(message.error))) return message as ServerMessage;
   if (message.type === "error" && fields(message, ["type", "error", "terminal"]) && isGameMessage(message.error) && typeof message.terminal === "boolean") return message as ServerMessage;
   throw new GameError("The host sent an invalid network message.");
+}
+
+export function parseServerMessage(value: unknown): ServerMessage {
+  return parseServerMessageInternal(value, true);
+}
+
+export function decodeServerWireMessage(raw: unknown): ServerMessage {
+  const parsed = decodeWirePayload(raw, MAXIMUM_SERVER_MESSAGE_BYTES, "The host sent an invalid network message.");
+  return parseServerMessageInternal(parsed, false);
 }

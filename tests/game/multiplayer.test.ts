@@ -6,11 +6,26 @@ import { emptyResources, getScore, legalRoadEdges, resourceTotal } from "../../s
 import { formatGameMessage } from "../../src/game/messages";
 import { GAME_VARIANTS, type GameAction, type GamePhase, type GameState, type MonopolyEvent, type Resources } from "../../src/game/types";
 import { ACTIVE_PROFILE_STORAGE_KEY, PROFILES_STORAGE_KEY } from "../../src/profile";
-import { parseAction, parseClientMessage, parseServerMessage } from "../../src/multiplayer/protocol";
+import {
+  applyRoomSnapshotDelta,
+  buildRoomSnapshotDelta,
+  isEmptyRoomSnapshotDelta,
+} from "../../src/multiplayer/delta";
+import {
+  decodeClientWireMessage,
+  decodeServerWireMessage,
+  encodeWireMessage,
+  MAXIMUM_CLIENT_MESSAGE_BYTES,
+  MAXIMUM_SERVER_MESSAGE_BYTES,
+  parseAction,
+  parseClientMessage,
+  parseServerMessage,
+  validatePhoneSnapshot,
+} from "../../src/multiplayer/protocol";
 import { parseInvitationUrl } from "../../src/multiplayer/invitation";
 import type { TradeIdentity } from "../../src/multiplayer/protocol";
 import { HostRoom, publicGame } from "../../src/multiplayer/state";
-import type { MultiplayerSession, SessionView } from "../../src/multiplayer/types";
+import type { MultiplayerSession, RoomSnapshot, SessionView } from "../../src/multiplayer/types";
 
 const secret = "invitation-secret";
 const names = ["Ada", "Grace", "Linus", "Margaret"];
@@ -71,7 +86,9 @@ describe("host lobby board preview", () => {
     expect(room.game!.players.map(player => player.id).toSorted()).toEqual(["player-1", "player-3", "player-4"]);
     expect(room.snapshot()).not.toHaveProperty("previewBoard");
     expect(room.snapshot("connection-1")).not.toHaveProperty("previewBoard");
-    expect(room.snapshot("connection-1").game!.board).toEqual(preview);
+    expect(room.snapshot().game!.board).toEqual(preview);
+    expect(room.snapshot("connection-1").game!.board).toBeUndefined();
+    expect(room.snapshot("connection-1").boardTargets).toBeUndefined();
     const started = room.snapshot();
     expect(() => room.shuffleBoard()).toThrow("lobby");
     expect(room.snapshot()).toEqual(started);
@@ -771,7 +788,7 @@ describe("host-authoritative computer actions", () => {
         expect(room.performComputer()).toBe(true);
       } else {
         expect(room.performComputer()).toBe(false);
-        const targets = room.snapshot().boardTargets;
+        const targets = room.snapshot().boardTargets!;
         room.performBoard(game.phase.type === "setup-settlement"
           ? { type: "place-settlement", vertexId: targets.vertices[0]! }
           : { type: "place-road", edgeId: targets.edges[0]! });
@@ -911,10 +928,11 @@ describe("public and private multiplayer projections", () => {
 
   test("snapshots do not share mutable private state or board references with authority", () => {
     const { room } = started();
+    const hostSnapshot = room.snapshot();
     const snapshot = room.snapshot("connection-1");
     snapshot.privatePlayer!.resources.wood = 19;
     snapshot.players[0]!.name = "Changed";
-    snapshot.game!.board.vertices[0]!.building = { playerId: "player-1", kind: "city" };
+    hostSnapshot.game!.board!.vertices[0]!.building = { playerId: "player-1", kind: "city" };
     expect(room.game!.players.find(player => player.id === "player-1")!.resources.wood).toBe(0);
     expect(room.snapshot().players[0]!.name).toBe("Ada");
     expect(room.game!.board.vertices[0]!.building).toBeNull();
@@ -1271,8 +1289,13 @@ describe("player profile stats", () => {
           room.admit(`connection-${index + 1}`);
         }
         room.start();
-        for (const index of won ? [0, 1, 2, 3, 4] : [0]) {
+        for (const index of won ? [0, 1, 2, 3] : [0]) {
           room.game!.board.vertices[index]!.building = { playerId: "player-1", kind: "city" };
+        }
+        if (won) {
+          for (const index of [4, 5]) {
+            room.game!.board.vertices[index]!.building = { playerId: "player-1", kind: "settlement" };
+          }
         }
         room.game!.phase = { type: "finished" };
         room.game!.winnerId = won ? "player-1" : "player-2";
@@ -1284,9 +1307,9 @@ describe("player profile stats", () => {
       connection.emit("open");
       expect(connection.send).toHaveBeenCalledTimes(1);
 
-      connection.emit("data", { type: "snapshot", snapshot: finishedSnapshot(false) });
-      connection.emit("data", { type: "request-profile" });
-      const reply = (connection.send as ReturnType<typeof mock>).mock.calls.at(-1)![0] as { type: string; stats: unknown };
+      connection.emit("data", encodeWireMessage({ type: "snapshot", snapshot: finishedSnapshot(false) }));
+      connection.emit("data", encodeWireMessage({ type: "request-profile" }));
+      const reply = decodeClientWireMessage((connection.send as ReturnType<typeof mock>).mock.calls.at(-1)![0]);
       expect(reply).toEqual({ type: "profile-stats", stats: { games: 1, wins: 0, totalPoints: 2 } });
       const stored = JSON.parse(values.get(PROFILES_STORAGE_KEY)!)[0] as Record<string, unknown>;
       expect(stored).toEqual({
@@ -1300,15 +1323,15 @@ describe("player profile stats", () => {
       });
 
       // The host retries the request; the same finished game still counts exactly once.
-      connection.emit("data", { type: "request-profile" });
-      expect((connection.send as ReturnType<typeof mock>).mock.calls.at(-1)![0]).toEqual({
+      connection.emit("data", encodeWireMessage({ type: "request-profile" }));
+      expect(decodeClientWireMessage((connection.send as ReturnType<typeof mock>).mock.calls.at(-1)![0])).toEqual({
         type: "profile-stats", stats: { games: 1, wins: 0, totalPoints: 2 },
       });
 
       // A new game accumulates: this time the phone's player wins with ten points.
-      connection.emit("data", { type: "snapshot", snapshot: finishedSnapshot(true) });
-      connection.emit("data", { type: "request-profile" });
-      expect((connection.send as ReturnType<typeof mock>).mock.calls.at(-1)![0]).toEqual({
+      connection.emit("data", encodeWireMessage({ type: "snapshot", snapshot: finishedSnapshot(true) }));
+      connection.emit("data", encodeWireMessage({ type: "request-profile" }));
+      expect(decodeClientWireMessage((connection.send as ReturnType<typeof mock>).mock.calls.at(-1)![0])).toEqual({
         type: "profile-stats", stats: { games: 2, wins: 1, totalPoints: 12 },
       });
       guest.close();
@@ -1541,7 +1564,7 @@ describe("authoritative action permissions and ordering", () => {
 
   test("phone board commands are rejected even for active player; host acts only on authorized targets", () => {
     const { room } = started();
-    const vertexId = room.snapshot().boardTargets.vertices[0]!;
+    const vertexId = room.snapshot().boardTargets!.vertices[0]!;
     const actor = room.game!.activePlayerId;
     expect(send(room, activeConnection(room), { type: "place-settlement", vertexId }).error?.key).toContain("shared board");
     expect(() => room.performBoard({ type: "place-road", edgeId: "edge-0" })).toThrow("highlighted");
@@ -1551,7 +1574,7 @@ describe("authoritative action permissions and ordering", () => {
     const oldVersion = room.version;
     room.performBoard({ type: "place-settlement", vertexId }, oldVersion);
     expect(room.game!.board.vertices.find(vertex => vertex.id === vertexId)!.building!.playerId).toBe(actor);
-    const edgeId = room.snapshot().boardTargets.edges[0]!;
+    const edgeId = room.snapshot().boardTargets!.edges[0]!;
     expect(() => room.performBoard({ type: "place-road", edgeId }, oldVersion)).toThrow("game changed");
     room.performBoard({ type: "place-road", edgeId });
     expect(room.game!.board.edges.find(edge => edge.id === edgeId)!.playerId).toBe(actor);
@@ -1560,7 +1583,7 @@ describe("authoritative action permissions and ordering", () => {
   test("build intent must be active-player or public-host selection, with correct current version and payment", () => {
     const { room } = started();
     while (room.game!.phase.type === "setup-settlement" || room.game!.phase.type === "setup-road") {
-      const targets = room.snapshot().boardTargets;
+      const targets = room.snapshot().boardTargets!;
       room.performBoard(room.game!.phase.type === "setup-settlement"
         ? { type: "place-settlement", vertexId: targets.vertices[0]! }
         : { type: "place-road", edgeId: targets.edges[0]! });
@@ -1569,26 +1592,26 @@ describe("authoritative action permissions and ordering", () => {
     const actor = room.game!.activePlayerId;
     const other = room.game!.players.find(player => player.id !== actor)!.id;
     give(room.game!, actor, { wood: 2, brick: 2 });
-    expect(room.snapshot().boardTargets.edges).toEqual([]);
+    expect(room.snapshot().boardTargets!.edges).toEqual([]);
     const edgeId = legalRoadEdges(room.game!, actor)[0]!;
     expect(() => room.performBoard({ type: "place-road", edgeId })).toThrow("highlighted");
     expect(room.command(connectionFor(other), { type: "select-build", piece: "road", requestId: "other-build", version: room.version }).error?.key).toContain("active player");
     const version = room.version;
     expect(room.command(connectionFor(actor), { type: "select-build", piece: "road", requestId: "own-build", version }).error).toBeNull();
-    expect(room.snapshot().boardTargets.edges).toContain(edgeId);
+    expect(room.snapshot().boardTargets!.edges).toContain(edgeId);
     expect(() => room.selectBuild("road", undefined, version)).toThrow("game changed");
     room.performBoard({ type: "place-road", edgeId });
     expect(room.buildMode).toBeNull();
     room.selectBuild("road");
     expect(room.buildMode).toBe("road");
     room.selectBuild(null);
-    expect(room.snapshot().boardTargets.edges).toEqual([]);
+    expect(room.snapshot().boardTargets!.edges).toEqual([]);
   });
 
   test("robber board targets exclude current tile; phones choose victims rather than robber placement", () => {
     const { room } = started();
     room.game!.phase = { type: "robber", returnPhase: "actions" };
-    const targets = room.snapshot().boardTargets;
+    const targets = room.snapshot().boardTargets!;
     expect(targets.tiles).toHaveLength(18);
     expect(targets.tiles).not.toContain(room.game!.robberTileId);
     expect(send(room, activeConnection(room), { type: "move-robber", tileId: targets.tiles[0]! }).error?.key).toContain("shared board");
@@ -1759,8 +1782,77 @@ describe("untrusted multiplayer protocol", () => {
     expect(() => parseServerMessage({ type: "snapshot", snapshot: { ...snapshot, playerId: "player-2" } })).toThrow();
     expect(() => parseServerMessage({ type: "snapshot", snapshot: { ...snapshot, privatePlayer: { ...snapshot.privatePlayer, resources: { wood: 1 } } } })).toThrow();
     expect(() => parseServerMessage({ type: "error", error: "x".repeat(131072), terminal: false })).toThrow("too large");
+    // Host-shaped publicGame includes board/robberTileId/pirateTileId/shipsBuiltThisTurn and omits capabilities; wire decoder rejects it.
     const projection = publicGame(room.game!, snapshot.players, "projection-game");
-    expect(() => parseServerMessage({ type: "snapshot", snapshot: { ...snapshot, game: projection } })).not.toThrow();
+    expect(projection.board).toBeDefined();
+    expect(() => parseServerMessage({ type: "snapshot", snapshot: { ...snapshot, game: projection } })).toThrow();
+    expect(() => parseServerMessage({ type: "snapshot", snapshot: { ...snapshot, boardTargets: { vertices: [], edges: [], tiles: [] } } })).toThrow();
+    expect(() => parseServerMessage({ type: "snapshot", snapshot: { ...snapshot, game: { ...snapshot.game!, robberTileId: "tile-0" } } })).toThrow();
+    expect(() => parseServerMessage({ type: "snapshot", snapshot: { ...snapshot, game: { ...snapshot.game!, pirateTileId: null } } })).toThrow();
+    expect(() => parseServerMessage({ type: "snapshot", snapshot: { ...snapshot, game: { ...snapshot.game!, shipsBuiltThisTurn: [] } } })).toThrow();
+  });
+
+  test("raw wire codec validates byte limits before UTF-8/JSON decoding and strictly validates phone capabilities", () => {
+    const { room } = started();
+    const joinMessage = { type: "join" as const, secret, name: "Ada" };
+    const encodedClient = encodeWireMessage(joinMessage);
+    expect(decodeClientWireMessage(encodedClient)).toEqual(joinMessage);
+    expect(decodeClientWireMessage(encodedClient.buffer.slice(encodedClient.byteOffset, encodedClient.byteOffset + encodedClient.byteLength))).toEqual(joinMessage);
+
+    const serverSnapshot = { type: "snapshot" as const, snapshot: room.snapshot("connection-1") };
+    const encodedServer = encodeWireMessage(serverSnapshot);
+    expect(decodeServerWireMessage(encodedServer)).toEqual(serverSnapshot);
+    expect(decodeServerWireMessage(encodedServer.buffer.slice(encodedServer.byteOffset, encodedServer.byteOffset + encodedServer.byteLength))).toEqual(serverSnapshot);
+
+    // Non-binary values are rejected on the raw wire.
+    expect(() => decodeClientWireMessage(joinMessage)).toThrow("Invalid network message.");
+    expect(() => decodeServerWireMessage(serverSnapshot)).toThrow("The host sent an invalid network message.");
+    expect(() => decodeClientWireMessage(JSON.stringify(joinMessage))).toThrow("Invalid network message.");
+
+    // Oversized payloads fail with "too large" BEFORE UTF-8 decoding (even when bytes are invalid UTF-8 0xff).
+    const oversizedClient = new Uint8Array(MAXIMUM_CLIENT_MESSAGE_BYTES + 1).fill(0xff);
+    expect(() => decodeClientWireMessage(oversizedClient)).toThrow("too large");
+    const oversizedServer = new Uint8Array(MAXIMUM_SERVER_MESSAGE_BYTES + 1).fill(0xff);
+    expect(() => decodeServerWireMessage(oversizedServer)).toThrow("too large");
+
+    // Invalid UTF-8 or malformed JSON within the byte limit fails cleanly.
+    expect(() => decodeClientWireMessage(new Uint8Array([0xff, 0xfe]))).toThrow("Invalid network message.");
+    expect(() => decodeServerWireMessage(new Uint8Array([0xff, 0xfe]))).toThrow("The host sent an invalid network message.");
+    expect(() => decodeClientWireMessage(new TextEncoder().encode("{broken"))).toThrow("Invalid network message.");
+    expect(() => decodeServerWireMessage(new TextEncoder().encode("{broken"))).toThrow("The host sent an invalid network message.");
+
+    // Phone snapshot caps log to 12 entries while host keeps full log, and wire decoder rejects >12 log entries or malformed capabilities.
+    for (let index = 0; index < 20; index++) {
+      room.game!.log.push({ key: "{player} begins a turn.", parameters: { player: "Ada" } });
+    }
+    expect(room.snapshot().game!.log.length).toBeGreaterThan(12);
+    const phoneSnapshot = room.snapshot("connection-1");
+    expect(phoneSnapshot.game!.log).toHaveLength(12);
+    expect(phoneSnapshot.game!.log).toEqual(room.snapshot().game!.log.slice(-12));
+    expect(() => parseServerMessage({ type: "snapshot", snapshot: phoneSnapshot })).not.toThrow();
+    expect(() => parseServerMessage({
+      type: "snapshot",
+      snapshot: { ...phoneSnapshot, game: { ...phoneSnapshot.game!, log: Array(13).fill(phoneSnapshot.game!.log[0]) } },
+    })).toThrow();
+
+    const capabilities = phoneSnapshot.game!.capabilities!;
+    for (const invalidCapabilities of [
+      undefined,
+      { ...capabilities, tradeRatios: { ...capabilities.tradeRatios, wood: 1 } },
+      { ...capabilities, tradeRatios: { ...capabilities.tradeRatios, wood: 5 } },
+      { ...capabilities, pieceCounts: { ...capabilities.pieceCounts, settlements: 6 } },
+      { ...capabilities, pieceCounts: { ...capabilities.pieceCounts, cities: 5 } },
+      { ...capabilities, pieceCounts: { ...capabilities.pieceCounts, roads: 16 } },
+      { ...capabilities, pieceCounts: { ...capabilities.pieceCounts, ships: 16 } },
+      { ...capabilities, canPlace: { ...capabilities.canPlace, road: "yes" } },
+      { ...capabilities, fogWorld: 1 },
+      { ...capabilities, extra: true },
+    ]) {
+      expect(() => parseServerMessage({
+        type: "snapshot",
+        snapshot: { ...phoneSnapshot, game: { ...phoneSnapshot.game!, capabilities: invalidCapabilities } },
+      })).toThrow();
+    }
   });
 });
 
@@ -1863,11 +1955,11 @@ test("host session schedules one computer action, discards stale work, cleans ti
       expect(connection.send).toHaveBeenCalledTimes(1);
     }
     const { room } = started();
-    connection.emit("data", { type: "snapshot", snapshot: room.snapshot("connection-1") });
+    connection.emit("data", encodeWireMessage({ type: "snapshot", snapshot: room.snapshot("connection-1") }));
     guest.perform({ type: "roll" });
     expect(views.at(-1)!.pending).toBe(true);
     room.resetGame();
-    connection.emit("data", { type: "snapshot", snapshot: room.snapshot("connection-1") });
+    connection.emit("data", encodeWireMessage({ type: "snapshot", snapshot: room.snapshot("connection-1") }));
     expect(views.at(-1)).toMatchObject({ status: "connected", pending: false, error: null });
     expect(views.at(-1)!.snapshot!.game!.gameId).toBe(room.snapshot().game!.gameId);
     guest.close();
@@ -1977,7 +2069,7 @@ test.each([
     recovered.emit("open");
     const room = new HostRoom(secret);
     room.join("connection", { type: "join", name: "Ada", secret });
-    recovered.emit("data", { type: "snapshot", snapshot: room.snapshot("connection") });
+    recovered.emit("data", encodeWireMessage({ type: "snapshot", snapshot: room.snapshot("connection") }));
     expect(views.at(-1)).toMatchObject({ status: "connected", error: null });
     expect(views.at(-1)!.snapshot!.playerId).toBeNull();
     expect(timers.size).toBe(0);
@@ -1997,7 +2089,7 @@ test("host removal and renaming propagate while terminal clients clear revoked i
   const OriginalPeer = (await import("peerjs")).default;
   class TestConnection extends EventEmitter {
     open = true;
-    serialization = "binary";
+    serialization = "raw";
     messages: unknown[] = [];
     send = mock((message: unknown) => { this.messages.push(message); });
     close() { this.open = false; }
@@ -2064,28 +2156,36 @@ test("host removal and renaming propagate while terminal clients clear revoked i
     const credential = storage.get(credentialKey)!;
     const originalPlayer = guestViews.at(-1)!.snapshot!.players[0]!;
     expect(guestViews.at(-1)!.snapshot!.playerId).toBe(originalPlayer.id);
+    const messagesBeforeLobbyBoardChanges = first.server.messages.length;
     host.shuffleBoard();
-    deliver(first.server, first.client);
+    host.useMapSeed("ABCD2345");
+    expect(first.server.messages).toHaveLength(messagesBeforeLobbyBoardChanges);
     expect(hostViews.at(-1)!.snapshot!.previewBoard).toBeDefined();
+    expect(hostViews.at(-1)!.snapshot!.mapSeed).toBe("ABCD2345");
     expect(guestViews.at(-1)!.snapshot).not.toHaveProperty("previewBoard");
     expect(guestViews.at(-1)!.status).toBe("connected");
 
+    const wrongSerialization = new TestConnection();
+    wrongSerialization.serialization = "binary";
+    peers[0]!.emit("connection", wrongSerialization);
+    expect(wrongSerialization.open).toBe(false);
+
     const otherPhone = new TestConnection();
     peers[0]!.emit("connection", otherPhone);
-    otherPhone.emit("data", { type: "join", secret: invitation.secret, name: "Grace" });
+    otherPhone.emit("data", encodeWireMessage({ type: "join", secret: invitation.secret, name: "Grace" }));
     host.admit(hostViews.at(-1)!.snapshot!.pendingPlayers![0]!.connectionId);
     host.addComputer();
     host.renameComputer("player-3", " Rover ");
     deliver(first.server, first.client);
     expect(guestViews.at(-1)!.snapshot!.players.find(player => player.id === "player-3")!.name).toBe("Rover");
-    const renamed = parseServerMessage(otherPhone.messages.at(-1));
+    const renamed = decodeServerWireMessage(otherPhone.messages.at(-1));
     expect(renamed.type).toBe("snapshot");
     if (renamed.type === "snapshot") expect(renamed.snapshot.players.find(player => player.id === "player-3")!.name).toBe("Rover");
 
     guest.perform({ type: "roll" });
     expect(guestViews.at(-1)!.pending).toBe(true);
     host.removePlayer(originalPlayer.id);
-    expect(first.server.messages.at(-1)).toEqual({ type: "error", terminal: true, error: { key: "The host removed you from the lobby. Use Reconnect to request a new seat." } });
+    expect(decodeServerWireMessage(first.server.messages.at(-1))).toEqual({ type: "error", terminal: true, error: { key: "The host removed you from the lobby. Use Reconnect to request a new seat." } });
     expect(hostViews.at(-1)!.snapshot!.players.map(player => player.id)).toEqual(["player-2", "player-3"]);
     deliver(first.server, first.client);
     expect(guestViews.at(-1)).toMatchObject({ status: "disconnected", snapshot: null, pending: false });
@@ -2099,7 +2199,7 @@ test("host removal and renaming propagate while terminal clients clear revoked i
 
     guest.reconnect();
     const fresh = attachGuest();
-    expect(fresh.client.send.mock.calls[0]![0]).toEqual({ type: "join", secret: invitation.secret, name: "Ada" });
+    expect(decodeClientWireMessage(fresh.client.send.mock.calls[0]![0])).toEqual({ type: "join", secret: invitation.secret, name: "Ada" });
     deliver(fresh.server, fresh.client);
     expect(guestViews.at(-1)!.snapshot!.playerId).toBeNull();
     host.admit(hostViews.at(-1)!.snapshot!.pendingPlayers![0]!.connectionId);
@@ -2118,8 +2218,8 @@ test("host removal and renaming propagate while terminal clients clear revoked i
     timers.delete(retry[0]);
     retry[1].callback();
     const rejected = attachGuest();
-    expect(rejected.client.send.mock.calls[0]![0]).toEqual({ type: "join", secret: invitation.secret, name: "Ada", credential: freshCredential });
-    expect(rejected.server.messages.at(-1)).toEqual({ type: "error", terminal: true, error: { key: "This reconnect credential is not valid for this room." } });
+    expect(decodeClientWireMessage(rejected.client.send.mock.calls[0]![0])).toEqual({ type: "join", secret: invitation.secret, name: "Ada", credential: freshCredential });
+    expect(decodeServerWireMessage(rejected.server.messages.at(-1))).toEqual({ type: "error", terminal: true, error: { key: "This reconnect credential is not valid for this room." } });
     expect(hostViews.at(-1)!.snapshot!.pendingPlayers).toEqual([]);
     deliver(rejected.server, rejected.client);
     expect(guestViews.at(-1)).toMatchObject({ status: "disconnected", snapshot: null, pending: false });
@@ -2129,12 +2229,12 @@ test("host removal and renaming propagate while terminal clients clear revoked i
     expect(peers[1]!.connections).toHaveLength(3);
     guest.reconnect();
     const readmission = attachGuest();
-    expect(readmission.client.send.mock.calls[0]![0]).toEqual({ type: "join", secret: invitation.secret, name: "Ada" });
+    expect(decodeClientWireMessage(readmission.client.send.mock.calls[0]![0])).toEqual({ type: "join", secret: invitation.secret, name: "Ada" });
     deliver(readmission.server, readmission.client);
     expect(guestViews.at(-1)!.snapshot!.playerId).toBeNull();
     expect(hostViews.at(-1)!.snapshot!.pendingPlayers!.map(player => player.name)).toEqual(["Ada"]);
     expect(hostViews.at(-1)!.snapshot!.players.find(player => player.id === "player-2")).toMatchObject({ name: "Grace", connected: true });
-    expect(otherPhone.messages.some(message => parseServerMessage(message).type === "error")).toBe(false);
+    expect(otherPhone.messages.some(message => decodeServerWireMessage(message).type === "error")).toBe(false);
     guest.close();
     host.close();
     expect(timers.size).toBe(0);
@@ -2155,7 +2255,7 @@ test("hostSession revokes stale zombie and pending connections on same-device cr
   const OriginalPeer = (await import("peerjs")).default;
   class TestConnection extends EventEmitter {
     open = true;
-    serialization = "binary";
+    serialization = "raw";
     messages: unknown[] = [];
     send = mock((message: unknown) => { this.messages.push(message); });
     close() { this.open = false; }
@@ -2184,13 +2284,13 @@ test("hostSession revokes stale zombie and pending connections on same-device cr
 
     const firstPending = new TestConnection();
     peers[0]!.emit("connection", firstPending);
-    firstPending.emit("data", { type: "join", secret, name: "Ada", userId: "profile-ada" });
+    firstPending.emit("data", encodeWireMessage({ type: "join", secret, name: "Ada", userId: "profile-ada" }));
     expect(hostViews.at(-1)!.snapshot!.pendingPlayers).toHaveLength(1);
 
     const replacementPending = new TestConnection();
     peers[0]!.emit("connection", replacementPending);
-    replacementPending.emit("data", { type: "join", secret, name: "Ada", userId: "profile-ada" });
-    expect(firstPending.messages.at(-1)).toEqual({
+    replacementPending.emit("data", encodeWireMessage({ type: "join", secret, name: "Ada", userId: "profile-ada" }));
+    expect(decodeServerWireMessage(firstPending.messages.at(-1))).toEqual({
       type: "error",
       terminal: true,
       error: { key: "This seat reconnected on another connection. This old connection is no longer authorized." },
@@ -2199,22 +2299,22 @@ test("hostSession revokes stale zombie and pending connections on same-device cr
 
     const pendingConnectionId = hostViews.at(-1)!.snapshot!.pendingPlayers![0]!.connectionId;
     host.admit(pendingConnectionId);
-    const admittedMessage = replacementPending.messages.find(message => parseServerMessage(message).type === "admitted");
+    const admittedMessage = replacementPending.messages.map(decodeServerWireMessage).find(message => message.type === "admitted");
     expect(admittedMessage).toBeDefined();
     const firstCredential = (admittedMessage as { credential: string }).credential;
 
     const zombieReplacement = new TestConnection();
     peers[0]!.emit("connection", zombieReplacement);
-    zombieReplacement.emit("data", { type: "join", secret, name: "Ada", userId: "profile-ada" });
-    expect(replacementPending.messages.at(-1)).toEqual({
+    zombieReplacement.emit("data", encodeWireMessage({ type: "join", secret, name: "Ada", userId: "profile-ada" }));
+    expect(decodeServerWireMessage(replacementPending.messages.at(-1))).toEqual({
       type: "error",
       terminal: true,
       error: { key: "This seat reconnected on another connection. This old connection is no longer authorized." },
     });
-    const newAdmitted = zombieReplacement.messages.find(message => parseServerMessage(message).type === "admitted") as { credential: string } | undefined;
+    const newAdmitted = zombieReplacement.messages.map(decodeServerWireMessage).find(message => message.type === "admitted") as { credential: string } | undefined;
     expect(newAdmitted?.credential).toBeTruthy();
     expect(newAdmitted?.credential).not.toBe(firstCredential);
-    const latestSnapshotMessage = zombieReplacement.messages.map(message => parseServerMessage(message)).reverse().find(message => message.type === "snapshot");
+    const latestSnapshotMessage = zombieReplacement.messages.map(decodeServerWireMessage).reverse().find(message => message.type === "snapshot");
     expect(latestSnapshotMessage?.type === "snapshot" && latestSnapshotMessage.snapshot.playerId).toBe("player-1");
   } finally {
     host?.close();
@@ -2268,23 +2368,35 @@ describe("multiplayer board theme sync", () => {
       expect(broadcast.peers.get(connectionId)).toEqual(room.snapshot(connectionId));
     }
 
-    broadcast.host.boardTargets.edges.push("edge-999");
+    broadcast.host.boardTargets!.edges.push("edge-999");
     broadcast.host.players[0]!.name = "Corrupted";
     broadcast.host.game!.log.push({ key: "The operation failed." });
+    broadcast.host.game!.board!.tiles[0]!.terrain = "desert";
     broadcast.peers.get("connection-1")!.privatePlayer!.name = "Tampered";
-    broadcast.peers.get("connection-1")!.game!.board.tiles[0]!.terrain = "desert";
+    broadcast.peers.get("connection-1")!.game!.capabilities!.pieceCounts.settlements = 5;
 
     expect(broadcast.peers.get("connection-2")).toEqual(room.snapshot("connection-2"));
     expect(room.snapshot("connection-1").privatePlayer!.name).not.toBe("Tampered");
+    expect(room.snapshot("connection-1").game!.capabilities!.pieceCounts.settlements).toBe(0);
     expect(room.snapshot().players[0]!.name).not.toBe("Corrupted");
-    expect(room.snapshot().boardTargets.edges).not.toContain("edge-999");
+    expect(room.snapshot().boardTargets!.edges).not.toContain("edge-999");
+
+    // clonePeers: false produces identical peer snapshots while keeping the host snapshot isolated for React.
+    const uncloned = room.createBroadcastSnapshots(ids, { clonePeers: false });
+    expect(uncloned.host).toEqual(room.snapshot());
+    for (const connectionId of ids) {
+      expect(uncloned.peers.get(connectionId)).toEqual(room.snapshot(connectionId));
+    }
+    uncloned.host.players[0]!.name = "HostMutated";
+    expect(room.snapshot().players[0]!.name).not.toBe("HostMutated");
+    expect(uncloned.peers.get("connection-1")!.players).toBe(uncloned.peers.get("connection-2")!.players);
   });
 
   test("session retries back off exponentially, recover within 4s ICE grace, and deduplicate profile requests", async () => {
     const OriginalPeer = (await import("peerjs")).default;
     class TestConnection extends EventEmitter {
       open = false;
-      serialization = "binary";
+      serialization = "raw";
       peerConnection = { iceConnectionState: "connected", iceGatheringState: "complete", remoteDescription: null };
       messages: unknown[] = [];
       send = mock((message: unknown) => { this.messages.push(message); });
@@ -2388,18 +2500,24 @@ describe("multiplayer board theme sync", () => {
       host.startGame();
       let commandCounter = 0;
       const sendAdaAction = (action: GameAction, version: number) => {
-        serverConnection1.emit("data", {
+        serverConnection1.emit("data", encodeWireMessage({
           type: "action",
           requestId: `test-request-${++commandCounter}`,
           version,
           action,
-        });
+        }));
       };
-      const latestPeerSnapshot = () => {
-        const snapshots = serverConnection1.messages
-          .map(message => parseServerMessage(message))
-          .filter((message): message is Extract<ReturnType<typeof parseServerMessage>, { type: "snapshot" }> => message.type === "snapshot");
-        return snapshots.at(-1)!.snapshot;
+      const latestPeerSnapshot = (): RoomSnapshot => {
+        let currentSnapshot: RoomSnapshot | null = null;
+        for (const rawMessage of serverConnection1.messages) {
+          const decoded = decodeServerWireMessage(rawMessage);
+          if (decoded.type === "snapshot") {
+            currentSnapshot = decoded.snapshot;
+          } else if (decoded.type === "delta" && currentSnapshot) {
+            currentSnapshot = applyRoomSnapshotDelta(currentSnapshot, decoded.delta);
+          }
+        }
+        return currentSnapshot!;
       };
       let stepGuard = 0;
       while (hostViews.at(-1)!.snapshot!.game!.phase.type !== "finished" && stepGuard++ < 800) {
@@ -2438,13 +2556,13 @@ describe("multiplayer board theme sync", () => {
           continue;
         }
         if (currentGame.phase.type === "setup-settlement") {
-          host.perform({ type: "place-settlement", vertexId: snapshot.boardTargets.vertices[0]! }, snapshot.version);
+          host.perform({ type: "place-settlement", vertexId: snapshot.boardTargets!.vertices[0]! }, snapshot.version);
         } else if (currentGame.phase.type === "setup-road") {
-          host.perform({ type: "place-road", edgeId: snapshot.boardTargets.edges[0]! }, snapshot.version);
+          host.perform({ type: "place-road", edgeId: snapshot.boardTargets!.edges[0]! }, snapshot.version);
         } else if (currentGame.phase.type === "roll") {
           sendAdaAction({ type: "roll" }, snapshot.version);
         } else if (currentGame.phase.type === "robber") {
-          host.perform({ type: "move-robber", tileId: snapshot.boardTargets.tiles[0]! }, snapshot.version);
+          host.perform({ type: "move-robber", tileId: snapshot.boardTargets!.tiles[0]! }, snapshot.version);
         } else if (currentGame.phase.type === "steal") {
           sendAdaAction({ type: "steal", playerId: currentGame.phase.victimIds[0]! }, snapshot.version);
         } else {
@@ -2453,7 +2571,7 @@ describe("multiplayer board theme sync", () => {
       }
       expect(hostViews.at(-1)!.snapshot!.game!.phase.type).toBe("finished");
       const requestProfileCountFirst = serverConnection1.messages
-        .map(message => parseServerMessage(message))
+        .map(message => decodeServerWireMessage(message))
         .filter(message => message.type === "request-profile").length;
       expect(requestProfileCountFirst).toBe(1);
 
@@ -2463,7 +2581,7 @@ describe("multiplayer board theme sync", () => {
       hostPeer.emit("connection", serverConnection2);
       serverConnection2.emit("close");
       const requestProfileCountAfter = serverConnection1.messages
-        .map(message => parseServerMessage(message))
+        .map(message => decodeServerWireMessage(message))
         .filter(message => message.type === "request-profile").length;
       expect(requestProfileCountAfter).toBe(1);
 
@@ -2489,7 +2607,7 @@ describe("multiplayer board theme sync", () => {
     const planSpy = spyOn(computerModule, "planComputerTurn");
     class TestConnection extends EventEmitter {
       open = true;
-      serialization = "binary";
+      serialization = "raw";
       send = mock((_message: unknown) => {});
       close() { this.open = false; }
     }
@@ -2531,12 +2649,12 @@ describe("multiplayer board theme sync", () => {
       const phoneConnection = new TestConnection();
       const originalSend = phoneConnection.send;
       phoneConnection.send = mock((message: unknown) => {
-        const parsed = parseServerMessage(message);
+        const parsed = decodeServerWireMessage(message);
         events.push(`send:${parsed.type}`);
         originalSend(message);
       });
       hostPeer.emit("connection", phoneConnection);
-      phoneConnection.emit("data", { type: "join", secret: invitation.secret, name: "Ada" });
+      phoneConnection.emit("data", encodeWireMessage({ type: "join", secret: invitation.secret, name: "Ada" }));
       host.admit(latestHostSnapshot!.pendingPlayers![0]!.connectionId);
       host.addComputer("en");
       host.addComputer("en");
@@ -2552,9 +2670,9 @@ describe("multiplayer board theme sync", () => {
           continue;
         }
         if (phase.type === "setup-settlement") {
-          host.perform({ type: "place-settlement", vertexId: latestHostSnapshot!.boardTargets.vertices[0]! }, latestHostSnapshot!.version);
+          host.perform({ type: "place-settlement", vertexId: latestHostSnapshot!.boardTargets!.vertices[0]! }, latestHostSnapshot!.version);
         } else if (phase.type === "setup-road") {
-          host.perform({ type: "place-road", edgeId: latestHostSnapshot!.boardTargets.edges[0]! }, latestHostSnapshot!.version);
+          host.perform({ type: "place-road", edgeId: latestHostSnapshot!.boardTargets!.edges[0]! }, latestHostSnapshot!.version);
         }
       }
       // Advance computer turns until Ada's first roll.
@@ -2564,12 +2682,12 @@ describe("multiplayer board theme sync", () => {
         timers.delete(timer[0]);
         timer[1].callback();
         if (latestHostSnapshot!.game!.trade && !Object.hasOwn(latestHostSnapshot!.game!.trade.responses, "player-1")) {
-          phoneConnection.emit("data", {
+          phoneConnection.emit("data", encodeWireMessage({
             type: "action",
             requestId: `decl-${turnGuard}`,
             version: latestHostSnapshot!.version,
             action: { type: "respond-trade", accept: false },
-          });
+          }));
         }
       }
       expect(latestHostSnapshot!.game!.activePlayerId).toBe("player-1");
@@ -2579,27 +2697,27 @@ describe("multiplayer board theme sync", () => {
       planSpy.mockClear();
       chooseSpy.mockClear();
       events.length = 0;
-      phoneConnection.emit("data", {
+      phoneConnection.emit("data", encodeWireMessage({
         type: "action",
         requestId: "phone-roll-1",
         version: latestHostSnapshot!.version,
         action: { type: "roll" },
-      });
+      }));
       expect(planSpy).not.toHaveBeenCalled();
       expect(chooseSpy).not.toHaveBeenCalled();
-      expect(events).toEqual(["send:snapshot", "send:result", "hostView"]);
+      expect(events).toEqual(["send:delta", "send:result", "hostView"]);
 
       // Resolve robber/steal if Ada happened to roll 7 so she reaches actions phase.
       if (latestHostSnapshot!.game!.phase.type === "robber") {
-        host.perform({ type: "move-robber", tileId: latestHostSnapshot!.boardTargets.tiles[0]! }, latestHostSnapshot!.version);
+        host.perform({ type: "move-robber", tileId: latestHostSnapshot!.boardTargets!.tiles[0]! }, latestHostSnapshot!.version);
       }
       if (latestHostSnapshot!.game!.phase.type === "steal") {
-        phoneConnection.emit("data", {
+        phoneConnection.emit("data", encodeWireMessage({
           type: "action",
           requestId: "phone-steal-1",
           version: latestHostSnapshot!.version,
           action: { type: "steal", playerId: latestHostSnapshot!.game!.phase.victimIds[0]! },
-        });
+        }));
       }
       expect(latestHostSnapshot!.game!.phase.type).toBe("actions");
 
@@ -2607,15 +2725,15 @@ describe("multiplayer board theme sync", () => {
       planSpy.mockClear();
       chooseSpy.mockClear();
       events.length = 0;
-      phoneConnection.emit("data", {
+      phoneConnection.emit("data", encodeWireMessage({
         type: "action",
         requestId: "phone-trade-1",
         version: latestHostSnapshot!.version,
         action: { type: "request-trade", receive: resources({ brick: 1 }) },
-      });
+      }));
       expect(planSpy).not.toHaveBeenCalled();
       expect(chooseSpy).not.toHaveBeenCalled();
-      expect(events).toEqual(["send:snapshot", "send:result", "hostView"]);
+      expect(events).toEqual(["send:delta", "send:result", "hostView"]);
       const tradeTimer = [...timers.entries()].find(([, candidate]) => candidate.delay === 450);
       expect(tradeTimer).toBeDefined();
       timers.delete(tradeTimer![0]);
@@ -2650,7 +2768,7 @@ describe("PeerJS signaling recovery and liveness", () => {
 
     class TestConnection extends EventEmitter {
       open = true;
-      serialization = "binary";
+      serialization = "raw";
       peerConnection = { iceConnectionState: "connected", iceGatheringState: "complete", remoteDescription: null };
       messages: unknown[] = [];
       send = mock((message: unknown) => { this.messages.push(message); });
@@ -2827,7 +2945,7 @@ describe("PeerJS signaling recovery and liveness", () => {
       const invitation = parseInvitationUrl(hostViews.at(-1)!.invitationUrl!)!;
       const activePhone = new harness.TestConnection();
       hostPeer.emit("connection", activePhone);
-      activePhone.emit("data", { type: "join", secret: invitation.secret, name: "Ada", userId: "profile-ada" });
+      activePhone.emit("data", encodeWireMessage({ type: "join", secret: invitation.secret, name: "Ada", userId: "profile-ada" }));
       host.admit(hostViews.at(-1)!.snapshot!.pendingPlayers![0]!.connectionId);
       const viewCountBeforeRefresh = hostViews.length;
 
@@ -2938,7 +3056,7 @@ describe("PeerJS signaling recovery and liveness", () => {
       const invitation = parseInvitationUrl(hostViews.at(-1)!.invitationUrl!)!;
       const phoneConnection = new harness.TestConnection();
       hostPeer.emit("connection", phoneConnection);
-      phoneConnection.emit("data", { type: "join", secret: invitation.secret, name: "Ada", userId: "profile-ada" });
+      phoneConnection.emit("data", encodeWireMessage({ type: "join", secret: invitation.secret, name: "Ada", userId: "profile-ada" }));
       host.admit(hostViews.at(-1)!.snapshot!.pendingPlayers![0]!.connectionId);
 
       // Signaling disconnects and schedules backoff retry; before retry fires, the human disconnects.
@@ -3000,3 +3118,537 @@ describe("PeerJS signaling recovery and liveness", () => {
     }
   });
 });
+
+describe("incremental phone snapshot deltas and resync", () => {
+  test("round-trips every transition across a full Original game and Custom World hazards/blessings/thefts/monopolies/themes", () => {
+    const { room } = lobby(2);
+    room.addComputer("en");
+    room.setVictoryPointsToWin(4);
+    const lobbySnapshot = room.snapshot("connection-1");
+    room.start();
+    const firstGameSnapshot = room.snapshot("connection-1");
+    // Lobby -> game transition returns null so the host sends a full snapshot.
+    expect(buildRoomSnapshotDelta(lobbySnapshot, firstGameSnapshot)).toBeNull();
+
+    const seatConnections = ["connection-1", "connection-2"] as const;
+    const baselines = new Map<string, { snapshot: RoomSnapshot; fullLog: readonly GameState["log"][number][] }>();
+    for (const connectionId of seatConnections) {
+      baselines.set(connectionId, {
+        snapshot: room.snapshot(connectionId),
+        fullLog: [...room.game!.log],
+      });
+    }
+
+    let deltaCount = 0;
+    const assertAllSeatsRoundTrip = () => {
+      for (const connectionId of seatConnections) {
+        const previous = baselines.get(connectionId)!;
+        const nextSnapshot = room.snapshot(connectionId);
+        const nextFullLog = [...room.game!.log];
+        const delta = buildRoomSnapshotDelta(previous.snapshot, nextSnapshot, previous.fullLog, nextFullLog);
+        expect(delta).not.toBeNull();
+        expect(parseServerMessage({ type: "delta", delta: delta! })).toEqual({ type: "delta", delta: delta! });
+        if (!isEmptyRoomSnapshotDelta(delta!)) {
+          const applied = applyRoomSnapshotDelta(previous.snapshot, delta!);
+          expect(applied).toEqual(nextSnapshot);
+          expect(validatePhoneSnapshot(applied)).toBe(true);
+          baselines.set(connectionId, { snapshot: applied!, fullLog: nextFullLog });
+          deltaCount++;
+        }
+      }
+    };
+
+    // Complete setup and play to victory while verifying every single state transition.
+    let guard = 0;
+    while (room.game!.phase.type !== "finished" && guard++ < 600) {
+      const currentGame = room.game!;
+      if (currentGame.phase.type === "discard") {
+        const humanId = Object.keys(currentGame.phase.required).find(
+          playerId => currentGame.players.find(player => player.id === playerId)?.control === "human",
+        );
+        if (humanId) {
+          const required = currentGame.phase.required[humanId]!;
+          const hand = currentGame.players.find(player => player.id === humanId)!.resources;
+          const discard = emptyResources();
+          let remaining = required;
+          for (const resourceName of ["wood", "brick", "wool", "grain", "ore"] as const) {
+            const take = Math.min(hand[resourceName], remaining);
+            discard[resourceName] = take;
+            remaining -= take;
+          }
+          expect(send(room, connectionFor(humanId), { type: "discard", resources: discard }).error).toBeNull();
+          assertAllSeatsRoundTrip();
+          continue;
+        }
+        expect(room.performComputer()).toBe(true);
+        assertAllSeatsRoundTrip();
+        continue;
+      }
+      if (currentGame.trade) {
+        const unansweredHuman = currentGame.players.find(
+          player => player.control === "human" && player.id !== currentGame.trade!.offeredBy && currentGame.trade!.responses[player.id] === undefined,
+        );
+        if (unansweredHuman) {
+          expect(send(room, connectionFor(unansweredHuman.id), { type: "respond-trade", accept: false }).error).toBeNull();
+          assertAllSeatsRoundTrip();
+          continue;
+        }
+      }
+      const activePlayer = currentGame.players.find(player => player.id === currentGame.activePlayerId)!;
+      if (activePlayer.control === "computer") {
+        expect(room.performComputer()).toBe(true);
+        assertAllSeatsRoundTrip();
+        continue;
+      }
+      const activeConnectionId = connectionFor(activePlayer.id);
+      if (currentGame.phase.type === "setup-settlement") {
+        room.performBoard({ type: "place-settlement", vertexId: room.snapshot().boardTargets!.vertices[0]! });
+      } else if (currentGame.phase.type === "setup-road") {
+        room.performBoard({ type: "place-road", edgeId: room.snapshot().boardTargets!.edges[0]! });
+      } else if (currentGame.phase.type === "roll") {
+        expect(send(room, activeConnectionId, { type: "roll" }).error).toBeNull();
+      } else if (currentGame.phase.type === "robber") {
+        room.performBoard({ type: "move-robber", tileId: room.snapshot().boardTargets!.tiles[0]! });
+      } else if (currentGame.phase.type === "steal") {
+        expect(send(room, activeConnectionId, { type: "steal", playerId: currentGame.phase.victimIds[0]! }).error).toBeNull();
+      } else {
+        const chosenAction = chooseComputerAction(currentGame, activePlayer.id);
+        if (!chosenAction || chosenAction.type === "end-turn") {
+          expect(send(room, activeConnectionId, { type: "end-turn" }).error).toBeNull();
+        } else if (chosenAction.type === "place-settlement" || chosenAction.type === "place-city" || chosenAction.type === "place-road") {
+          const piece = chosenAction.type === "place-settlement" ? "settlement" : chosenAction.type === "place-city" ? "city" : "road";
+          expect(room.command(activeConnectionId, { type: "select-build", piece, requestId: `build-${guard}`, version: room.version }).error).toBeNull();
+          assertAllSeatsRoundTrip();
+          room.performBoard(chosenAction);
+        } else {
+          expect(send(room, activeConnectionId, chosenAction).error).toBeNull();
+        }
+      }
+      assertAllSeatsRoundTrip();
+    }
+    expect(room.game!.phase.type).toBe("finished");
+    expect(deltaCount).toBeGreaterThan(20);
+    // Victory added mapSeed and scoreBreakdown via delta!
+    expect(baselines.get("connection-1")!.snapshot.mapSeed).toBeDefined();
+    expect(baselines.get("connection-1")!.snapshot.game!.players[0]!.scoreBreakdown).toBeDefined();
+
+    // Resetting the game creates a new gameId, so buildRoomSnapshotDelta returns null (full snapshot required).
+    const finishedSnapshot = room.snapshot("connection-1");
+    room.resetGame();
+    expect(buildRoomSnapshotDelta(finishedSnapshot, room.snapshot("connection-1"))).toBeNull();
+
+    // Exercise Custom World fields: boardThemeId set & reset to default, blessing gained & consumed,
+    // tornadoRemoved, tornadoTileId, volcano lastEruption, thefts, monopolies, and log wrap (>12 entries).
+    const { room: customRoom } = lobby(3);
+    customRoom.setVariant("custom-world");
+    customRoom.setCustomMapConfig({
+      wood: 6,
+      brick: 4,
+      wool: 6,
+      grain: 6,
+      ore: 4,
+      gold: 2,
+      volcano: 2,
+      desert: 1,
+      sea: 11,
+      fog: false,
+      sabotage: true,
+      tornado: true,
+      revealTornado: false,
+    });
+    customRoom.start();
+    const customBaselines = new Map<string, { snapshot: RoomSnapshot; fullLog: readonly GameState["log"][number][] }>();
+    for (const connectionId of ["connection-1", "connection-2", "connection-3"]) {
+      customBaselines.set(connectionId, {
+        snapshot: customRoom.snapshot(connectionId),
+        fullLog: [...customRoom.game!.log],
+      });
+    }
+    const assertCustomRoundTrip = () => {
+      for (const connectionId of ["connection-1", "connection-2", "connection-3"]) {
+        const previous = customBaselines.get(connectionId)!;
+        const nextSnapshot = customRoom.snapshot(connectionId);
+        const nextFullLog = [...customRoom.game!.log];
+        const delta = buildRoomSnapshotDelta(previous.snapshot, nextSnapshot, previous.fullLog, nextFullLog);
+        expect(delta).not.toBeNull();
+        expect(parseServerMessage({ type: "delta", delta: delta! })).toEqual({ type: "delta", delta: delta! });
+        const applied = applyRoomSnapshotDelta(previous.snapshot, delta!);
+        expect(applied).toEqual(nextSnapshot);
+        expect(validatePhoneSnapshot(applied)).toBe(true);
+        customBaselines.set(connectionId, { snapshot: applied!, fullLog: nextFullLog });
+      }
+    };
+
+    // Board theme change and reset back to default ("illustrated" omits boardThemeId via null).
+    customRoom.setBoardTheme("ceramic");
+    expect(customRoom.snapshot("connection-1").boardThemeId).toBe("ceramic");
+    assertCustomRoundTrip();
+    customRoom.setBoardTheme("illustrated");
+    expect(Object.hasOwn(customRoom.snapshot("connection-1"), "boardThemeId")).toBe(false);
+    assertCustomRoundTrip();
+
+    // Blessing gained then consumed (blessed: true -> blessed: false omitting field).
+    const playerOne = customRoom.game!.players.find(player => player.id === "player-1")!;
+    playerOne.blessed = true;
+    customRoom.version++;
+    expect(customRoom.snapshot("connection-2").game!.players.find(player => player.id === "player-1")!.blessed).toBe(true);
+    assertCustomRoundTrip();
+    playerOne.blessed = false;
+    customRoom.version++;
+    expect(Object.hasOwn(customRoom.snapshot("connection-2").game!.players.find(player => player.id === "player-1")!, "blessed")).toBe(false);
+    assertCustomRoundTrip();
+
+    // Theft, monopoly, volcano eruption, tornado removal, and >12 log entries.
+    give(customRoom.game!, "player-2", { ore: 3 });
+    give(customRoom.game!, "player-3", { wood: 1 });
+    customRoom.game!.activePlayerId = "player-1";
+    customRoom.game!.phase = { type: "steal", victimIds: ["player-2"], returnPhase: "actions" };
+    expect(send(customRoom, "connection-1", { type: "steal", playerId: "player-2" }).error).toBeNull();
+    assertCustomRoundTrip();
+
+    customRoom.game!.turnNumber = 5;
+    customRoom.game!.players.find(player => player.id === "player-1")!.developmentCards.push(
+      { id: "development-90", kind: "monopoly", purchasedTurn: 1 },
+      { id: "development-91", kind: "calm-storm", purchasedTurn: 1 },
+    );
+    expect(send(customRoom, "connection-1", { type: "play-development", cardId: "development-90", resource: "ore" }).error).toBeNull();
+    assertCustomRoundTrip();
+
+    customRoom.game!.developmentPlayed = false;
+    expect(send(customRoom, "connection-1", { type: "play-development", cardId: "development-91" }).error).toBeNull();
+    expect(customRoom.snapshot("connection-1").game!.tornadoRemoved).toBe(true);
+    assertCustomRoundTrip();
+
+    const volcanoTile = customRoom.game!.board.tiles.find(tile => tile.terrain === "volcano")!;
+    const volcanoVertex = customRoom.game!.board.vertices.find(vertex => vertex.tileIds.includes(volcanoTile.id))!;
+    customRoom.game!.lastEruption = {
+      id: 1,
+      tileId: volcanoTile.id,
+      turnNumber: 5,
+      strikes: [{ vertexId: volcanoVertex.id, affectedPlayerId: null, effect: "none" }],
+      destroyedRoads: [],
+    };
+    for (let index = 0; index < 15; index++) {
+      customRoom.game!.log.push({ key: "{player} begins a turn.", parameters: { player: "Ada" } });
+    }
+    customRoom.version++;
+    assertCustomRoundTrip();
+  });
+
+  test("protocol strictly validates delta and resync messages and rejects malformed or host-only fields", () => {
+    expect(parseClientMessage({ type: "resync" })).toEqual({ type: "resync" });
+    expect(() => parseClientMessage({ type: "resync", version: 1 })).toThrow();
+    expect(() => parseClientMessage({ type: "resync", extra: true })).toThrow();
+
+    const { room } = started();
+    const previousSnapshot = room.snapshot("connection-1");
+    room.setBoardTheme("ceramic");
+    const nextSnapshot = room.snapshot("connection-1");
+    const validDelta = buildRoomSnapshotDelta(previousSnapshot, nextSnapshot)!;
+    expect(parseServerMessage({ type: "delta", delta: validDelta })).toEqual({ type: "delta", delta: validDelta });
+
+    // Version invariants and top-level host-only/unknown fields.
+    for (const invalidDelta of [
+      { baseVersion: 5, version: 5 },
+      { baseVersion: 5, version: 4 },
+      { baseVersion: -1, version: 2 },
+      { baseVersion: 1.5, version: 2 },
+      { baseVersion: 1 },
+      { version: 2 },
+      { ...validDelta, boardTargets: { vertices: [], edges: [], tiles: [] } },
+      { ...validDelta, previewBoard: {} },
+      { ...validDelta, pendingPlayers: [] },
+      { ...validDelta, profiles: {} },
+      { ...validDelta, boardThemeId: "unknown-theme" },
+      { ...validDelta, mapSeed: "invalid" },
+      { ...validDelta, extra: true },
+      { baseVersion: 1, version: 2, game: { board: {} } },
+      { baseVersion: 1, version: 2, game: { robberTileId: "tile-0" } },
+      { baseVersion: 1, version: 2, game: { pirateTileId: null } },
+      { baseVersion: 1, version: 2, game: { shipsBuiltThisTurn: [] } },
+      { baseVersion: 1, version: 2, game: { developmentDeck: [] } },
+      { baseVersion: 1, version: 2, game: { diceRollDelta: [[11, 1]] } },
+      { baseVersion: 1, version: 2, game: { diceRollDelta: [[-1, 1]] } },
+      { baseVersion: 1, version: 2, game: { diceRollDelta: [[0, 1], [0, 2]] } },
+      { baseVersion: 1, version: 2, game: { diceRollDelta: [[0, 10_001]] } },
+      { baseVersion: 1, version: 2, game: { diceRollDelta: [[0, 1, 2]] } },
+      { baseVersion: 1, version: 2, game: { addedLog: Array(13).fill({ key: "{player} begins a turn.", parameters: { player: "Ada" } }) } },
+      { baseVersion: 1, version: 2, game: { players: { "player-9": { score: 2 } } } },
+      { baseVersion: 1, version: 2, game: { players: { "player-1": { score: 96 } } } },
+      { baseVersion: 1, version: 2, game: { players: { "player-1": { resources: resources() } } } },
+      { baseVersion: 1, version: 2, addedThefts: [{ id: 0, thiefId: "player-1", victimId: "player-2", resource: "ore" }] },
+      { baseVersion: 1, version: 2, addedThefts: [{ id: 2, thiefId: "player-1", victimId: "player-2", resource: "ore" }, { id: 2, thiefId: "player-1", victimId: "player-2", resource: "ore" }] },
+      { baseVersion: 1, version: 2, addedThefts: [{ id: 1, thiefId: "player-1", victimId: "player-1", resource: "ore" }] },
+      { baseVersion: 1, version: 2, addedMonopolies: [{ id: 1, playerId: "player-1", resource: "ore", losses: {} }] },
+      { baseVersion: 1, version: 2, addedMonopolies: [{ id: 1, playerId: "player-1", resource: "ore", losses: { "player-1": 2 } }] },
+      { baseVersion: 1, version: 2, addedMonopolies: [{ id: 1, playerId: "player-2", resource: "ore", losses: { "player-1": 0 } }] },
+    ]) {
+      expect(() => parseServerMessage({ type: "delta", delta: invalidDelta })).toThrow();
+    }
+
+    // applyRoomSnapshotDelta rejects baseVersion mismatch, unknown player, and non-increasing theft IDs.
+    expect(applyRoomSnapshotDelta(previousSnapshot, { baseVersion: previousSnapshot.version + 1, version: previousSnapshot.version + 2 })).toBeNull();
+    expect(applyRoomSnapshotDelta(previousSnapshot, {
+      baseVersion: previousSnapshot.version,
+      version: previousSnapshot.version + 1,
+      game: { players: { "player-4": { score: 2 } } },
+    })).toBeNull();
+
+    // Cross-field invariant: theft involving unrelated players passes standalone delta schema,
+    // but fails validatePhoneSnapshot after applying to player-1's snapshot.
+    const unrelatedTheftDelta = {
+      baseVersion: previousSnapshot.version,
+      version: previousSnapshot.version + 1,
+      addedThefts: [{ id: 1, thiefId: "player-2", victimId: "player-3", resource: "ore" as const }],
+    };
+    expect(() => parseServerMessage({ type: "delta", delta: unrelatedTheftDelta })).not.toThrow();
+    const appliedUnrelated = applyRoomSnapshotDelta(previousSnapshot, unrelatedTheftDelta);
+    expect(appliedUnrelated).not.toBeNull();
+    expect(validatePhoneSnapshot(appliedUnrelated)).toBe(false);
+  });
+
+  test("hostSession sends deltas after initial snapshot, skips off-turn phones on select-build, and resyncs mismatched guests without disconnecting", async () => {
+    const OriginalPeer = (await import("peerjs")).default;
+    class TestConnection extends EventEmitter {
+      open = true;
+      serialization = "raw";
+      sent: Uint8Array[] = [];
+      partner: TestConnection | null = null;
+      dropNextDelta = false;
+      send = mock((payload: unknown) => {
+        const bytes = payload instanceof Uint8Array ? payload : new Uint8Array(payload as ArrayBuffer);
+        this.sent.push(bytes);
+        if (this.partner?.open) {
+          if (this.dropNextDelta) {
+            const decoded = decodeServerWireMessage(bytes);
+            if (decoded.type === "delta") {
+              this.dropNextDelta = false;
+              return;
+            }
+          }
+          this.partner.emit("data", bytes);
+        }
+      });
+      close() { this.open = false; }
+    }
+    const peers: TestPeer[] = [];
+    class TestPeer extends EventEmitter {
+      open = true;
+      destroyed = false;
+      disconnected = false;
+      constructor() { super(); peers.push(this); }
+      connect() {
+        const guestSide = new TestConnection();
+        const hostSide = new TestConnection();
+        guestSide.partner = hostSide;
+        hostSide.partner = guestSide;
+        peers[0]!.emit("connection", hostSide);
+        return guestSide;
+      }
+      destroy() { this.destroyed = true; }
+    }
+    const previousLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
+    const previousStorage = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+    const storageMap = new Map<string, string>();
+    Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "https://catania.test", pathname: "/" } });
+    Object.defineProperty(globalThis, "sessionStorage", {
+      configurable: true,
+      value: {
+        getItem: (key: string) => storageMap.get(key) ?? null,
+        setItem: (key: string, value: string) => storageMap.set(key, value),
+        removeItem: (key: string) => storageMap.delete(key),
+      },
+    });
+    mock.module("peerjs", () => ({ default: TestPeer }));
+
+    let host: MultiplayerSession | undefined;
+    let guestOne: MultiplayerSession | undefined;
+    let guestTwo: MultiplayerSession | undefined;
+    let guestThree: MultiplayerSession | undefined;
+    try {
+      const { hostSession, joinSession } = await import("../../src/multiplayer/session");
+      let hostView: SessionView | null = null;
+      host = hostSession(view => { hostView = view; });
+      const hostPeer = peers[0]!;
+      const hostSideConnections: TestConnection[] = [];
+      hostPeer.on("connection", connection => hostSideConnections.push(connection as TestConnection));
+      hostPeer.emit("open");
+      const invitation = parseInvitationUrl(hostView!.invitationUrl!)!;
+
+      const guestViews: Record<string, SessionView> = {};
+      const guestConnections: Record<string, TestConnection> = {};
+      const connectGuest = (playerName: string) => {
+        storageMap.clear();
+        const session = joinSession(invitation, playerName, view => { guestViews[playerName] = view; });
+        const guestPeer = peers.at(-1)!;
+        const originalConnect = guestPeer.connect.bind(guestPeer);
+        guestPeer.connect = () => {
+          const connection = originalConnect();
+          guestConnections[playerName] = connection;
+          return connection;
+        };
+        guestPeer.emit("open");
+        guestConnections[playerName]!.emit("open");
+        const pending = hostView!.snapshot!.pendingPlayers!.find(entry => entry.name === playerName)!;
+        host!.admit(pending.connectionId);
+        return session;
+      };
+
+      guestOne = connectGuest("Ada");
+      guestTwo = connectGuest("Grace");
+      guestThree = connectGuest("Linus");
+      host.startGame();
+
+      const hostConnectionByName: Record<string, TestConnection> = {
+        Ada: hostSideConnections[0]!,
+        Grace: hostSideConnections[1]!,
+        Linus: hostSideConnections[2]!,
+      };
+      const sessionByName: Record<string, MultiplayerSession> = {
+        Ada: guestOne,
+        Grace: guestTwo,
+        Linus: guestThree,
+      };
+      const nameByPlayerId = Object.fromEntries(
+        hostView!.snapshot!.players.map(player => [player.id, player.name]),
+      );
+
+      // Complete setup via shared board; every placement after game start should arrive as a delta!
+      for (const connection of Object.values(hostConnectionByName)) connection.sent.length = 0;
+      while (hostView!.snapshot!.game!.phase.type.startsWith("setup")) {
+        const snapshot = hostView!.snapshot!;
+        if (snapshot.game!.phase.type === "setup-settlement") {
+          host.perform({ type: "place-settlement", vertexId: snapshot.boardTargets!.vertices[0]! }, snapshot.version);
+        } else {
+          host.perform({ type: "place-road", edgeId: snapshot.boardTargets!.edges[0]! }, snapshot.version);
+        }
+      }
+      for (const name of ["Ada", "Grace", "Linus"]) {
+        const types = hostConnectionByName[name]!.sent.map(bytes => decodeServerWireMessage(bytes).type);
+        expect(types.length).toBeGreaterThan(0);
+        expect(types.every(type => type === "delta")).toBe(true);
+        expect(guestViews[name]!.snapshot!.version).toBe(hostView!.snapshot!.version);
+      }
+
+      // Active player rolls; advance until active player can afford a road or select build via host after giving resources.
+      const activeName = nameByPlayerId[hostView!.snapshot!.game!.activePlayerId]!;
+      const offTurnNames = ["Ada", "Grace", "Linus"].filter(name => name !== activeName);
+      sessionByName[activeName]!.perform({ type: "roll" });
+      if (hostView!.snapshot!.game!.phase.type === "robber") {
+        host.perform({ type: "move-robber", tileId: hostView!.snapshot!.boardTargets!.tiles[0]! }, hostView!.snapshot!.version);
+      }
+      if (hostView!.snapshot!.game!.phase.type === "steal") {
+        sessionByName[activeName]!.perform({ type: "steal", playerId: hostView!.snapshot!.game!.phase.victimIds[0]! });
+      }
+      expect(hostView!.snapshot!.game!.phase.type).toBe("actions");
+
+      // Active player selects/cancels buildMode null -> verify select-build sends 0 messages to off-turn phones!
+      for (const connection of Object.values(hostConnectionByName)) connection.sent.length = 0;
+      const offTurnVersionsBefore = Object.fromEntries(offTurnNames.map(name => [name, guestViews[name]!.snapshot!.version]));
+      host.selectBuild(null, hostView!.snapshot!.version);
+      // Even selecting buildMode null bumps version, so active phone sees no change either unless buildMode changed.
+      // Now test active phone selecting a real build (end turn or give a build? Test host.setBoardTheme vs selectBuild(null)).
+      // Let's also verify active-only buildMode directly on HostRoom!
+      const { room: buildRoom } = started(3);
+      while (buildRoom.game!.phase.type.startsWith("setup")) {
+        const targets = buildRoom.snapshot().boardTargets!;
+        buildRoom.performBoard(buildRoom.game!.phase.type === "setup-settlement"
+          ? { type: "place-settlement", vertexId: targets.vertices[0]! }
+          : { type: "place-road", edgeId: targets.edges[0]! });
+      }
+      buildRoom.game!.phase = { type: "actions" };
+      const buildActor = buildRoom.game!.activePlayerId;
+      const buildOffTurn = buildRoom.game!.players.find(player => player.id !== buildActor)!.id;
+      give(buildRoom.game!, buildActor, { wood: 1, brick: 1 });
+      const activeBefore = buildRoom.snapshot(connectionFor(buildActor));
+      const offTurnBefore = buildRoom.snapshot(connectionFor(buildOffTurn));
+      buildRoom.selectBuild("road", connectionFor(buildActor));
+      const activeAfter = buildRoom.snapshot(connectionFor(buildActor));
+      const offTurnAfter = buildRoom.snapshot(connectionFor(buildOffTurn));
+      expect(activeAfter.buildMode).toBe("road");
+      expect(offTurnAfter.buildMode).toBeNull();
+      expect(buildRoom.snapshot().buildMode).toBe("road");
+      const activeDelta = buildRoomSnapshotDelta(activeBefore, activeAfter)!;
+      const offTurnDelta = buildRoomSnapshotDelta(offTurnBefore, offTurnAfter)!;
+      expect(isEmptyRoomSnapshotDelta(activeDelta)).toBe(false);
+      expect(activeDelta.buildMode).toBe("road");
+      expect(isEmptyRoomSnapshotDelta(offTurnDelta)).toBe(true);
+      // Next action bridges off-turn phone cleanly from its older baseline!
+      buildRoom.performBoard({ type: "place-road", edgeId: buildRoom.snapshot().boardTargets!.edges[0]! });
+      const offTurnBridged = buildRoom.snapshot(connectionFor(buildOffTurn));
+      const bridgeDelta = buildRoomSnapshotDelta(offTurnBefore, offTurnBridged)!;
+      expect(bridgeDelta.baseVersion).toBe(offTurnBefore.version);
+      expect(bridgeDelta.version).toBe(offTurnBridged.version);
+      expect(applyRoomSnapshotDelta(offTurnBefore, bridgeDelta)).toEqual(offTurnBridged);
+
+      // In live session, verify off-turn phones received 0 messages when host.selectBuild(null) produced an empty delta.
+      for (const name of offTurnNames) {
+        expect(hostConnectionByName[name]!.sent).toHaveLength(0);
+        expect(guestViews[name]!.snapshot!.version).toBe(offTurnVersionsBefore[name]!);
+      }
+
+      // Resync recovery: drop one delta to an off-turn guest, then trigger another delta so baseVersion mismatches!
+      const droppedName = offTurnNames[0]!;
+      const healthyName = offTurnNames[1]!;
+      for (const connection of Object.values(hostConnectionByName)) connection.sent.length = 0;
+      for (const connection of Object.values(guestConnections)) connection.sent.length = 0;
+
+      hostConnectionByName[droppedName]!.dropNextDelta = true;
+      host.setBoardTheme("ceramic");
+      // droppedName missed the ceramic theme delta; healthyName got it.
+      expect(guestViews[droppedName]!.snapshot!.boardThemeId).toBeUndefined();
+      expect(guestViews[healthyName]!.snapshot!.boardThemeId).toBe("ceramic");
+
+      const healthySentBeforeResync = hostConnectionByName[healthyName]!.sent.length;
+      host.setBoardTheme("illustrated");
+      // droppedName received the second delta with mismatched baseVersion -> sent { type: "resync" } -> received full snapshot!
+      const guestSentTypes = guestConnections[droppedName]!.sent.map(bytes => decodeClientWireMessage(bytes).type);
+      expect(guestSentTypes).toEqual(["resync"]);
+      const hostRepliesToDropped = hostConnectionByName[droppedName]!.sent.map(bytes => decodeServerWireMessage(bytes).type);
+      expect(hostRepliesToDropped).toEqual(["delta", "delta", "snapshot"]);
+      // Healthy peer received ONLY its own delta, NOT a broadcast snapshot from droppedName's resync!
+      expect(hostConnectionByName[healthyName]!.sent.length).toBe(healthySentBeforeResync + 1);
+      expect(decodeServerWireMessage(hostConnectionByName[healthyName]!.sent.at(-1)!).type).toBe("delta");
+      // droppedName recovered cleanly without disconnecting and matches host version!
+      expect(guestViews[droppedName]!.status).toBe("connected");
+      expect(guestViews[droppedName]!.error).toBeNull();
+      expect(guestViews[droppedName]!.snapshot!.version).toBe(hostView!.snapshot!.version);
+      expect(guestViews[droppedName]!.snapshot!.boardThemeId).toBeUndefined();
+
+      // Subsequent delta applies cleanly after resync!
+      hostConnectionByName[droppedName]!.sent.length = 0;
+      host.setBoardTheme("ceramic");
+      expect(hostConnectionByName[droppedName]!.sent.map(bytes => decodeServerWireMessage(bytes).type)).toEqual(["delta"]);
+      expect(guestViews[droppedName]!.snapshot!.boardThemeId).toBe("ceramic");
+
+      // Invalid reconstructed snapshot after delta disconnects guest with invalid host message error.
+      const invalidTheftDelta = encodeWireMessage({
+        type: "delta",
+        delta: {
+          baseVersion: guestViews[droppedName]!.snapshot!.version,
+          version: guestViews[droppedName]!.snapshot!.version + 1,
+          addedThefts: [{
+            id: 1,
+            thiefId: guestViews[activeName]!.snapshot!.playerId!,
+            victimId: guestViews[healthyName]!.snapshot!.playerId!,
+            resource: "ore",
+          }],
+        },
+      });
+      guestConnections[droppedName]!.emit("data", invalidTheftDelta);
+      expect(guestViews[droppedName]!.status).toBe("disconnected");
+      expect(guestViews[droppedName]!.error?.key).toContain("invalid network message");
+    } finally {
+      guestOne?.close();
+      guestTwo?.close();
+      guestThree?.close();
+      host?.close();
+      if (previousLocation) Object.defineProperty(globalThis, "location", previousLocation);
+      else Reflect.deleteProperty(globalThis, "location");
+      if (previousStorage) Object.defineProperty(globalThis, "sessionStorage", previousStorage);
+      else Reflect.deleteProperty(globalThis, "sessionStorage");
+      mock.module("peerjs", () => ({ default: OriginalPeer }));
+    }
+  });
+});
+

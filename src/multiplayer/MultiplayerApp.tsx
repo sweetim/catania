@@ -491,22 +491,66 @@ function PlayerControls({ snapshot, disabled, syncing, error, perform, selectBui
     ? game.players.find(other => other.id === goldRequiredKeys[0])
     : undefined;
   const canPay = (cost: Resources) => RESOURCES.every(resource => player.resources[resource] >= cost[resource]);
-  const settlementUnavailable = game.board.vertices.filter(vertex => vertex.building?.playerId === player.id && vertex.building.kind === "settlement").length >= 5
+  const capabilities = game.capabilities;
+  const fallbackBoardGame = game.board ? {
+    ...game,
+    board: game.board,
+    robberTileId: game.robberTileId ?? "",
+    pirateTileId: game.pirateTileId ?? null,
+    shipsBuiltThisTurn: game.shipsBuiltThisTurn ?? [],
+  } : null;
+  const settlementCount = capabilities
+    ? capabilities.pieceCounts.settlements
+    : (game.board?.vertices.filter(vertex => vertex.building?.playerId === player.id && vertex.building.kind === "settlement").length ?? 0);
+  const cityCount = capabilities
+    ? capabilities.pieceCounts.cities
+    : (game.board?.vertices.filter(vertex => vertex.building?.playerId === player.id && vertex.building.kind === "city").length ?? 0);
+  const roadCount = capabilities
+    ? capabilities.pieceCounts.roads
+    : (game.board?.edges.filter(edge => edge.playerId === player.id && (edge.kind ?? "road") === "road").length ?? 0);
+  const shipCount = capabilities
+    ? capabilities.pieceCounts.ships
+    : (game.board?.edges.filter(edge => edge.playerId === player.id && edge.kind === "ship").length ?? 0);
+  const canPlaceRoad = capabilities
+    ? capabilities.canPlace.road
+    : (fallbackBoardGame ? legalRoadEdges(fallbackBoardGame, player.id).length > 0 : false);
+  const canPlaceShip = capabilities
+    ? capabilities.canPlace.ship
+    : (fallbackBoardGame ? legalShipEdges(fallbackBoardGame, player.id).length > 0 : false);
+  const canPlaceSettlement = capabilities
+    ? capabilities.canPlace.settlement
+    : (fallbackBoardGame ? legalSettlementVertices(fallbackBoardGame, player.id).length > 0 : false);
+  const canPlaceCity = capabilities
+    ? capabilities.canPlace.city
+    : (fallbackBoardGame ? legalCityVertices(fallbackBoardGame, player.id).length > 0 : false);
+  const canMoveShip = capabilities
+    ? capabilities.canPlace.moveShip
+    : (fallbackBoardGame ? movableShipEdges(fallbackBoardGame, player.id).some(id => legalShipDestinations(fallbackBoardGame, player.id, id).length > 0) : false);
+  const canSabotage = capabilities
+    ? capabilities.canPlace.sabotage
+    : (fallbackBoardGame ? hasLegalSabotageTarget(fallbackBoardGame, player.id) : false);
+  const canSkipRoads = capabilities
+    ? capabilities.canSkipRoads
+    : (snapshot.boardTargets?.edges.length === 0);
+  const hasRevealedVolcano = capabilities
+    ? capabilities.hasRevealedVolcano
+    : (game.board?.tiles.some(tile => tile.terrain === "volcano") ?? false);
+  const settlementUnavailable = settlementCount >= 5
     ? translateText("All 5 settlements are on the board. Upgrade one to a city to free a settlement piece.")
     : null;
-  const cityUnavailable = game.board.vertices.filter(vertex => vertex.building?.playerId === player.id && vertex.building.kind === "city").length >= 4
+  const cityUnavailable = cityCount >= 4
     ? translateText("All 4 cities are on the board.")
-    : canPay(COSTS.city) && !game.board.vertices.some(vertex => vertex.building?.playerId === player.id && vertex.building.kind === "settlement")
+    : canPay(COSTS.city) && settlementCount === 0
       ? translateText("You have no settlements to upgrade. Build a settlement first.")
       : null;
-  const roadUnavailable = game.board.edges.filter(edge => edge.playerId === player.id && (edge.kind ?? "road") === "road").length >= 15
+  const roadUnavailable = roadCount >= 15
     ? translateText("All 15 roads are on the board.")
-    : normalActions && canPay(COSTS.road) && legalRoadEdges(game, player.id).length === 0
+    : normalActions && canPay(COSTS.road) && !canPlaceRoad
       ? translateText("No legal position. Roads must connect to your roads, settlements, or cities.")
       : null;
-  const shipUnavailable = game.board.edges.filter(edge => edge.playerId === player.id && edge.kind === "ship").length >= 15
+  const shipUnavailable = shipCount >= 15
     ? translateText("All 15 ships are on the board.")
-    : normalActions && canPay(COSTS.ship) && legalShipEdges(game, player.id).length === 0
+    : normalActions && canPay(COSTS.ship) && !canPlaceShip
       ? translateText("No legal position. Ships must connect to your ships, settlements, or cities.")
       : null;
   const trade = game.trade;
@@ -707,13 +751,15 @@ function PlayerControls({ snapshot, disabled, syncing, error, perform, selectBui
     language,
     phase: game.phase,
     variant: game.variant,
-    fogWorld: game.board.fogWorld === true,
+    fogWorld: capabilities ? capabilities.fogWorld : game.board?.fogWorld === true,
     victoryPointsToWin: game.victoryPointsToWin,
-    secondSettlement: game.board.vertices.filter(vertex => vertex.building).length >= game.players.length,
+    secondSettlement: capabilities
+      ? capabilities.secondSettlement
+      : (game.board?.vertices.filter(vertex => vertex.building).length ?? 0) >= game.players.length,
     pendingKnight: game.canCancelKnight,
     pendingVolcanoGold: game.canCancelVolcanoGold,
     sharedBoard: true,
-  }), [language, game.phase, game.variant, game.board, game.victoryPointsToWin, game.canCancelKnight]);
+  }), [language, game.phase, game.variant, capabilities, game.board, game.players.length, game.victoryPointsToWin, game.canCancelKnight, game.canCancelVolcanoGold]);
   const myTradeResponse = trade && trade.offeredBy !== player.id ? trade.responses[player.id] : undefined;
   const incomingTradeNeedsResponse = Boolean(trade && trade.offeredBy !== player.id && myTradeResponse === undefined);
   const tradeOpponents = trade && trade.offeredBy === player.id
@@ -873,17 +919,17 @@ function PlayerControls({ snapshot, disabled, syncing, error, perform, selectBui
       <CollapsibleSection title={translateText("Build a little bigger")} className="hand-building" defaultOpen>
         <div className="build-options private-build-grid grid grid-cols-2 gap-2">
           {(["road", ...(isSeafarers(game.variant) ? ["ship" as const] : []), "settlement", "city"] as const).map(piece => {
-            const locations = piece === "road"
-              ? legalRoadEdges(game, player.id)
-              : piece === "ship" ? legalShipEdges(game, player.id) : piece === "city"
-                ? legalCityVertices(game, player.id)
-                : legalSettlementVertices(game, player.id);
+            const hasLocation = piece === "road"
+              ? canPlaceRoad
+              : piece === "ship" ? canPlaceShip : piece === "city"
+                ? canPlaceCity
+                : canPlaceSettlement;
             const explanation = piece === "road" ? roadUnavailable : piece === "ship" ? shipUnavailable : piece === "settlement" ? settlementUnavailable : piece === "city" ? cityUnavailable : null;
             const unavailable = explanation ?? (!normalActions
               ? translateText("Available after rolling on your turn.")
               : !canPay(COSTS[piece])
                 ? translateText("You need more resources.")
-                : !locations.length
+                : !hasLocation
                   ? translateText("No legal position or no pieces remaining.")
                   : translateText("Select a location on the board."));
             return (
@@ -895,12 +941,12 @@ function PlayerControls({ snapshot, disabled, syncing, error, perform, selectBui
                     : translateText("Build {piece}", { piece: pieceName(language, piece) })}
                 aria-pressed={snapshot.buildMode === piece} aria-describedby={explanation ? `${piece}-build-explanation` : undefined}
                 title={unavailable}
-                disabled={disabled || !normalActions || !canPay(COSTS[piece]) || !locations.length}
+                disabled={disabled || !normalActions || !canPay(COSTS[piece]) || !hasLocation}
                 onClick={() => selectBuild(snapshot.buildMode === piece ? null : piece)} />
             );
           })}
           {isSeafarers(game.variant) && <button className={`build-tile flex min-h-[70px] w-full flex-col items-start justify-center gap-1 rounded-xl border px-2.5 py-2 text-left text-xs font-semibold transition-all ${snapshot.buildMode === "move-ship" ? "border-forest bg-moss ring-2 ring-forest/50" : "border-[#cfc3a6] bg-white/90 shadow-[0_2px_0_#d8ccb0,0_3px_8px_#253b3610] hover:bg-white"}`}
-            disabled={disabled || !normalActions || !movableShipEdges(game, player.id).some(id => legalShipDestinations(game, player.id, id).length)}
+            disabled={disabled || !normalActions || !canMoveShip}
             aria-pressed={snapshot.buildMode === "move-ship"} onClick={() => selectBuild(snapshot.buildMode === "move-ship" ? null : "move-ship")}>
             <span className="flex min-w-0 items-center gap-1.5" style={{ color: player.color }}>
               <span className="flex h-6 w-6 shrink-0 items-center justify-center"><MoveShipIcon className="h-5 w-5" /></span>
@@ -913,10 +959,10 @@ function PlayerControls({ snapshot, disabled, syncing, error, perform, selectBui
               ? translateText("Available after rolling on your turn.")
               : !canPay(COSTS.sabotage)
                 ? translateText("You need more resources.")
-                : !hasLegalSabotageTarget(game, player.id)
+                : !canSabotage
                   ? translateText("There are no opponent pieces available to sabotage.")
                   : translateText("Select a location on the board.")}
-            disabled={disabled || !normalActions || !canPay(COSTS.sabotage) || !hasLegalSabotageTarget(game, player.id)}
+            disabled={disabled || !normalActions || !canPay(COSTS.sabotage) || !canSabotage}
             onClick={() => selectBuild(snapshot.buildMode === "sabotage" ? null : "sabotage")} />}
           <BuildButton piece="development" color={player.color} resources={COSTS.development} available={player.resources} layout="tile" aria-label={translateText("Buy a card")} disabled={disabled || !normalActions || !canPay(COSTS.development) || game.developmentRemaining === 0} onClick={() => setConfirmation({
             action: { type: "buy-development" },
@@ -1032,7 +1078,7 @@ function PlayerControls({ snapshot, disabled, syncing, error, perform, selectBui
                 : active && game.canCancelKnight ? <button className="button-secondary" disabled={disabled} onClick={() => send({ type: "cancel-knight" })}>{translateText("Cancel Knight")}</button>
                   : active && game.canCancelVolcanoGold ? <button className="button-secondary" disabled={disabled} onClick={() => send({ type: "cancel-volcano-gold" })}>{translateText("Cancel Golden alchemy")}</button>
                     : <button className="button-primary" disabled={disabled || !active || game.phase.type !== "roll"} onClick={() => send({ type: "roll" })}><DiceIcon />{translateText("Roll the dice")}</button>}
-        {active && game.phase.type === "road-building" && snapshot.boardTargets.edges.length === 0 ? <button className="button-secondary" disabled={disabled} onClick={() => send({ type: "skip-roads" })}>{translateText("Finish Road Building")}</button>
+        {active && game.phase.type === "road-building" && canSkipRoads ? <button className="button-secondary" disabled={disabled} onClick={() => send({ type: "skip-roads" })}>{translateText("Finish Road Building")}</button>
           : <button className="button-secondary" disabled={disabled || !normalActions} onClick={() => send({ type: "end-turn" })}><EndTurnIcon />{translateText("End turn")}</button>}
       </div>
     </section>
@@ -1089,7 +1135,7 @@ function PlayerControls({ snapshot, disabled, syncing, error, perform, selectBui
           send(action, editorVersion, editorTrade ?? undefined);
         }
       }} />}
-    {editor === "development" && <DevelopmentDialog variant={game.variant} victoryPointsToWin={game.victoryPointsToWin} player={player} bank={game.bank} turnNumber={game.turnNumber} phaseType={game.phase.type} developmentPlayed={game.developmentPlayed} tornadoActive={game.tornadoEnabled === true && game.tornadoRemoved !== true} hasRevealedVolcano={game.board.tiles.some(tile => tile.terrain === "volcano")} initialCardId={developmentCardId} active={active} disabled={disabled || editorStale} error={editorStale ? staleMessage : error}
+    {editor === "development" && <DevelopmentDialog variant={game.variant} victoryPointsToWin={game.victoryPointsToWin} player={player} bank={game.bank} turnNumber={game.turnNumber} phaseType={game.phase.type} developmentPlayed={game.developmentPlayed} tornadoActive={game.tornadoEnabled === true && game.tornadoRemoved !== true} hasRevealedVolcano={hasRevealedVolcano} initialCardId={developmentCardId} active={active} disabled={disabled || editorStale} error={editorStale ? staleMessage : error}
       onClose={() => setEditor(null)} onSubmit={action => send(action, editorVersion)} />}
     {drawnCard && <Dialog title={translateText("Development card drawn")} eyebrow={<span className="eyebrow">{translateText("You drew a development card")}</span>} onClose={() => setDrawnCard(null)}>
       <div className="drawn-card-reveal flex flex-col items-center text-center">
@@ -1409,24 +1455,33 @@ export function MultiplayerApp() {
       </button>
     </div>
   </div>;
+  const hostBoardGame = useMemo(() => (
+    game?.board ? {
+      ...game,
+      board: game.board,
+      robberTileId: game.robberTileId ?? "",
+      pirateTileId: game.pirateTileId ?? null,
+      shipsBuiltThisTurn: game.shipsBuiltThisTurn ?? [],
+    } : null
+  ), [game]);
   const currentSelection = selected?.version === snapshot?.version ? selected : null;
   const movingShipId = movingShip?.version === snapshot?.version && snapshot?.buildMode === "move-ship" ? movingShip?.edgeId : null;
-  const selectedAction: GameAction | null = useMemo(() => !currentSelection || !game ? null : match(currentSelection.kind)
-    .with("tile", (): GameAction => ({ type: game.phase.type === "setup-reveal" ? "reveal-tile" : game.phase.type === "volcano-gold" ? "gild-volcano" : game.board.tiles.find(tile => tile.id === currentSelection.id)?.terrain === "sea" ? "move-pirate" : "move-robber", tileId: currentSelection.id }))
+  const selectedAction: GameAction | null = useMemo(() => !currentSelection || !hostBoardGame ? null : match(currentSelection.kind)
+    .with("tile", (): GameAction => ({ type: hostBoardGame.phase.type === "setup-reveal" ? "reveal-tile" : hostBoardGame.phase.type === "volcano-gold" ? "gild-volcano" : hostBoardGame.board.tiles.find(tile => tile.id === currentSelection.id)?.terrain === "sea" ? "move-pirate" : "move-robber", tileId: currentSelection.id }))
     .with("edge", (): GameAction => snapshot?.buildMode === "sabotage"
       ? { type: "sabotage-route", edgeId: currentSelection.id }
       : movingShipId
         ? { type: "move-ship", edgeId: movingShipId, destinationEdgeId: currentSelection.id }
-        : { type: snapshot?.buildMode === "ship" || !legalRoadEdges(game, game.activePlayerId).includes(currentSelection.id) ? "place-ship" : "place-road", edgeId: currentSelection.id })
+        : { type: snapshot?.buildMode === "ship" || !legalRoadEdges(hostBoardGame, hostBoardGame.activePlayerId).includes(currentSelection.id) ? "place-ship" : "place-road", edgeId: currentSelection.id })
     .with("vertex", (): GameAction => snapshot?.buildMode === "sabotage"
       ? { type: "sabotage-building", vertexId: currentSelection.id }
       : { type: snapshot?.buildMode === "city" ? "place-city" as const : "place-settlement" as const, vertexId: currentSelection.id })
-    .exhaustive(), [currentSelection, game, snapshot?.buildMode, movingShipId]);
+    .exhaustive(), [currentSelection, hostBoardGame, snapshot?.buildMode, movingShipId]);
   const routeChoicePending = useMemo(() => Boolean(
     currentSelection?.kind === "edge" && selectedAction?.type === "place-road" &&
-    game && isSeafarers(game.variant) && (game.phase.type === "setup-road" || game.phase.type === "road-building") &&
-    legalShipEdges(game, game.activePlayerId).includes(currentSelection.id),
-  ), [currentSelection, selectedAction?.type, game]);
+    hostBoardGame && isSeafarers(hostBoardGame.variant) && (hostBoardGame.phase.type === "setup-road" || hostBoardGame.phase.type === "road-building") &&
+    legalShipEdges(hostBoardGame, hostBoardGame.activePlayerId).includes(currentSelection.id),
+  ), [currentSelection, selectedAction?.type, hostBoardGame]);
 
   const openThemeDialog = useCallback(() => setDialog("theme"), []);
   const openCustomMapDialog = useCallback(() => setDialog("custom-map"), []);
@@ -1449,13 +1504,13 @@ export function MultiplayerApp() {
     />
   ) : null, [mapCode, disabled, Boolean(snapshot)]);
   const sharedLegalEdgeIds = useMemo(() => {
-    if (!game || !snapshot) return EMPTY_STRING_LIST;
-    return movingShipId ? legalShipDestinations(game, game.activePlayerId, movingShipId) : snapshot.boardTargets.edges;
-  }, [game, snapshot, movingShipId]);
+    if (!hostBoardGame || !snapshot?.boardTargets) return EMPTY_STRING_LIST;
+    return movingShipId ? legalShipDestinations(hostBoardGame, hostBoardGame.activePlayerId, movingShipId) : snapshot.boardTargets.edges;
+  }, [hostBoardGame, snapshot?.boardTargets, movingShipId]);
   const sharedPirateIndicator = useMemo(() => (
     game && isSeafarers(game.variant) ? {
-      onBoard: game.pirateTileId !== null,
-      enabled: !disabled && activePlayer?.control === "human" && game.phase.type === "robber" && game.pirateTileId !== null,
+      onBoard: (game.pirateTileId ?? null) !== null,
+      enabled: !disabled && activePlayer?.control === "human" && game.phase.type === "robber" && (game.pirateTileId ?? null) !== null,
       onSelect: () => session.current?.perform({ type: "move-pirate", tileId: null }, snapshot!.version),
     } : undefined
   ), [game, disabled, activePlayer?.control, snapshot?.version]);
@@ -1470,17 +1525,17 @@ export function MultiplayerApp() {
     }
   }, [snapshot?.version, snapshot?.buildMode, movingShipId]);
   const sharedBoardConfirmation = useMemo(() => {
-    if (!selectedAction || !game || !currentSelection) return undefined;
+    if (!selectedAction || !hostBoardGame || !currentSelection) return undefined;
     const title = selectedAction.type === "sabotage-route"
       ? (() => {
-        const edge = game.board.edges.find(candidate => candidate.id === selectedAction.edgeId);
-        const owner = game.players.find(candidate => candidate.id === edge?.playerId);
+        const edge = hostBoardGame.board.edges.find(candidate => candidate.id === selectedAction.edgeId);
+        const owner = hostBoardGame.players.find(candidate => candidate.id === edge?.playerId);
         return translateText(edge?.kind === "ship" ? "Destroy {name}'s ship?" : "Destroy {name}'s road?", { name: owner?.name ?? "" });
       })()
       : selectedAction.type === "sabotage-building"
         ? (() => {
-          const building = game.board.vertices.find(candidate => candidate.id === selectedAction.vertexId)?.building;
-          const owner = game.players.find(candidate => candidate.id === building?.playerId);
+          const building = hostBoardGame.board.vertices.find(candidate => candidate.id === selectedAction.vertexId)?.building;
+          const owner = hostBoardGame.players.find(candidate => candidate.id === building?.playerId);
           return translateText(building?.kind === "city" ? "Reduce {name}'s city to a settlement?" : "Destroy {name}'s settlement?", { name: owner?.name ?? "" });
         })()
         : selectedAction.type === "reveal-tile" ? translateText("Choose this starting cell?")
@@ -1502,7 +1557,7 @@ export function MultiplayerApp() {
       onConfirm: () => { session.current?.perform(selectedAction, currentSelection.version); setSelected(null); setMovingShip(null); },
       onCancel: () => setSelected(null),
     };
-  }, [selectedAction, game, currentSelection, routeChoicePending, translateText, language, activePlayer]);
+  }, [selectedAction, hostBoardGame, currentSelection, routeChoicePending, translateText, language, activePlayer]);
 
   // Phones pick a player profile before joining; the shared board hosts no seat and never gates.
   if (invitation && !view && (!playerProfile || profileGateOpen)) {
@@ -1774,7 +1829,7 @@ export function MultiplayerApp() {
           </div>
         </div>}
 
-        {host && game && snapshot && <div className="shared-game-table" data-testid="game-phase" data-phase={game.phase.type} data-active-player={activePlayer?.name}>
+        {host && game && game.board && snapshot && snapshot.boardTargets && <div className="shared-game-table" data-testid="game-phase" data-phase={game.phase.type} data-active-player={activePlayer?.name}>
           <ul aria-label={translateText("Players")} className="table-seats shared-table-seats">
             {game.players.map((player, index) => <li key={player.id} className="min-w-0" aria-label={translateText("{name}, {status}", { name: player.name, status: translateText(player.control === "computer" ? "Computer player" : player.connected ? "Connected" : "Disconnected") })}>
               <PlayerSeat variant={game.variant} player={player} number={index + 1} active={player.id === game.activePlayerId}
@@ -1908,7 +1963,7 @@ export function MultiplayerApp() {
           {invitationLink}
         </div>
       </Dialog>}
-      {dialog === "help" && <HelpDialog variant={game?.variant ?? snapshot?.variant ?? "original"} victoryPointsToWin={game?.victoryPointsToWin ?? snapshot?.victoryPointsToWin} sabotageEnabled={game ? game.sabotageEnabled === true : isCustomSabotageEnabled(snapshot?.customMapConfig)} tornadoEnabled={game ? game.tornadoEnabled === true : isCustomTornadoEnabled(snapshot?.customMapConfig)} hasVolcanoes={game ? game.lastEruption !== undefined : (snapshot?.variant === "volcano-islands" || (snapshot?.variant === "custom-world" && (snapshot.customMapConfig?.volcano ?? 0) > 0))} volcanoCount={game ? (game.startingVolcanoCount ?? 0) : snapshot?.variant === "volcano-islands" ? 3 : snapshot?.variant === "custom-world" ? (snapshot.customMapConfig?.volcano ?? 0) : 0} revealTornadoLocation={game ? game.revealTornadoLocation === true : (snapshot?.variant === "custom-world" && isCustomRevealTornadoEnabled(snapshot?.customMapConfig))} multiplayer onClose={() => setDialog(null)} />}
+      {dialog === "help" && <HelpDialog variant={game?.variant ?? snapshot?.variant ?? "original"} victoryPointsToWin={game?.victoryPointsToWin ?? snapshot?.victoryPointsToWin} sabotageEnabled={game ? game.sabotageEnabled === true : isCustomSabotageEnabled(snapshot?.customMapConfig)} tornadoEnabled={game ? game.tornadoEnabled === true : isCustomTornadoEnabled(snapshot?.customMapConfig)} hasVolcanoes={game ? (game.capabilities?.hasVolcanoes ?? game.lastEruption !== undefined) : (snapshot?.variant === "volcano-islands" || (snapshot?.variant === "custom-world" && (snapshot.customMapConfig?.volcano ?? 0) > 0))} volcanoCount={game ? (game.startingVolcanoCount ?? 0) : snapshot?.variant === "volcano-islands" ? 3 : snapshot?.variant === "custom-world" ? (snapshot.customMapConfig?.volcano ?? 0) : 0} revealTornadoLocation={game ? game.revealTornadoLocation === true : (snapshot?.variant === "custom-world" && isCustomRevealTornadoEnabled(snapshot?.customMapConfig))} multiplayer onClose={() => setDialog(null)} />}
       {dialog === "settings" && <BoardSettingsDialog {...boardSettings} onClose={() => setDialog(null)} />}
       {dialog === "reset" && host && game && <Dialog title={translateText("Reset this game?")} onClose={() => setDialog(null)}>
         <p className="mb-5 text-sm leading-6">{translateText("Restart from the first settlement on the same island with the same players. All current progress will be lost.")}</p>

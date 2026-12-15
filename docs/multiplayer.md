@@ -351,7 +351,13 @@ PeerJS Cloud supplies connection signaling. It does not run game rules or store
 gameplay. Google STUN (`stun:stun.l.google.com:19302`) helps browsers discover
 reachable addresses while retaining local connection candidates. STUN receives
 address-discovery traffic, not game messages, invitation secrets, or seat credentials.
-Gameplay uses direct, encrypted WebRTC data channels; no TURN relay is configured.
+Gameplay uses direct, encrypted WebRTC data channels with raw UTF-8 JSON framing;
+no TURN relay is configured. Phones receive compact phone-tailored snapshots
+(omitting the host's SVG board graph and board-only targets, and capping the recent
+activity log to 12 entries) on join, game start, reset, or lobby return, followed
+by small incremental state deltas during play. Off-turn phones receive no message
+when the active player toggles a build mode, and any version-gap mismatch triggers
+an automatic single-peer resync snapshot without disconnecting.
 The website and QR image
 are served/rendered by this application; no online QR-generation service is used.
 Internet access is needed to load the deployed site and for signaling when joining
