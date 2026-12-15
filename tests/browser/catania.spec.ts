@@ -437,6 +437,7 @@ for (const storage of ["unknown", "blocked", "read-write-errors"] as const) {
     await page.goto("/");
     // Blocked or erroring storage cannot restore a profile: create one for this visit.
     if (storage !== "unknown") {
+      await page.getByRole("button", { name: "Play Now — Free in Browser", exact: true }).first().click();
       await page.getByLabel("Profile name", { exact: true }).fill("Pat");
       await page.getByRole("button", { name: "Create and continue", exact: true }).click();
     }
@@ -460,6 +461,7 @@ for (const storage of ["unknown", "blocked", "read-write-errors"] as const) {
     await expect(page.getByRole("button", { name: "Change theme", exact: true })).toBeFocused();
     await page.reload();
     if (storage !== "unknown") {
+      await page.getByRole("button", { name: "Play Now — Free in Browser", exact: true }).first().click();
       await page.getByLabel("Profile name", { exact: true }).fill("Pat");
       await page.getByRole("button", { name: "Create and continue", exact: true }).click();
     }
@@ -1198,6 +1200,7 @@ test("fresh profile creation has neutral guidance and persists on reload", async
   try {
     const page = await context.newPage();
     await page.goto("/");
+    await page.getByRole("button", { name: "Play Now — Free in Browser", exact: true }).first().click();
     await expect(page.getByRole("heading", { name: "Your player profile", exact: true })).toBeVisible();
     await expect(page.getByRole("list")).toHaveCount(0);
     const input = page.getByLabel("Profile name", { exact: true });
@@ -1962,6 +1965,7 @@ for (const storageAvailable of [true, false]) {
     }
     await page.goto("/");
     if (!storageAvailable) {
+      await page.getByRole("button", { name: "Play Now — Free in Browser", exact: true }).first().click();
       await page.getByLabel("Profile name", { exact: true }).fill("Alex");
       await page.getByRole("button", { name: "Create and continue", exact: true }).click();
     }
@@ -1979,6 +1983,7 @@ for (const storageAvailable of [true, false]) {
     await page.getByRole("dialog", { name: "Leave this island?", exact: true }).getByRole("button", { name: "End game", exact: true }).click();
     await page.reload();
     if (!storageAvailable) {
+      await page.getByRole("button", { name: "Play Now — Free in Browser", exact: true }).first().click();
       await page.getByLabel("Profile name", { exact: true }).fill("Alex");
       await page.getByRole("button", { name: "Create and continue", exact: true }).click();
     }
@@ -2092,6 +2097,7 @@ for (const storage of ["unknown", "blocked", "write-errors"] as const) {
     }, storage);
     await page.goto("/");
     if (storage === "blocked") {
+      await page.getByRole("button", { name: "Play Now — Free in Browser", exact: true }).first().click();
       await page.getByLabel("Profile name", { exact: true }).fill("Alex");
       await page.getByRole("button", { name: "Create and continue", exact: true }).click();
     }
@@ -2111,6 +2117,7 @@ for (const storage of ["unknown", "blocked", "write-errors"] as const) {
     await expect(map).toHaveCSS("background-image", /radial-gradient/);
     await page.reload();
     if (storage === "blocked") {
+      await page.getByRole("button", { name: "Play Now — Free in Browser", exact: true }).first().click();
       await page.getByLabel("Profile name", { exact: true }).fill("Alex");
       await page.getByRole("button", { name: "Create and continue", exact: true }).click();
     }

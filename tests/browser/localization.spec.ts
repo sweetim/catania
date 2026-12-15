@@ -90,7 +90,7 @@ test.describe("Japanese browser locale", () => {
     await page.goto("/");
     await expectLanguage(page, "ja");
     await expect(page.locator("h1")).toContainText(/[\u3040-\u30ff\u3400-\u9fff]/);
-    await expect(page).toHaveTitle("Catania | 小さな島、無限の可能性");
+    await expect(page).toHaveTitle("Catania — 無料の共有ボード＆全8シナリオ対応カタン風戦略ゲーム");
     expect(await page.evaluate(() => localStorage.getItem("catania.language"))).toBeNull();
     await expectNoHorizontalOverflow(page);
     await captureScreenshot(page, testInfo, "japanese-home.png");
@@ -126,6 +126,7 @@ test.describe("Japanese browser locale", () => {
       Object.defineProperty(window, "localStorage", { get() { throw new DOMException("Blocked", "SecurityError"); } });
     });
     await page.reload();
+    await page.getByRole("button", { name: "今すぐブラウザーで無料プレイ", exact: true }).first().click();
     await page.getByLabel("プロフィール名", { exact: true }).fill("Alex");
     await page.getByRole("button", { name: "作成して始める", exact: true }).click();
     await expectLanguage(page, "ja");

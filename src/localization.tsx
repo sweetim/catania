@@ -2,6 +2,34 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import { ChevronDownIcon, GlobeIcon } from "./components/Icons";
 import { detectLanguage, LANGUAGE_STORAGE_KEY, translate, type Language, type TranslationCatalog, type TranslationParameters } from "./i18n";
 
+type DocumentMetadata = {
+  title: string;
+  description: string;
+  locale: string;
+  alternateLocale: string;
+};
+
+const DOCUMENT_METADATA: Record<Language, DocumentMetadata> = {
+  en: {
+    title: "Catania — Free Shared-Board Catan-Style Strategy Game Online",
+    description:
+      "Play Catania free in your browser—no sign-up. Host a shared-board table with QR private phone hands, or play solo offline across 8 free scenarios: Seafarers, Volcano Islands, Full-Map Fog, Sabotage, and Tornadoes.",
+    locale: "en_US",
+    alternateLocale: "ja_JP",
+  },
+  ja: {
+    title: "Catania — 無料の共有ボード＆全8シナリオ対応カタン風戦略ゲーム",
+    description:
+      "登録不要・完全無料でブラウザからすぐ遊べるカタン風戦略ボードゲーム。QRコードで手札を分ける共有ボード対戦、ソロAI・オフライン対戦、火山・全面霧・破壊工作・竜巻など全8シナリオに対応。",
+    locale: "ja_JP",
+    alternateLocale: "en_US",
+  },
+};
+
+function setMetaContent(selector: string, content: string) {
+  document.querySelector(selector)?.setAttribute("content", content);
+}
+
 const LanguageContext = createContext<{
   language: Language;
   setLanguage: (language: Language) => void;
@@ -28,11 +56,16 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
+    const metadata = DOCUMENT_METADATA[language];
     document.documentElement.lang = language;
-    document.title = language === "ja" ? "Catania | 小さな島、無限の可能性" : "Catania | A Little Island, Endless Possibilities";
-    document.querySelector('meta[name="description"]')?.setAttribute("content", language === "ja"
-      ? "Cataniaを囲もう。3〜4人で端末を回しながら楽しむ、島づくりのボードゲーム。"
-      : "Gather around Catania. A local, pass-and-play island-building board game for three or four players.");
+    document.title = metadata.title;
+    setMetaContent('meta[name="description"]', metadata.description);
+    setMetaContent('meta[property="og:title"]', metadata.title);
+    setMetaContent('meta[property="og:description"]', metadata.description);
+    setMetaContent('meta[property="og:locale"]', metadata.locale);
+    setMetaContent('meta[property="og:locale:alternate"]', metadata.alternateLocale);
+    setMetaContent('meta[name="twitter:title"]', metadata.title);
+    setMetaContent('meta[name="twitter:description"]', metadata.description);
   }, [language]);
 
   const contextValue = useMemo(() => ({ language, setLanguage }), [language, setLanguage]);

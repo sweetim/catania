@@ -49,7 +49,9 @@ bun run dev
 ```
 
 Open the URL printed by Bun (normally `http://localhost:3000`). Use
-`PORT=3001 bun run dev` to choose another port.
+`PORT=3001 bun run dev` to choose another port. First-time web visitors at `/`
+see the Catania landing page; returning players, installed PWAs, native mobile
+apps, and direct links to `/?play=1` or `/play` go straight into the game.
 
 When running over SSH and opening the app from another computer, restart the
 development server with the SSH computer's DNS hostname:

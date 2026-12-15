@@ -5,6 +5,7 @@ import { boardTranslations, themeTranslations } from "../../src/translations/boa
 import { customMapTranslations } from "../../src/translations/customMap";
 import { gameplayTranslations } from "../../src/translations/gameplay";
 import { helpTranslations } from "../../src/translations/help";
+import { landingTranslations } from "../../src/translations/landing";
 import { multiplayerUiTranslations } from "../../src/translations/multiplayer-ui";
 import { HostRoom } from "../../src/multiplayer/state";
 import { getPhaseInstructions } from "../../src/components/TurnInstructions";
@@ -86,7 +87,7 @@ describe("translations", () => {
   });
 
   test("every Japanese UI catalog entry retains all template parameters", () => {
-    for (const catalog of [appTranslations, boardTranslations, themeTranslations, customMapTranslations, gameplayTranslations, helpTranslations, multiplayerUiTranslations]) {
+    for (const catalog of [appTranslations, boardTranslations, themeTranslations, customMapTranslations, gameplayTranslations, helpTranslations, landingTranslations, multiplayerUiTranslations]) {
       for (const [english, japanese] of Object.entries(catalog)) {
         const parameters = (text: string) => [...new Set(text.match(/\{\w+\}/g) ?? [])].sort();
         expect(japanese.trim(), english).not.toBe("");
