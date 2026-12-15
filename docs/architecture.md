@@ -162,7 +162,8 @@ Vercel serves the static `dist` build configured by `vercel.json`. No applicatio
 backend, database, Blob storage, or server-side game processing is deployed.
 `src/multiplayer/session.ts` uses PeerJS Cloud to introduce browsers and Google
 STUN (`stun:stun.l.google.com:19302`) to discover reachable addresses, then sends
-game messages over direct WebRTC data channels. No TURN relay is configured;
+raw UTF-8 JSON game messages over direct WebRTC data channels (`serialization: "raw"`).
+No TURN relay is configured;
 devices must support a direct connection, normally on the same local network
 using Ethernet, Wi-Fi, or both. Signaling and STUN discovery are explicit external
 service dependencies; neither carries game data. Connection diagnostics distinguish
@@ -174,7 +175,16 @@ commands, rules execution, and authorized snapshots. The existing `applyAction`
 engine remains the rules boundary. Accepted state changes happen synchronously,
 independently of React rendering or dice animation timers. Duplicate requests
 cannot repeat actions, stale versions are rejected, and actor identity comes from
-the admitted connection rather than player-supplied action fields.
+the admitted connection rather than player-supplied action fields. Phone snapshots
+exclude the host's `board` graph, `boardTargets`, and board-only metadata, include
+compact `PhoneCapabilities`, cap `game.log` to the last 12 entries, and populate
+`buildMode` only for the active player's phone. `src/multiplayer/delta.ts` diffs
+consecutive phone snapshots per connection so mid-game updates travel as compact
+`delta` messages (skipping empty deltas for unaffected off-turn phones), while
+`src/multiplayer/protocol.ts` strictly validates both full `snapshot` and `delta`
+messages plus cross-field invariants on reconstructed snapshots. If a phone ever
+observes a `baseVersion` mismatch, it requests a single-peer `resync` and the host
+replies with a fresh full `snapshot` without broadcasting to other connections.
 
 `src/multiplayer/types.ts` separates public information from each recipient's
 private player record. Projections exclude development deck order, opponents'

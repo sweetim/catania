@@ -2,12 +2,12 @@ import { match } from "ts-pattern";
 import { createBoard, generateMapSeed, normalizeMapSeed, seededRandom } from "../game/board";
 import { chooseComputerAction } from "../game/computer";
 import {
-  applyAction, COSTS, createGame, getLongestRoadLength, getScore, legalCityVertices,
+  applyAction, COSTS, createGame, getLongestRoadLength, getScore, getTradeRatio, hasLegalSabotageTarget, legalCityVertices,
   legalRoadEdges, legalRobberOrPirateTiles, legalSabotageEdges, legalSabotageVertices, legalSettlementVertices, legalSetupRevealTiles, legalShipEdges, legalShipDestinations, legalVolcanoGoldTiles, movableShipEdges, RESOURCES, resourceTotal, victoryTarget,
 } from "../game/engine";
 import {
   DEFAULT_CUSTOM_MAP_CONFIG, hasDisasterHazards, isCustomMapConfig, isCustomMapConfigDraft, isGameVariant, isSeafarers, isVictoryPointsToWin,
-  normalizeCustomMapConfig, sameCustomMapBoardShape, type Board, type CustomMapConfig, type GameAction, type GameState, type GameVariant,
+  normalizeCustomMapConfig, sameCustomMapBoardShape, type Board, type CustomMapConfig, type GameAction, type GameState, type GameVariant, type Resource,
 } from "../game/types";
 import { GameError, gameErrorMessage } from "../game/messages";
 import type { GameMessage } from "../game/messages";
@@ -17,18 +17,84 @@ import { isBoardThemeId, type BoardThemeId } from "../themes";
 import { generateIdentifier } from "../identity";
 import { parseAction, validName } from "./protocol";
 import type { Command, CommandResult, JoinMessage } from "./protocol";
-import type { BuildMode, PublicGame, RoomPlayer, RoomSnapshot } from "./types";
+import type { BuildMode, PhoneCapabilities, PublicGame, RoomPlayer, RoomSnapshot } from "./types";
 
 export const PLAYER_COLORS = ["#b85d47", "#477c91", "#c1953d", "#76608c"];
 const BOARD_ACTIONS = new Set(["place-settlement", "reveal-tile", "place-road", "place-ship", "move-ship", "place-city", "move-robber", "move-pirate", "gild-volcano", "sabotage-route", "sabotage-building"]);
+const PHONE_LOG_LIMIT = 12;
+
+type BoardTargets = NonNullable<RoomSnapshot["boardTargets"]>;
+type PhonePublicGameBase = Omit<PublicGame, "board" | "robberTileId" | "pirateTileId" | "shipsBuiltThisTurn" | "capabilities">;
 
 function requireRoom(condition: unknown, message: GameMessage["key"]): asserts condition {
   if (!condition) throw new GameError(message);
 }
 
-function publicBoard(board: Board): PublicGame["board"] {
+function publicBoard(board: Board): NonNullable<PublicGame["board"]> {
   const { fogDiscoveryDeck, fogDiscoveriesByTileId, ...visibleBoard } = board;
   return visibleBoard;
+}
+
+function buildPhonePublicGameBase(sharedGame: PublicGame): PhonePublicGameBase {
+  const {
+    board: _board,
+    robberTileId: _robberTileId,
+    pirateTileId: _pirateTileId,
+    shipsBuiltThisTurn: _shipsBuiltThisTurn,
+    capabilities: _capabilities,
+    ...phonePublicGame
+  } = sharedGame;
+  return {
+    ...phonePublicGame,
+    log: sharedGame.log.slice(-PHONE_LOG_LIMIT),
+  };
+}
+
+function computePhoneCapabilities(
+  game: GameState,
+  playerId: string,
+  boardTargets: BoardTargets,
+): PhoneCapabilities {
+  let settlements = 0;
+  let cities = 0;
+  let totalBuildings = 0;
+  for (const vertex of game.board.vertices) {
+    if (!vertex.building) continue;
+    totalBuildings++;
+    if (vertex.building.playerId !== playerId) continue;
+    if (vertex.building.kind === "settlement") settlements++;
+    else if (vertex.building.kind === "city") cities++;
+  }
+  let roads = 0;
+  let ships = 0;
+  for (const edge of game.board.edges) {
+    if (edge.playerId !== playerId) continue;
+    if (edge.kind === "ship") ships++;
+    else roads++;
+  }
+  const tradeRatios = Object.fromEntries(
+    RESOURCES.map(resource => [resource, getTradeRatio(game, playerId, resource)]),
+  ) as Record<Resource, number>;
+  const canMoveShip = isSeafarers(game.variant)
+    && movableShipEdges(game, playerId).some(edgeId => legalShipDestinations(game, playerId, edgeId).length > 0);
+  const canSabotage = game.sabotageEnabled === true && hasLegalSabotageTarget(game, playerId);
+  return {
+    tradeRatios,
+    pieceCounts: { settlements, cities, roads, ships },
+    canPlace: {
+      road: legalRoadEdges(game, playerId).length > 0,
+      ship: isSeafarers(game.variant) && legalShipEdges(game, playerId).length > 0,
+      settlement: legalSettlementVertices(game, playerId).length > 0,
+      city: legalCityVertices(game, playerId).length > 0,
+      moveShip: canMoveShip,
+      sabotage: canSabotage,
+    },
+    fogWorld: game.board.fogWorld === true,
+    hasVolcanoes: game.lastEruption !== undefined,
+    hasRevealedVolcano: game.board.tiles.some(tile => tile.terrain === "volcano"),
+    secondSettlement: totalBuildings >= game.players.length,
+    canSkipRoads: game.phase.type === "road-building" && game.activePlayerId === playerId && boardTargets.edges.length === 0,
+  };
 }
 
 function revealedTornadoTileId(game: GameState): string | null {
@@ -488,8 +554,8 @@ export class HostRoom {
     return result;
   }
 
-  private targets(): RoomSnapshot["boardTargets"] {
-    const targets: RoomSnapshot["boardTargets"] = { vertices: [], edges: [], tiles: [] };
+  private targets(): BoardTargets {
+    const targets: BoardTargets = { vertices: [], edges: [], tiles: [] };
     const game = this.game;
     if (!game || game.players.find(player => player.id === game.activePlayerId)?.control === "computer") return targets;
     if (game.phase.type === "setup-settlement" || (game.phase.type === "actions" && this.buildMode === "settlement")) {
@@ -523,14 +589,25 @@ export class HostRoom {
     seat: Seat | undefined,
     players: RoomPlayer[],
     sharedGame: PublicGame | null,
-    boardTargets: RoomSnapshot["boardTargets"],
+    phoneGameBase: PhonePublicGameBase | null,
+    boardTargets: BoardTargets,
     hostProfiles?: Record<string, ProfileStats>,
     hostPendingPlayers?: { connectionId: string; name: string }[],
-    hostPreviewBoard?: PublicGame["board"],
+    hostPreviewBoard?: NonNullable<PublicGame["board"]>,
   ): RoomSnapshot {
     const host = connectionId === undefined;
     const game = host || seat ? this.game : null;
     const privatePlayer = game?.players.find(player => player.id === seat?.player.id) ?? null;
+    const projectedGame: PublicGame | null = !game
+      ? null
+      : host
+        ? sharedGame
+        : seat && phoneGameBase
+          ? {
+            ...phoneGameBase,
+            capabilities: computePhoneCapabilities(game, seat.player.id, boardTargets),
+          }
+          : null;
     return {
       version: this.version,
       players,
@@ -542,14 +619,14 @@ export class HostRoom {
       ...(host ? { profiles: hostProfiles ?? Object.fromEntries(this.seats.filter(candidate => candidate.profile).map(candidate => [candidate.player.id, candidate.profile!])) } : {}),
       ...(host ? { pendingPlayers: hostPendingPlayers ?? [...this.waiting].map(([waitingConnectionId, entry]) => ({ connectionId: waitingConnectionId, name: entry.name })) } : {}),
       ...(host && !this.game ? { previewBoard: hostPreviewBoard ?? publicBoard(this.previewBoard) } : {}),
-      game: game ? sharedGame : null,
+      game: projectedGame,
       playerId: seat?.player.id ?? null,
       privatePlayer,
       privateThefts: game && privatePlayer ? game.thefts.filter(theft => theft.thiefId === privatePlayer.id || theft.victimId === privatePlayer.id) : [],
       privateMonopolies: game && privatePlayer ? game.monopolies.filter(monopoly => (monopoly.losses[privatePlayer.id] ?? 0) > 0) : [],
       privateScore: game && privatePlayer ? getScore(game, privatePlayer.id).total : null,
-      buildMode: game ? this.buildMode : null,
-      boardTargets: game ? boardTargets : { vertices: [], edges: [], tiles: [] },
+      buildMode: !game ? null : host || seat?.player.id === game.activePlayerId ? this.buildMode : null,
+      ...(host ? { boardTargets: game ? boardTargets : { vertices: [], edges: [], tiles: [] } } : {}),
     };
   }
 
@@ -562,17 +639,23 @@ export class HostRoom {
     }));
     const game = host || seat ? this.game : null;
     const sharedGame = game ? buildPublicGamePayload(game, players, this.gameId!) : null;
+    const phoneGameBase = !host && sharedGame ? buildPhonePublicGameBase(sharedGame) : null;
     const boardTargets = game ? this.targets() : { vertices: [], edges: [], tiles: [] };
-    return structuredClone(this.buildSnapshotPayload(connectionId, seat, players, sharedGame, boardTargets));
+    return structuredClone(this.buildSnapshotPayload(connectionId, seat, players, sharedGame, phoneGameBase, boardTargets));
   }
 
-  /** Builds isolated snapshots for host and every connected peer while computing shared state once. */
-  createBroadcastSnapshots(connectionIds: readonly string[]): { host: RoomSnapshot; peers: Map<string, RoomSnapshot> } {
+  /** Builds snapshots for host and every connected peer while computing shared state once. */
+  createBroadcastSnapshots(
+    connectionIds: readonly string[],
+    options?: { clonePeers?: boolean },
+  ): { host: RoomSnapshot; peers: Map<string, RoomSnapshot> } {
+    const clonePeers = options?.clonePeers ?? true;
     const players = this.seats.map(candidate => ({
       ...candidate.player,
       connected: candidate.player.control === "computer" || candidate.connectionId !== null,
     }));
     const sharedGame = this.game ? buildPublicGamePayload(this.game, players, this.gameId!) : null;
+    const phoneGameBase = sharedGame ? buildPhonePublicGameBase(sharedGame) : null;
     const boardTargets = this.game ? this.targets() : { vertices: [], edges: [], tiles: [] };
     const hostProfiles = Object.fromEntries(
       this.seats.filter(candidate => candidate.profile).map(candidate => [candidate.player.id, candidate.profile!]),
@@ -592,6 +675,7 @@ export class HostRoom {
         undefined,
         players,
         sharedGame,
+        null,
         boardTargets,
         hostProfiles,
         hostPendingPlayers,
@@ -601,12 +685,15 @@ export class HostRoom {
     const peers = new Map<string, RoomSnapshot>();
     for (const connectionId of connectionIds) {
       if (peers.has(connectionId)) continue;
-      peers.set(
+      const peerPayload = this.buildSnapshotPayload(
         connectionId,
-        structuredClone(
-          this.buildSnapshotPayload(connectionId, seatByConnectionId.get(connectionId), players, sharedGame, boardTargets),
-        ),
+        seatByConnectionId.get(connectionId),
+        players,
+        sharedGame,
+        phoneGameBase,
+        boardTargets,
       );
+      peers.set(connectionId, clonePeers ? structuredClone(peerPayload) : peerPayload);
     }
     return { host, peers };
   }

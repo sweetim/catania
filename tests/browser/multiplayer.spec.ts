@@ -1,18 +1,19 @@
 import { type BrowserContext, type Locator, type Page, type TestInfo } from "@playwright/test";
 import { captureScreenshot, expect, seedProfile, test as base } from "./fixtures";
-import { pack, unpack } from "peerjs-js-binarypack";
 import QRCode from "qrcode";
-import { emptyResources, getTradeRatio, legalSettlementVertices, RESOURCES } from "../../src/game/engine";
-import { createBoard, seededRandom } from "../../src/game/board";
+import { emptyResources, RESOURCES } from "../../src/game/engine";
+import { createBoard, pirateStartTileId, seededRandom } from "../../src/game/board";
 import { RESOURCE_NAMES } from "../../src/components/GameUi";
 import { DEFAULT_CUSTOM_MAP_CONFIG } from "../../src/game/types";
 import type { GameVariant, Resources } from "../../src/game/types";
 import { GAME_VARIANT_LABELS } from "../../src/components/GameVariantSelector";
-import type { RoomSnapshot } from "../../src/multiplayer/types";
+import { applyRoomSnapshotDelta } from "../../src/multiplayer/delta";
+import { encodeWireMessage } from "../../src/multiplayer/protocol";
+import type { RoomSnapshot, RoomSnapshotDelta } from "../../src/multiplayer/types";
 
 const signalingPort = Number(process.env.PLAYWRIGHT_SIGNALING_PORT ?? 4176);
 
-type WireMessage = { direction: "sent" | "received"; message: Record<string, unknown> };
+type WireMessage = { direction: "sent" | "received"; message: Record<string, unknown>; byteLength: number };
 type WireFrame = { direction: WireMessage["direction"]; channel: number; bytes: number[] };
 type ObservedWindow = Window & {
   multiplayerProbe: { documentId: string; channels: RTCDataChannel[]; frames: WireFrame[]; connections: RTCPeerConnection[]; blockedSends?: number };
@@ -167,7 +168,8 @@ const test = base.extend<{ multiplayer: MultiplayerHarness }>({
   },
 });
 
-const observations = new WeakMap<Page, { documentId: string; messages: WireMessage[]; chunks: Map<string, Uint8Array[]> }>();
+const WIRE_TEXT_DECODER = new TextDecoder("utf-8", { fatal: true });
+const observations = new WeakMap<Page, { documentId: string; messages: WireMessage[] }>();
 
 async function selectGameVersion(page: Page, variant: GameVariant) {
   await page.getByRole("button", { name: "Game version", exact: true }).click();
@@ -179,33 +181,40 @@ async function messages(page: Page) {
     documentId: (window as unknown as ObservedWindow).multiplayerProbe.documentId,
     frames: (window as unknown as ObservedWindow).multiplayerProbe.frames.splice(0),
   }));
-  if (observations.get(page)?.documentId !== documentId) observations.set(page, { documentId, messages: [], chunks: new Map() });
-  const { messages, chunks } = observations.get(page)!;
-  for (const { direction, channel, bytes } of frames) {
-    let message = unpack(Uint8Array.from(bytes).buffer) as Record<string, unknown>;
-    if (typeof message.__peerData === "number") {
-      const key = `${direction}:${channel}:${message.__peerData}`;
-      const parts = chunks.get(key) ?? [];
-      chunks.set(key, parts);
-      parts[message.n as number] = new Uint8Array(message.data as ArrayBuffer);
-      if (parts.filter(Boolean).length !== message.total) continue;
-      const combined = new Uint8Array(parts.reduce((length, part) => length + part.length, 0));
-      let offset = 0;
-      for (const part of parts) {
-        combined.set(part, offset);
-        offset += part.length;
-      }
-      message = unpack(combined.buffer) as Record<string, unknown>;
-      chunks.delete(key);
-    }
-    messages.push({ direction, message });
+  if (observations.get(page)?.documentId !== documentId) observations.set(page, { documentId, messages: [] });
+  const { messages } = observations.get(page)!;
+  for (const { direction, bytes } of frames) {
+    const payload = Uint8Array.from(bytes);
+    const message = JSON.parse(WIRE_TEXT_DECODER.decode(payload)) as Record<string, unknown>;
+    messages.push({ direction, message, byteLength: payload.byteLength });
   }
   return messages;
 }
 
+async function receivedSnapshots(page: Page): Promise<RoomSnapshot[]> {
+  const snapshots: RoomSnapshot[] = [];
+  let current: RoomSnapshot | null = null;
+  for (const entry of await messages(page)) {
+    if (entry.direction !== "received") continue;
+    if (entry.message.type === "snapshot") {
+      const next = structuredClone(entry.message.snapshot as RoomSnapshot);
+      if (current && next.version < current.version) continue;
+      current = next;
+      snapshots.push(structuredClone(current));
+    } else if (entry.message.type === "delta" && current) {
+      const delta = entry.message.delta as RoomSnapshotDelta;
+      if (delta.version <= current.version || delta.baseVersion !== current.version) continue;
+      const applied = applyRoomSnapshotDelta(current, delta);
+      if (!applied) continue;
+      current = applied;
+      snapshots.push(structuredClone(current));
+    }
+  }
+  return snapshots;
+}
+
 async function latestSnapshot(page: Page): Promise<RoomSnapshot> {
-  const received = (await messages(page)).filter(entry => entry.direction === "received" && entry.message.type === "snapshot");
-  return received.at(-1)!.message.snapshot as RoomSnapshot;
+  return (await receivedSnapshots(page)).at(-1)!;
 }
 
 async function screenshot(page: Page, testInfo: TestInfo, name: string) {
@@ -280,11 +289,11 @@ async function privateDialogFixture(multiplayer: MultiplayerHarness) {
   // Presentation only: the host's engine remains untouched and rejects these fixture versions.
   async function present() {
     snapshot.version++;
-    const frame = await pack({ type: "snapshot", snapshot });
+    const frame = encodeWireMessage({ type: "snapshot", snapshot });
     await host.evaluate(bytes => {
       const channel = (window as unknown as ObservedWindow).multiplayerProbe.channels.find(channel => channel.readyState === "open")!;
-      channel.send(Uint8Array.from(bytes).buffer);
-    }, Array.from(new Uint8Array(frame)));
+      channel.send(Uint8Array.from(bytes));
+    }, Array.from(frame));
     await expect.poll(async () => (await latestSnapshot(phone)).version).toBe(snapshot.version);
     await expect(phone.getByTestId("game-phase")).toHaveAttribute("data-phase", snapshot.game!.phase.type);
   }
@@ -598,9 +607,11 @@ test("Custom World tornado appears on the shared board and in phone snapshots", 
   const tornadoTileId = (await token.getAttribute("data-tornado-tile"))!;
   const snapshot = await latestSnapshot(phone);
   expect(snapshot.game!.tornadoEnabled).toBe(true);
+  expect(snapshot.game!.board).toBeUndefined();
   await expect.poll(async () => (await latestSnapshot(phone)).game?.tornadoTileId).toBe(tornadoTileId);
-  expect(["wood", "brick", "wool", "grain", "ore", "gold"]).toContain(snapshot.game!.board.tiles.find(tile => tile.id === tornadoTileId)!.terrain);
-  expect(snapshot.game!.robberTileId).not.toBe(tornadoTileId);
+  const mapCode = (await host.getByRole("button", { name: "Copy map code", exact: true }).innerText()).trim();
+  const tornadoBoard = createBoard(seededRandom(mapCode), "custom-world", { ...DEFAULT_CUSTOM_MAP_CONFIG, tornado: true });
+  expect(["wood", "brick", "wool", "grain", "ore", "gold"]).toContain(tornadoBoard.tiles.find(tile => tile.id === tornadoTileId)!.terrain);
   await expect(board.getByRole("img", { name: /^Tornado on .+; production blocked$/ })).toBeVisible();
   await expect(board.getByRole("img", { name: /, blocked by the tornado$/ })).toHaveCount(1);
   await expect(board.getByRole("img", { name: "Robber on desert; production blocked", exact: true })).toBeVisible();
@@ -680,11 +691,11 @@ test("completed multiplayer games save replayable profile history only once", { 
   player.score = 10;
   await present();
   for (let request = 0; request < 2; request++) {
-    const frame = await pack({ type: "request-profile" });
+    const frame = encodeWireMessage({ type: "request-profile" });
     await host.evaluate(bytes => {
       const channel = (window as unknown as ObservedWindow).multiplayerProbe.channels.find(channel => channel.readyState === "open")!;
-      channel.send(Uint8Array.from(bytes).buffer);
-    }, Array.from(new Uint8Array(frame)));
+      channel.send(Uint8Array.from(bytes));
+    }, Array.from(frame));
     await expect.poll(() => phone.evaluate(() => JSON.parse(localStorage.getItem("catania.profiles")!)[0])).toMatchObject({
       games: 1, wins: 1, totalPoints: 10,
       history: [{
@@ -780,7 +791,8 @@ for (const variant of ["original", "seafarers"] as const) {
     await host.getByRole("button", { name: "Start game", exact: true }).click();
     await expect(host.getByTestId("game-phase")).toHaveAttribute("data-phase", "setup-settlement");
     for (const phone of phones) await expect(phone.getByTestId("game-phase")).toHaveAttribute("data-phase", "setup-settlement");
-    const initial = await latestSnapshot(phones[0]!);
+    const initialSnapshots = await Promise.all(phones.map(phone => latestSnapshot(phone)));
+    const initial = initialSnapshots[0]!;
     const activeName = initial.game!.players.find(player => player.id === initial.game!.activePlayerId)!.name;
     const credentials = await Promise.all(phones.map(phone => phone.evaluate(() => Object.entries(sessionStorage))));
     for (const phone of phones) {
@@ -807,7 +819,7 @@ for (const variant of ["original", "seafarers"] as const) {
     await expect(host.getByRole("img", { name: /'s (settlement|road|ship) at / })).toHaveCount(0);
     for (const [index, phone] of phones.entries()) {
       const reset = await latestSnapshot(phone);
-      expect(reset.game).toEqual({ ...initial.game, gameId: reset.game!.gameId });
+      expect(reset.game).toEqual({ ...initialSnapshots[index]!.game, gameId: reset.game!.gameId });
       expect(reset.game!.gameId).not.toBe(initial.game!.gameId);
       expect(reset.version).toBe(progressed.version + 1);
       expect(reset.playerId).toBe(initial.players[index]!.id);
@@ -844,8 +856,10 @@ test("host Return to lobby ends a running game for everyone with the same island
   await host.getByRole("button", { name: /^Place settlement at/ }).first().click();
   await host.getByRole("button", { name: "Confirm placement", exact: true }).click();
   await expect(host.getByTestId("game-phase")).toHaveAttribute("data-phase", "setup-road");
+  await expect(host.getByRole("img", { name: /'s settlement at / })).toHaveCount(1);
   const progressed = await latestSnapshot(phones[0]!);
-  expect(progressed.game!.board.vertices.some(vertex => vertex.building)).toBe(true);
+  const progressedSettlements = await Promise.all(phones.map(async phone => (await latestSnapshot(phone)).game!.capabilities!.pieceCounts.settlements));
+  expect(progressedSettlements.reduce((sum, count) => sum + count, 0)).toBe(1);
 
   for (const phone of phones) {
     await phone.getByRole("button", { name: "Game", exact: true }).click();
@@ -885,7 +899,9 @@ test("host Return to lobby ends a running game for everyone with the same island
   const restarted = await latestSnapshot(phones[0]!);
   await expectPhase([host, ...phones], "setup-settlement",
     restarted.game!.players.find(player => player.id === restarted.game!.activePlayerId)!.name);
-  expect(restarted.game!.board).toEqual(initial.game!.board);
+  await expect(host.getByRole("button", { name: "Copy map code", exact: true })).toContainText(mapCode);
+  await expect(host.getByRole("img", { name: /'s settlement at / })).toHaveCount(0);
+  expect(restarted.game!.capabilities!.pieceCounts).toEqual({ settlements: 0, cities: 0, roads: 0, ships: 0 });
   expect(restarted.game!.gameId).not.toBe(initial.game!.gameId);
   for (const phone of phones) await expect(phone.getByRole("region", { name: "Dice tray", exact: true })).toBeVisible();
 });
@@ -1772,14 +1788,19 @@ test("Seafarers lobby selection synchronizes phones and allows coastal ships and
   await host.getByRole("button", { name: "Add computer", exact: true }).click();
   expect((await latestSnapshot(phone)).variant).toBe("seafarers");
   await host.getByRole("button", { name: "Start game", exact: true }).click();
+  const seafarersMapSeed = (await host.getByRole("button", { name: "Copy map code", exact: true }).innerText()).trim();
+  const seafarersBoard = createBoard(seededRandom(seafarersMapSeed), "seafarers");
+  const initialPirateTileId = pirateStartTileId(seafarersBoard);
   for (let placement = 0; placement < 2; placement++) {
     await expectPhase([host, phone], "setup-settlement", "Alex");
-    const snapshot = await latestSnapshot(phone);
-    const game = snapshot.game!;
-    const vertexId = snapshot.boardTargets.vertices.find(id => {
-      const vertex = game.board.vertices.find(vertex => vertex.id === id)!;
-      return game.board.edges.some(edge => vertex.edgeIds.includes(edge.id) && !edge.playerId &&
-        game.board.tiles.some(tile => tile.terrain === "sea" && tile.id !== game.pirateTileId && edge.vertexIds.every(id => tile.vertexIds.includes(id))));
+    const legalVertexLabels = await host.getByRole("button", { name: /^Place settlement at vertex-\d+$/ }).evaluateAll(
+      elements => elements.map(element => element.getAttribute("aria-label")!),
+    );
+    const legalVertexIds = legalVertexLabels.map(label => label.replace("Place settlement at ", ""));
+    const vertexId = legalVertexIds.find(id => {
+      const vertex = seafarersBoard.vertices.find(candidate => candidate.id === id)!;
+      return seafarersBoard.edges.some(edge => vertex.edgeIds.includes(edge.id) &&
+        seafarersBoard.tiles.some(tile => tile.terrain === "sea" && tile.id !== initialPirateTileId && edge.vertexIds.every(vertexId => tile.vertexIds.includes(vertexId))));
     })!;
     expect(vertexId).toBeDefined();
     await host.getByRole("button", { name: `Place settlement at ${vertexId}`, exact: true }).click();
@@ -1787,12 +1808,14 @@ test("Seafarers lobby selection synchronizes phones and allows coastal ships and
     await expectPhase([host, phone], "setup-road", "Alex");
     await expect(phone.getByRole("button", { name: "Choose ships", exact: true })).toHaveCount(0);
     await expect(host.getByRole("button", { name: "Choose ships", exact: true })).toHaveCount(0);
-    const roadSnapshot = await latestSnapshot(phone);
-    const roadGame = roadSnapshot.game!;
-    const coastalEdgeId = roadSnapshot.boardTargets.edges.find(id => {
-      const edge = roadGame.board.edges.find(edge => edge.id === id)!;
-      const adjacentTiles = roadGame.board.tiles.filter(tile => edge.vertexIds.every(vertexId => tile.vertexIds.includes(vertexId)));
-      return adjacentTiles.some(tile => tile.terrain === "sea" && tile.id !== roadGame.pirateTileId);
+    const legalEdgeLabels = await host.getByRole("button", { name: /^Build (?:road|ship) at edge-\d+$/ }).evaluateAll(
+      elements => elements.map(element => element.getAttribute("aria-label")!),
+    );
+    const legalEdgeIds = legalEdgeLabels.map(label => label.replace(/^Build (?:road|ship) at /, ""));
+    const coastalEdgeId = legalEdgeIds.find(id => {
+      const edge = seafarersBoard.edges.find(candidate => candidate.id === id)!;
+      const adjacentTiles = seafarersBoard.tiles.filter(tile => edge.vertexIds.every(vertexId => tile.vertexIds.includes(vertexId)));
+      return adjacentTiles.some(tile => tile.terrain === "sea" && tile.id !== initialPirateTileId);
     })!;
     expect(coastalEdgeId).toBeDefined();
     const target = host.getByRole("button", { name: new RegExp(`^Build (road|ship) at ${coastalEdgeId}$`) });
@@ -1846,42 +1869,50 @@ test("Foggy World synchronizes cell-first discovery, cell-specific nodes, and ph
   const phone = phones.get(activeName)!;
   await expectPhase([host, ...phones.values()], "setup-reveal", activeName);
   const initial = await latestSnapshot(phone);
-  expect(initial.boardTargets.vertices).toEqual([]);
-  expect(initial.boardTargets.tiles).toHaveLength(42);
+  expect(initial.boardTargets).toBeUndefined();
+  expect(initial.game!.board).toBeUndefined();
+  expect(initial.game!.capabilities!.fogWorld).toBe(true);
+  await expect(host.getByRole("button", { name: /^Place settlement at / })).toHaveCount(0);
+  await expect(host.getByRole("button", { name: /^Choose starting cell at / })).toHaveCount(42);
   await host.getByRole("button", { name: "Choose starting cell at tile-0", exact: true }).click();
   await host.getByRole("button", { name: "Confirm placement", exact: true }).click();
+  await expect(host.getByRole("img", { name: /Unexplored fog; terrain and number concealed/ })).toHaveCount(41);
+  await expect(host.getByRole("img", { name: /'s settlement at / })).toHaveCount(0);
+  await expect(host.getByRole("button", { name: /^Choose starting cell at / })).toHaveCount(41);
+  await expect(host.getByRole("button", { name: "Choose starting cell at tile-0", exact: true })).toHaveCount(0);
+  await expect(host.getByRole("button", { name: /^Place settlement at / })).toHaveCount(0);
   for (const viewer of phones.values()) {
-    await expect.poll(async () => (await latestSnapshot(viewer)).game!.board.tiles.filter(tile => tile.terrain === "fog").length).toBe(41);
+    await expect.poll(async () => (await latestSnapshot(viewer)).version).toBeGreaterThan(initial.version);
     const snapshot = await latestSnapshot(viewer);
-    expect(snapshot.game!.board.vertices.every(vertex => vertex.building === null)).toBe(true);
-    expect(snapshot.boardTargets.tiles).toHaveLength(41);
-    expect(snapshot.boardTargets.tiles).not.toContain("tile-0");
-    expect(snapshot.boardTargets.vertices).toEqual([]);
-    expect("fogDiscoveryDeck" in snapshot.game!.board).toBe(false);
-    expect("fogDiscoveriesByTileId" in snapshot.game!.board).toBe(false);
+    expect(snapshot.game!.board).toBeUndefined();
+    expect(snapshot.boardTargets).toBeUndefined();
+    expect(JSON.stringify(snapshot)).not.toContain("fogDiscoveryDeck");
+    expect(JSON.stringify(snapshot)).not.toContain("fogDiscoveriesByTileId");
   }
   await expectPhase([host, ...phones.values()], "setup-reveal", activeName);
   for (const viewer of phones.values()) {
     const snapshot = await latestSnapshot(viewer);
     expect(snapshot.game!.phase).toEqual({ type: "setup-reveal" });
-    expect(snapshot.boardTargets.vertices).toEqual([]);
-    expect(snapshot.game!.board.tiles.filter(tile => tile.terrain === "fog")).toHaveLength(41);
-    expect(snapshot.game!.board.vertices.every(vertex => vertex.building === null)).toBe(true);
-    expect("fogDiscoveryDeck" in snapshot.game!.board).toBe(false);
-    expect("fogDiscoveriesByTileId" in snapshot.game!.board).toBe(false);
+    expect(snapshot.game!.capabilities!.pieceCounts.settlements).toBe(0);
   }
   await host.getByRole("button", { name: "Choose starting cell at tile-1", exact: true }).click();
   await host.getByRole("button", { name: "Confirm placement", exact: true }).click();
   await expectPhase([host, ...phones.values()], "setup-settlement", activeName);
+  const foggyBoardModel = createBoard(seededRandom("77889999"), "foggy-world");
+  const expectedTileOneVertices = foggyBoardModel.tiles.find(tile => tile.id === "tile-1")!.vertexIds.toSorted();
+  const actualTileOneVertices = (await host.getByRole("button", { name: /^Place settlement at vertex-\d+$/ }).evaluateAll(
+    elements => elements.map(element => element.getAttribute("aria-label")!.replace("Place settlement at ", "")),
+  )).toSorted();
+  expect(actualTileOneVertices).toEqual(expectedTileOneVertices);
+  await expect(host.getByRole("button", { name: /^Choose starting cell at / })).toHaveCount(0);
+  await expect(host.getByRole("img", { name: /'s settlement at / })).toHaveCount(0);
   for (const viewer of phones.values()) {
     const snapshot = await latestSnapshot(viewer);
     expect(snapshot.game!.phase).toEqual({ type: "setup-settlement", tileId: "tile-1" });
-    expect(snapshot.boardTargets.vertices.toSorted()).toEqual(snapshot.game!.board.tiles.find(tile => tile.id === "tile-1")!.vertexIds.toSorted());
-    expect(snapshot.boardTargets.tiles).toEqual([]);
-    expect(snapshot.game!.board.vertices.every(vertex => vertex.building === null)).toBe(true);
+    expect(snapshot.game!.board).toBeUndefined();
   }
   expect((await latestSnapshot(phone)).privatePlayer!.resources).toEqual({ ...emptyResources(), grain: 1 });
-  expect((await latestSnapshot(phone)).game!.board.tiles.filter(tile => tile.terrain === "fog")).toHaveLength(40);
+  await expect(host.getByRole("img", { name: /Unexplored fog; terrain and number concealed/ })).toHaveCount(40);
   await host.getByRole("button", { name: "Place settlement at vertex-3", exact: true }).click();
   await host.getByRole("button", { name: "Confirm placement", exact: true }).click();
   await expectPhase([host, ...phones.values()], "setup-road", activeName);
@@ -1892,12 +1923,12 @@ test("Foggy World synchronizes cell-first discovery, cell-specific nodes, and ph
   const routeDialog = host.getByRole("group", { name: "Placement confirmation" });
   await expect(routeDialog.getByText("Road or ship here?", { exact: true })).toBeVisible();
   await routeDialog.getByRole("button", { name: "Build ship", exact: true }).click();
+  await expect(host.getByRole("img", { name: `${activeName}'s ship at edge-3`, exact: true })).toBeVisible();
+  await expect.poll(async () => (await latestSnapshot(phone)).game!.capabilities!.pieceCounts.ships).toBe(1);
   for (const viewer of phones.values()) {
-    await expect.poll(async () => (await latestSnapshot(viewer)).game!.board.edges.find(edge => edge.id === "edge-3")?.kind).toBe("ship");
+    await expect.poll(async () => (await latestSnapshot(viewer)).game!.phase.type).toBe("setup-reveal");
     const snapshot = await latestSnapshot(viewer);
-    expect(snapshot.game!.phase.type).toBe("setup-reveal");
-    expect(snapshot.game!.activePlayerId).not.toBe(snapshot.game!.board.edges.find(edge => edge.id === "edge-3")!.playerId);
-    expect(snapshot.game!.board.tiles.find(tile => tile.id === "tile-0")!.terrain).toBe("sea");
+    expect(snapshot.game!.activePlayerId).not.toBe(initial.game!.activePlayerId);
   }
   for (const [tileId, vertexId, edgeId] of [
     ["tile-2", "vertex-7", "edge-7"],
@@ -1918,23 +1949,25 @@ test("Foggy World synchronizes cell-first discovery, cell-specific nodes, and ph
     else await host.getByRole("button", { name: "Confirm placement", exact: true }).click();
     await expect.poll(async () => (await latestSnapshot(phone)).game!.phase.type).toBe("setup-reveal");
   }
+  await expect(host.getByRole("button", { name: "Choose starting cell at tile-1", exact: true })).toHaveCount(0);
+  await expect(host.getByRole("button", { name: "Choose starting cell at tile-12", exact: true })).toBeVisible();
+  await expect(host.getByRole("button", { name: "Place settlement at vertex-9", exact: true })).toBeVisible();
   for (const viewer of phones.values()) {
     const snapshot = await latestSnapshot(viewer);
-    expect(snapshot.boardTargets.tiles).not.toContain("tile-1");
-    expect(snapshot.boardTargets.tiles).toContain("tile-12");
-    expect(snapshot.boardTargets.vertices).toContain("vertex-9");
-    expect("fogDiscoveriesByTileId" in snapshot.game!.board).toBe(false);
+    expect(snapshot.game!.board).toBeUndefined();
+    expect(snapshot.boardTargets).toBeUndefined();
+    expect(JSON.stringify(snapshot)).not.toContain("fogDiscoveriesByTileId");
   }
+  const fogCountBeforeReuse = await host.getByRole("img", { name: /Unexplored fog; terrain and number concealed/ }).count();
   const before = await latestSnapshot(phone);
-  await expect(host.getByRole("button", { name: "Choose starting cell at tile-1", exact: true })).toHaveCount(0);
   await host.getByRole("button", { name: "Place settlement at vertex-9", exact: true }).click();
   await host.getByRole("button", { name: "Confirm placement", exact: true }).click();
   await expect.poll(async () => (await latestSnapshot(phone)).game!.phase).toEqual({ type: "setup-road", vertexId: "vertex-9" });
   const reused = await latestSnapshot(phone);
-  expect(reused.game!.board.tiles).toEqual(before.game!.board.tiles);
+  await expect(host.getByRole("img", { name: /Unexplored fog; terrain and number concealed/ })).toHaveCount(fogCountBeforeReuse);
   expect(reused.game!.bank.grain).toBe(before.game!.bank.grain - 1);
-  expect(reused.boardTargets.vertices).toEqual([]);
-  expect(reused.boardTargets.edges.length).toBeGreaterThan(0);
+  await expect(host.getByRole("button", { name: /^Place settlement at / })).toHaveCount(0);
+  expect(await host.getByRole("button", { name: /^Build (?:road|ship) at / }).count()).toBeGreaterThan(0);
   const currentPhone = phones.get(reused.game!.players.find(player => player.id === reused.game!.activePlayerId)!.name)!;
   await expect(currentPhone.getByRole("button", { name: "Choose ships", exact: true })).toHaveCount(0);
   await expect(host.getByRole("button", { name: "Choose roads", exact: true })).toHaveCount(0);
@@ -1948,12 +1981,9 @@ test("Seafarers gold choices are available off-turn on a narrow phone and send o
   const { phone, snapshot, present } = await privateDialogFixture(multiplayer);
   snapshot.variant = "seafarers";
   snapshot.game!.variant = "seafarers";
-  snapshot.game!.board = createBoard(undefined, "seafarers");
-  snapshot.game!.pirateTileId = snapshot.game!.board.tiles.find(tile => tile.terrain === "sea")!.id;
   snapshot.game!.activePlayerId = snapshot.game!.players.find(player => player.id !== snapshot.playerId)!.id;
   snapshot.game!.phase = { type: "gold", required: { [snapshot.playerId!]: 2 } };
   snapshot.game!.bank = { wood: 1, brick: 0, wool: 0, grain: 0, ore: 1 };
-  snapshot.boardTargets = { vertices: [], edges: [], tiles: [] };
   await present();
   const choices = phone.getByRole("dialog", { name: "Choose 2 gold resources", exact: true });
   await expect(choices).toBeVisible();
@@ -2035,15 +2065,17 @@ test("one private phone plays with two computers that complete setup automatical
   await expect(phone.getByRole("button", { name: "Roll the dice", exact: true })).toBeEnabled({ timeout: 20_000 });
   await phone.removeLocatorHandler(tradeRequest);
   await expectPhase([host, phone], "roll", "Alex");
-  const snapshots = (await messages(phone)).filter(entry => entry.direction === "received" && entry.message.type === "snapshot").map(entry => entry.message.snapshot as RoomSnapshot);
+  const snapshots = await receivedSnapshots(phone);
   // Computers earlier in turn order may already have built more by the human's first roll.
   const completedSetup = snapshots.find(snapshot => snapshot.game?.phase.type === "roll" && snapshot.game.turnNumber === 1)?.game;
-  expect(completedSetup?.board.vertices.filter(vertex => vertex.building)).toHaveLength(6);
-  expect(completedSetup?.board.edges.filter(edge => edge.playerId)).toHaveLength(6);
+  expect(completedSetup?.capabilities?.pieceCounts).toEqual({ settlements: 2, cities: 0, roads: 2, ships: 0 });
+  expect(await host.getByRole("img", { name: /'s settlement at / }).count()).toBeGreaterThanOrEqual(6);
+  expect(await host.getByRole("img", { name: /'s road at / }).count()).toBeGreaterThanOrEqual(6);
   const computerTurns = snapshots.filter(snapshot => snapshot.game?.players.find(player => player.id === snapshot.game?.activePlayerId)?.control === "computer");
   expect(computerTurns.length).toBeGreaterThan(0);
   for (const snapshot of computerTurns) {
-    expect(snapshot.boardTargets).toEqual({ vertices: [], edges: [], tiles: [] });
+    expect(snapshot.boardTargets).toBeUndefined();
+    expect(snapshot.game!.board).toBeUndefined();
     expect(snapshot.privatePlayer?.name).toBe("Alex");
     for (const player of snapshot.game!.players) {
       expect(player).not.toHaveProperty("resources");
@@ -2102,11 +2134,11 @@ test("private phone vibrates when its turn arrives and the settings toggle silen
   async function present(activePlayerId: string, activePlayerName: string) {
     snapshot.version++;
     snapshot.game!.activePlayerId = activePlayerId;
-    const frame = await pack({ type: "snapshot", snapshot });
+    const frame = encodeWireMessage({ type: "snapshot", snapshot });
     await host.evaluate(bytes => {
       const channel = (window as unknown as ObservedWindow).multiplayerProbe.channels.find(channel => channel.readyState === "open")!;
-      channel.send(Uint8Array.from(bytes).buffer);
-    }, Array.from(new Uint8Array(frame)));
+      channel.send(Uint8Array.from(bytes));
+    }, Array.from(frame));
     await expect.poll(async () => (await latestSnapshot(phone)).version).toBe(snapshot.version);
     await expect(phone.getByTestId("game-phase")).toHaveAttribute("data-active-player", activePlayerName);
   }
@@ -2440,16 +2472,8 @@ test("private build buttons explain resources, legal spots, settlement stock and
   await expect(cityExplanation).toHaveText(noSettlementReason);
 
   // Five settlements exhaust the stock even with resources and roads to spare.
-  const neighborIds = (vertexId: string) => game.board.edges.filter(edge => edge.vertexIds.includes(vertexId))
-    .flatMap(edge => edge.vertexIds.filter(id => id !== vertexId));
-  const roadSpot = game.board.vertices[0]!;
-  const roadEdge = game.board.edges.find(edge => edge.vertexIds.includes(roadSpot.id))!;
-  const farEnd = roadEdge.vertexIds.find(id => id !== roadSpot.id)!;
-  const forbidden = new Set([roadSpot.id, farEnd, ...neighborIds(roadSpot.id), ...neighborIds(farEnd)]);
-  const homes = game.board.vertices.filter(vertex => !forbidden.has(vertex.id)).slice(0, 5);
-  expect(homes).toHaveLength(5);
-  for (const vertex of homes) vertex.building = { playerId: player.id, kind: "settlement" };
-  roadEdge.playerId = player.id;
+  game.capabilities!.pieceCounts = { settlements: 5, cities: 0, roads: 1, ships: 0 };
+  game.capabilities!.canPlace = { road: true, ship: false, settlement: false, city: true, moveShip: false, sabotage: false };
   player.resources = { wood: 5, brick: 5, wool: 5, grain: 5, ore: 5 };
   await present();
   await expect(settlement).toBeDisabled();
@@ -2462,9 +2486,9 @@ test("private build buttons explain resources, legal spots, settlement stock and
   await screenshot(phone, testInfo, "private-settlement-stock-exhausted");
 
   // Upgrading one settlement to a city frees the piece next to the player's road.
-  homes[0]!.building = { playerId: player.id, kind: "city" };
+  game.capabilities!.pieceCounts = { settlements: 4, cities: 1, roads: 1, ships: 0 };
+  game.capabilities!.canPlace = { road: true, ship: false, settlement: true, city: true, moveShip: false, sabotage: false };
   await present();
-  expect(legalSettlementVertices(game, player.id)).toContain(roadSpot.id);
   await expect(settlement).toBeEnabled();
   await expect(settlement).toHaveAttribute("title", "Select a location on the board.");
   await expect(settlement).not.toHaveAttribute("aria-describedby");
@@ -2474,7 +2498,8 @@ test("private build buttons explain resources, legal spots, settlement stock and
   await screenshot(phone, testInfo, "private-settlement-stock-recovered");
 
   // Four cities reach the upgrade cap even with resources and a settlement to spare.
-  for (const home of homes.slice(1, 4)) home.building = { playerId: player.id, kind: "city" };
+  game.capabilities!.pieceCounts = { settlements: 1, cities: 4, roads: 1, ships: 0 };
+  game.capabilities!.canPlace = { road: true, ship: false, settlement: true, city: false, moveShip: false, sabotage: false };
   await present();
   await expect(city).toBeDisabled();
   await expect(city).toHaveAttribute("title", cityCapReason);
@@ -2486,7 +2511,8 @@ test("private build buttons explain resources, legal spots, settlement stock and
   await screenshot(phone, testInfo, "private-city-cap-exhausted");
 
   // Without settlements on the board there is nothing left to upgrade.
-  for (const home of homes.slice(2)) home.building = null;
+  game.capabilities!.pieceCounts = { settlements: 0, cities: 2, roads: 1, ships: 0 };
+  game.capabilities!.canPlace = { road: true, ship: false, settlement: true, city: false, moveShip: false, sabotage: false };
   await present();
   await expect(city).toBeDisabled();
   await expect(city).toHaveAttribute("title", noSettlementReason);
@@ -2537,15 +2563,14 @@ test("host and three private phones play over real PeerJS channels and recover a
     await host.getByRole("button", { name: "Confirm placement", exact: true }).click();
     await expectPhase(pages, "setup-road", activePlayer);
     await expect(host.getByRole("img", { name: /'s settlement at / })).toHaveCount(placement + 1);
-    for (const phone of phones.values()) {
-      await expect.poll(async () => (await latestSnapshot(phone)).game!.board.vertices.filter(vertex => vertex.building).length).toBe(placement + 1);
-    }
+    const expectedSettlementsForActive = placement < 3 ? 1 : 2;
+    await expect.poll(async () => (await latestSnapshot(phones.get(activePlayer)!)).game!.capabilities!.pieceCounts.settlements)
+      .toBe(expectedSettlementsForActive);
     await host.getByRole("button", { name: /^Build road at / }).first().click();
     await host.getByRole("button", { name: "Confirm placement", exact: true }).click();
     await expect(host.getByRole("img", { name: /'s road at / })).toHaveCount(placement + 1);
-    for (const phone of phones.values()) {
-      await expect.poll(async () => (await latestSnapshot(phone)).game!.board.edges.filter(edge => edge.playerId).length).toBe(placement + 1);
-    }
+    await expect.poll(async () => (await latestSnapshot(phones.get(activePlayer)!)).game!.capabilities!.pieceCounts.roads)
+      .toBe(expectedSettlementsForActive);
   }
   const firstRound = setupPlayers.slice(0, 3);
   expect(new Set(firstRound).size).toBe(3);
@@ -2560,16 +2585,21 @@ test("host and three private phones play over real PeerJS channels and recover a
     for (const action of ["Roll the dice", "End turn", "Build road", "Build settlement", "Upgrade to city", "Buy a card"]) {
       await expect(phone.getByRole("button", { name: action, exact: true })).toBeVisible();
     }
-    const snapshots = (await messages(phone)).filter(entry => entry.direction === "received" && entry.message.type === "snapshot");
-    for (const entry of snapshots) {
-      const snapshot = entry.message.snapshot as RoomSnapshot;
-      expect(Object.keys(snapshot).sort()).toEqual(["version", "variant", "victoryPointsToWin", "players", "game", "playerId", "privatePlayer", "privateThefts", "privateMonopolies", "privateScore", "buildMode", "boardTargets"].sort());
+    const snapshots = await receivedSnapshots(phone);
+    for (const snapshot of snapshots) {
+      expect(Object.keys(snapshot).sort()).toEqual(["version", "variant", "victoryPointsToWin", "players", "game", "playerId", "privatePlayer", "privateThefts", "privateMonopolies", "privateScore", "buildMode"].sort());
       expect(snapshot).not.toHaveProperty("pendingPlayers");
+      expect(snapshot).not.toHaveProperty("boardTargets");
       expect(snapshot.privateThefts).toEqual([]);
       expect(snapshot.privateMonopolies).toEqual([]);
       if (!snapshot.game) continue;
       expect(snapshot.privatePlayer?.name).toBe(name);
       expect(snapshot.privatePlayer?.id).toBe(snapshot.playerId);
+      expect(snapshot.game).not.toHaveProperty("board");
+      expect(snapshot.game).not.toHaveProperty("robberTileId");
+      expect(snapshot.game).not.toHaveProperty("pirateTileId");
+      expect(snapshot.game).not.toHaveProperty("shipsBuiltThisTurn");
+      expect(snapshot.game).toHaveProperty("capabilities");
       expect(snapshot.game).not.toHaveProperty("developmentDeck");
       expect(snapshot.game).not.toHaveProperty("thefts");
       expect(snapshot.game.phase).not.toHaveProperty("pendingKnight");
@@ -2606,11 +2636,11 @@ test("host and three private phones play over real PeerJS channels and recover a
   await expect(inactivePhone.getByRole("button", { name: "Roll the dice", exact: true })).toBeDisabled();
   const beforeRejectedRoll = await latestSnapshot(inactivePhone);
   const requestId = crypto.randomUUID();
-  const command = await pack({ type: "action", requestId, version: beforeRejectedRoll.version, action: { type: "roll" } });
+  const command = encodeWireMessage({ type: "action", requestId, version: beforeRejectedRoll.version, action: { type: "roll" } });
   await inactivePhone.evaluate(bytes => {
     const channel = (window as unknown as ObservedWindow).multiplayerProbe.channels.find(channel => channel.readyState === "open")!;
-    channel.send(Uint8Array.from(bytes).buffer);
-  }, Array.from(new Uint8Array(command)));
+    channel.send(Uint8Array.from(bytes));
+  }, Array.from(command));
   await expect.poll(async () => (await messages(inactivePhone)).find(entry => entry.direction === "received" && entry.message.type === "result" && entry.message.requestId === requestId)?.message.error)
     .toEqual({ key: "Wait for your turn to perform this action." });
   await expectPhase(pages, "roll", activeName);
@@ -2656,7 +2686,13 @@ test("host and three private phones play over real PeerJS channels and recover a
   expect(await inactivePhone.locator(".roll-die").first().evaluate(element => getComputedStyle(element).animationName)).toBe("none");
   expect(rolled.phase.type).toBe(total === 7 ? "robber" : "actions");
   await expectPhase(pages, rolled.phase.type, activeName);
-  for (const phone of phones.values()) await expect.poll(async () => (await latestSnapshot(phone)).game).toEqual(rolled);
+  const { capabilities: _activeCapabilities, ...sharedRolled } = rolled;
+  for (const phone of phones.values()) {
+    await expect.poll(async () => {
+      const { capabilities: _phoneCapabilities, ...sharedGame } = (await latestSnapshot(phone)).game!;
+      return sharedGame;
+    }).toEqual(sharedRolled);
+  }
   await expect(host.getByRole("region", { name: "Roll result", exact: true, includeHidden: true })).toHaveCount(0);
   await expect(host.getByRole("group", { name: "Shared dice", exact: true })
     .getByRole("img", { name: `Dice: ${rolled.dice![0]} and ${rolled.dice![1]}`, exact: true })).toBeVisible();
@@ -3005,7 +3041,7 @@ test("private instructions give one placement prompt and group development cards
   await expect(instructions.getByRole("heading", { name: "共有ボードに開拓地を配置してください", exact: true })).toBeInViewport({ ratio: 1 });
   await selectMenuLanguage(phone, "ja", "en");
 
-  game.players.forEach((other, index) => { game.board.vertices[index]!.building = { playerId: other.id, kind: "settlement" }; });
+  game.capabilities!.secondSettlement = true;
   await present();
   await expect(instructions).toContainText("Choose a highlighted intersection for your second settlement.");
   game.phase = { type: "robber", returnPhase: "roll" };
@@ -3132,17 +3168,13 @@ test("private dialogs keep development cards, discards, theft and trades accessi
   await activityDialog.getByRole("button", { name: "Close dialog", exact: true }).click();
 
   // Verify build-unavailable explanations sit below the 2-column build grid rather than splitting it.
-  const previousBuildings = game.board.vertices.slice(0, 5).map(vertex => vertex.building);
-  for (let index = 0; index < 5; index++) {
-    game.board.vertices[index]!.building = { playerId: player.id, kind: "settlement" };
-  }
+  const previousSettlements = game.capabilities!.pieceCounts.settlements;
+  game.capabilities!.pieceCounts.settlements = 5;
   await present();
   const settlementNote = phone.locator("#settlement-build-explanation");
   await expect(settlementNote).toBeVisible();
   expect(await settlementNote.evaluate(element => Boolean(element.closest(".private-build-grid")))).toBe(false);
-  for (let index = 0; index < 5; index++) {
-    game.board.vertices[index]!.building = previousBuildings[index]!;
-  }
+  game.capabilities!.pieceCounts.settlements = previousSettlements;
   await present();
 
   await phone.getByRole("button", { name: "Make a trade", exact: true }).click();
@@ -3678,9 +3710,15 @@ test("bank, exact offers and negotiated prices exchange real hands only after co
   const activeName = (await host.getByTestId("game-phase").getAttribute("data-active-player"))!;
   const activePhone = phones.get(activeName)!;
   await expect(activePhone.getByRole("button", { name: "Roll the dice", exact: true })).toBeEnabled();
-  const setup = await latestSnapshot(activePhone);
-  const productionTile = setup.game!.board.tiles.find(tile => tile.terrain !== "desert" && tile.vertexIds.some(vertexId =>
-    setup.game!.board.vertices.find(vertex => vertex.id === vertexId)?.building?.playerId === setup.playerId))!;
+  const mapSeed = (await host.getByRole("button", { name: "Copy map code", exact: true }).innerText()).trim();
+  const tradeBoard = createBoard(seededRandom(mapSeed));
+  const activeSettlementVertexIds = new Set(
+    await host.getByRole("img", { name: new RegExp(`^${activeName}'s settlement at vertex-\\d+$`) }).evaluateAll(
+      (elements, prefix) => elements.map(element => element.getAttribute("aria-label")!.replace(prefix, "")),
+      `${activeName}'s settlement at `,
+    ),
+  );
+  const productionTile = tradeBoard.tiles.find(tile => tile.terrain !== "desert" && tile.vertexIds.some(vertexId => activeSettlementVertexIds.has(vertexId)))!;
   const give = RESOURCES.find(resource => resource === productionTile.terrain)!;
   const firstDie = Math.max(1, productionTile.number! - 6);
   // Control only browser entropy: normal setup and production fund the real engine's hands.
@@ -3699,13 +3737,13 @@ test("bank, exact offers and negotiated prices exchange real hands only after co
     await currentPhone.getByRole("button", { name: "Roll the dice", exact: true }).click();
     await expectPhase([host, ...phones.values()], "actions", name);
     const snapshot = await latestSnapshot(activePhone);
-    if (name === activeName && snapshot.privatePlayer!.resources[give] >= getTradeRatio(snapshot.game!, snapshot.playerId!, give)) break;
+    if (name === activeName && snapshot.privatePlayer!.resources[give] >= snapshot.game!.capabilities!.tradeRatios[give]) break;
     await currentPhone.getByRole("button", { name: "End turn", exact: true }).click();
     await expect(host.getByTestId("game-phase")).toHaveAttribute("data-phase", "roll");
   }
   const beforeBank = await latestSnapshot(activePhone);
   expect(beforeBank.game!.activePlayerId).toBe(beforeBank.playerId);
-  const ratio = getTradeRatio(beforeBank.game!, beforeBank.playerId!, give);
+  const ratio = beforeBank.game!.capabilities!.tradeRatios[give];
   expect(beforeBank.privatePlayer!.resources[give]).toBeGreaterThanOrEqual(ratio);
   const receive = RESOURCES.find(resource => resource !== give && beforeBank.game!.bank[resource] > 0)!;
   const buildToggle = activePhone.getByRole("button", { name: "Build a little bigger", exact: true });
@@ -4509,11 +4547,12 @@ test("private phone shows inline roll gains, mandatory choices, development reve
   await expect(drawnDialog).toHaveCount(0);
 
   // Opponent sabotage of a player's building triggers a PrivateNotices sabotage notification.
-  const targetVertex = game.board.vertices[0]!;
-  targetVertex.building = { playerId: player.id, kind: "settlement" };
   game.activePlayerId = opponent.id;
   await present();
-  targetVertex.building = null;
+  game.log = [...game.log.slice(-11), {
+    key: "{player} destroys {victim}'s settlement.",
+    parameters: { player: opponent.name, victim: player.name },
+  }];
   await present();
   const sabotageNotice = phone.getByRole("region", { name: "Sabotage notification", exact: true });
   await phone.setViewportSize({ width: 320, height: 568 });
@@ -4538,9 +4577,10 @@ test("private phone shows inline roll gains, mandatory choices, development reve
   await expect(sabotageNotice).toHaveCount(0);
   expect(await buildRoad.boundingBox()).toEqual(buildBeforeDismiss);
 
-  targetVertex.building = { playerId: player.id, kind: "city" };
-  await present();
-  targetVertex.building = { playerId: player.id, kind: "settlement" };
+  game.log = [...game.log.slice(-11), {
+    key: "{player} reduces {victim}'s city to a settlement.",
+    parameters: { player: opponent.name, victim: player.name },
+  }];
   await present();
   await expect(sabotageNotice.getByText(`${opponent.name} reduced your city to a settlement.`, { exact: true })).toBeVisible();
 });
@@ -4579,7 +4619,8 @@ test("host and phone keep multiplayer parity for Reveal tornado location, Blessi
   const alexSnapshot = await latestSnapshot(alex);
   expect(alexSnapshot.game?.revealTornadoLocation).toBe(true);
   expect(alexSnapshot.game?.tornadoTileId).toBeTruthy();
-  expect(alexSnapshot.game?.board.tiles.every(tile => tile.terrain === "fog")).toBe(true);
+  expect(alexSnapshot.game?.board).toBeUndefined();
+  expect(alexSnapshot.game?.capabilities?.fogWorld).toBe(true);
 
   // 2. Private phone + PlayerSeat UI parity for Blessing, Calm the storm, Golden alchemy, volcano-gold cancel, and Disaster Survivor (+3 VP).
   const fixture = await privateDialogFixture(multiplayer);
@@ -4724,3 +4765,80 @@ for (const locale of ["en-US", "ja-JP"] as const) {
     await expect(sam.getByLabel("Your hand and actions", { exact: true })).toBeVisible();
   });
 }
+
+test("WebRTC gameplay uses compact incremental deltas without board payloads and recovers skipped versions via resync", { tag: "@desktop-only" }, async ({ multiplayer }) => {
+  const host = await multiplayer.newPage("Host");
+  const invitation = await hostGame(host);
+  const alex = await multiplayer.newPage("Alex", true);
+  await requestSeat(alex, invitation, "Alex");
+  await host.getByRole("button", { name: "Admit Alex", exact: true }).click();
+  await host.getByRole("button", { name: "Add computer", exact: true }).click();
+  await host.getByRole("button", { name: "Add computer", exact: true }).click();
+  await host.getByRole("button", { name: "Start game", exact: true }).click();
+
+  await expect(alex.getByTestId("game-phase")).toBeVisible();
+  // Complete Alex's two setup placements; computers finish setup automatically.
+  for (let placement = 0; placement < 2; placement++) {
+    await expectPhase([host, alex], "setup-settlement", "Alex");
+    await host.getByRole("button", { name: /^Place settlement at / }).first().click();
+    await host.getByRole("button", { name: "Confirm placement", exact: true }).click();
+    await expectPhase([host, alex], "setup-road", "Alex");
+    await host.getByRole("button", { name: /^Build road at / }).first().click();
+    await host.getByRole("button", { name: "Confirm placement", exact: true }).click();
+  }
+  const tradeRequest = alex.getByRole("dialog", { name: "Trade request", exact: true });
+  await alex.addLocatorHandler(tradeRequest, async dialog => {
+    await dialog.getByRole("button", { name: "Decline", exact: true }).click();
+  });
+  await expect(alex.getByRole("button", { name: "Roll the dice", exact: true })).toBeEnabled({ timeout: 20_000 });
+  await alex.removeLocatorHandler(tradeRequest);
+  await alex.getByRole("button", { name: "Roll the dice", exact: true }).click();
+  await expect.poll(async () => (await latestSnapshot(alex)).game?.phase.type).not.toBe("roll");
+
+  const receivedBeforeResync = (await messages(alex)).filter(entry => entry.direction === "received");
+  const receivedDeltas = receivedBeforeResync.filter(entry => entry.message.type === "delta");
+  expect(receivedDeltas.length).toBeGreaterThanOrEqual(4);
+  for (const entry of receivedBeforeResync) {
+    expect(entry.byteLength).toBeLessThan(16_300);
+  }
+  for (const entry of receivedDeltas) {
+    expect(entry.byteLength).toBeLessThan(2_000);
+    const delta = entry.message.delta as Record<string, unknown>;
+    expect(delta).not.toHaveProperty("boardTargets");
+    expect(delta).not.toHaveProperty("previewBoard");
+    const gameDelta = delta.game as Record<string, unknown> | undefined;
+    if (gameDelta) {
+      expect(gameDelta).not.toHaveProperty("board");
+      expect(gameDelta).not.toHaveProperty("robberTileId");
+      expect(gameDelta).not.toHaveProperty("pirateTileId");
+      expect(gameDelta).not.toHaveProperty("shipsBuiltThisTurn");
+    }
+  }
+
+  // Inject a delta with a skipped baseVersion from the host channel: phone must send { type: "resync" }
+  // and recover cleanly with a fresh full snapshot from the host without disconnecting.
+  const snapshotBeforeGap = await latestSnapshot(alex);
+  const snapshotsBeforeGap = receivedBeforeResync.filter(entry => entry.message.type === "snapshot").length;
+  const skippedDeltaFrame = encodeWireMessage({
+    type: "delta",
+    delta: {
+      baseVersion: snapshotBeforeGap.version + 1,
+      version: snapshotBeforeGap.version + 2,
+      boardThemeId: "ceramic",
+    },
+  });
+  await host.evaluate(bytes => {
+    const channel = (window as unknown as ObservedWindow).multiplayerProbe.channels.find(channel => channel.readyState === "open")!;
+    channel.send(Uint8Array.from(bytes));
+  }, Array.from(skippedDeltaFrame));
+
+  await expect.poll(async () =>
+    (await messages(alex)).filter(entry => entry.direction === "sent" && entry.message.type === "resync").length,
+  ).toBe(1);
+  await expect.poll(async () =>
+    (await messages(alex)).filter(entry => entry.direction === "received" && entry.message.type === "snapshot").length,
+  ).toBe(snapshotsBeforeGap + 1);
+  await expect(alex.getByLabel("Your hand and actions", { exact: true })).toBeVisible();
+  expect((await latestSnapshot(alex)).version).toBeGreaterThanOrEqual(snapshotBeforeGap.version);
+});
+

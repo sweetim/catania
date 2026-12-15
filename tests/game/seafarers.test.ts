@@ -826,9 +826,9 @@ describe("Foggy World", () => {
     expect(room.game!.phase.type).toBe("setup-reveal");
     const playerId = room.game!.activePlayerId;
     const connection = playerId.replace("player-", "phone-");
-    expect(room.snapshot().boardTargets.vertices).toHaveLength(0);
-    expect(room.snapshot().boardTargets.tiles).toHaveLength(42);
-    const tileId = room.snapshot().boardTargets.tiles[0]!;
+    expect(room.snapshot().boardTargets!.vertices).toHaveLength(0);
+    expect(room.snapshot().boardTargets!.tiles).toHaveLength(42);
+    const tileId = room.snapshot().boardTargets!.tiles[0]!;
     room.game!.board.fogDiscoveriesByTileId = Object.fromEntries(room.game!.board.tiles.map(tile => [tile.id, { terrain: "sea", number: null }]));
     expect(room.game!.phase).toEqual({ type: "setup-reveal" });
     const pending = room.snapshot(connection);
@@ -841,26 +841,26 @@ describe("Foggy World", () => {
     expect(room.game!.phase.type).toBe("setup-reveal");
     expect(room.game!.activePlayerId).toBe(playerId);
     expect(() => room.performBoard({ type: "reveal-tile", tileId })).toThrow("highlighted");
-    const landId = room.snapshot().boardTargets.tiles[0]!;
+    const landId = room.snapshot().boardTargets!.tiles[0]!;
     room.game!.board.fogDiscoveriesByTileId![landId] = { terrain: "wood", number: 5 };
     room.performBoard({ type: "reveal-tile", tileId: landId });
     expect(room.game!.phase).toEqual({ type: "setup-settlement", tileId: landId });
     const nodes = room.game!.board.tiles.find(tile => tile.id === landId)!.vertexIds;
-    expect(room.snapshot().boardTargets.vertices.toSorted()).toEqual(nodes.toSorted());
-    expect(room.snapshot().boardTargets.tiles).toHaveLength(0);
+    expect(room.snapshot().boardTargets!.vertices.toSorted()).toEqual(nodes.toSorted());
+    expect(room.snapshot().boardTargets!.tiles).toHaveLength(0);
+    const hostSnapshot = room.snapshot();
+    expect(hostSnapshot.game!.board!.ports.some(port => port.awaitingCoast)).toBe(true);
+    expect("fogDiscoveryDeck" in hostSnapshot.game!.board!).toBe(false);
+    expect("fogDiscoveriesByTileId" in hostSnapshot.game!.board!).toBe(false);
     const snapshot = room.snapshot(connection);
     expect(parseServerMessage({ type: "snapshot", snapshot })).toEqual({ type: "snapshot", snapshot });
-    expect(snapshot.game!.board.ports.some(port => port.awaitingCoast)).toBe(true);
-    const invalidSnapshot = {
-      ...snapshot,
-      game: {
-        ...snapshot.game!,
-        board: { ...snapshot.game!.board, ports: snapshot.game!.board.ports.map(port => ({ ...port, awaitingCoast: "yes" })) },
-      },
-    };
-    expect(() => parseServerMessage({ type: "snapshot", snapshot: invalidSnapshot })).toThrow();
-    expect("fogDiscoveryDeck" in snapshot.game!.board).toBe(false);
-    expect("fogDiscoveriesByTileId" in snapshot.game!.board).toBe(false);
+    expect(snapshot.game!.board).toBeUndefined();
+    expect(snapshot.boardTargets).toBeUndefined();
+    expect(snapshot.game!.capabilities!.fogWorld).toBe(true);
+    expect(() => parseServerMessage({
+      type: "snapshot",
+      snapshot: { ...snapshot, game: { ...snapshot.game!, board: hostSnapshot.game!.board } },
+    })).toThrow();
     expect(parseAction({ type: "reveal-tile", tileId: "tile-41" })).toEqual({ type: "reveal-tile", tileId: "tile-41" });
     expect(() => parseAction({ type: "reveal-tile", tileId: "tile-41", vertexId: nodes[0] })).toThrow();
     const unrelated = room.game!.board.vertices.find(vertex => !nodes.includes(vertex.id))!;
@@ -870,10 +870,11 @@ describe("Foggy World", () => {
     const routeSnapshot = room.snapshot(connection);
     expect(routeSnapshot.game!.phase).toEqual(room.game!.phase);
     expect(parseServerMessage({ type: "snapshot", snapshot: routeSnapshot })).toEqual({ type: "snapshot", snapshot: routeSnapshot });
-    expect(routeSnapshot.boardTargets.edges).toEqual(
+    const hostRouteTargets = room.snapshot().boardTargets!;
+    expect(hostRouteTargets.edges).toEqual(
       [...legalRoadEdges(room.game!, playerId), ...legalShipEdges(room.game!, playerId)],
     );
-    for (const edgeId of routeSnapshot.boardTargets.edges) {
+    for (const edgeId of hostRouteTargets.edges) {
       expect(room.game!.board.edges.find(edge => edge.id === edgeId)!.vertexIds.every(id => nodes.includes(id))).toBe(true);
     }
   });
@@ -895,21 +896,22 @@ describe("Foggy World", () => {
         .every(edge => edge.vertexIds.every(id => !land.vertexIds.includes(id))))!;
     away.building = { playerId, kind: "settlement" };
     room.game!.setupIndex = room.game!.players.length;
-    const targets = room.snapshot().boardTargets;
+    const targets = room.snapshot().boardTargets!;
     expect(targets.vertices.toSorted()).toEqual(land.vertexIds.toSorted());
     expect(targets.tiles).not.toContain(land.id);
     expect(targets.tiles.length).toBeGreaterThan(0);
     const vertexId = targets.vertices.find(id => room.game!.board.vertices.find(vertex => vertex.id === id)!.tileIds.length > 1)!;
     room.performBoard({ type: "place-settlement", vertexId });
     expect(room.game!.phase).toEqual({ type: "setup-road", vertexId });
-    const routeTargets = room.snapshot().boardTargets.edges;
+    const routeTargets = room.snapshot().boardTargets!.edges;
     expect(routeTargets).toEqual(expect.arrayContaining(legalRoadEdges(room.game!, playerId)));
     expect(routeTargets).toEqual(expect.arrayContaining(legalShipEdges(room.game!, playerId)));
     for (const kind of ["road", "ship"] as const) {
       room.selectBuild(kind);
+      const hostKindTargets = room.snapshot().boardTargets!;
+      expect(hostKindTargets.edges).toEqual((kind === "ship" ? legalShipEdges : legalRoadEdges)(room.game!, playerId));
+      expect(hostKindTargets.edges.length).toBeGreaterThan(0);
       const snapshot = room.snapshot(playerId.replace("player-", "phone-"));
-      expect(snapshot.boardTargets.edges).toEqual((kind === "ship" ? legalShipEdges : legalRoadEdges)(room.game!, playerId));
-      expect(snapshot.boardTargets.edges.length).toBeGreaterThan(0);
       expect(parseServerMessage({ type: "snapshot", snapshot })).toEqual({ type: "snapshot", snapshot });
     }
   });
@@ -1389,7 +1391,7 @@ describe("island scoring and multiplayer", () => {
     })!;
     room.performBoard({ type: "place-settlement", vertexId });
     room.selectBuild("ship");
-    const edgeId = room.snapshot().boardTargets.edges.find(id => legalRoadEdges(room.game!, playerId).includes(id))!;
+    const edgeId = room.snapshot().boardTargets!.edges.find(id => legalRoadEdges(room.game!, playerId).includes(id))!;
     expect(() => room.performBoard({ type: "place-road", edgeId })).toThrow("highlighted");
     const connection = playerId.replace("player-", "phone-");
     expect(room.command(connection, {
