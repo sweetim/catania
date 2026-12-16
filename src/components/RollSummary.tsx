@@ -1,9 +1,62 @@
-import type { RollOutcome } from "../rollPresentation";
+import { match } from "ts-pattern";
+import type { RollOutcome, VolcanoStrikeOutcome } from "../rollPresentation";
 import { RESOURCES } from "../game/engine";
+import type { Resource, Resources } from "../game/types";
 import { resourceName } from "../i18n";
 import { useLanguage, useTranslation } from "../localization";
 import { gameplayTranslations } from "../translations/gameplay";
 import { ResourceCard } from "./GameUi";
+import { GoldIcon } from "./Icons";
+
+export function volcanoStrikeMessageKey(outcome: VolcanoStrikeOutcome) {
+  return match(outcome)
+    .with("blessed", () => "Protected by Blessing — no gold on struck corner." as const)
+    .with("spared", () => "Last settlement spared — no gold on struck corner." as const)
+    .with("struck", () => "Struck by lava — no gold produced." as const)
+    .exhaustive();
+}
+
+export function RollRewardList({ gains, gainedResources, goldCount = 0 }: {
+  gains?: Resources | null;
+  gainedResources: readonly Resource[];
+  goldCount?: number;
+}) {
+  const { language } = useLanguage();
+  const translateText = useTranslation(gameplayTranslations);
+  return (
+    <div className="roll-summary-private">
+      <p className="roll-summary-label">{translateText("You received")}</p>
+      <ul className="roll-summary-rewards" aria-label={translateText("Your roll rewards")}>
+        {gains && gainedResources.map(resource => (
+          <li key={resource} aria-label={translateText("{resource} +{count}", { resource: resourceName(language, resource), count: gains[resource] })} title={translateText("You received +{count} {resource}", { count: gains[resource], resource: resourceName(language, resource) })}>
+            <ResourceCard resource={resource} iconClassName="h-4 w-4" className="roll-summary-resource" />
+            <strong aria-hidden="true" className="roll-summary-gain">+{gains[resource]}</strong>
+          </li>
+        ))}
+        {goldCount > 0 && (
+          <li
+            key="gold"
+            aria-label={translateText("Gold +{count}", { count: goldCount })}
+            title={translateText(goldCount === 1 ? "Choose +{count} gold resource" : "Choose +{count} gold resources", { count: goldCount })}
+          >
+            <span
+              aria-hidden="true"
+              className="resource-card roll-summary-resource roll-summary-gold-card relative inline-flex flex-col items-center justify-center rounded-xl p-[3px] shadow-sm"
+            >
+              <span className="flex h-full w-full flex-col items-center justify-center gap-0.5 rounded-lg border border-[#b5831d]/45 px-0.5">
+                <GoldIcon className="h-4 w-4 text-[#7a520d]" />
+                <span className="w-full truncate text-center text-[7px] font-bold uppercase leading-tight tracking-[.12em] text-[#5e430e]">
+                  {translateText("Gold")}
+                </span>
+              </span>
+            </span>
+            <strong aria-hidden="true" className="roll-summary-gain">+{goldCount}</strong>
+          </li>
+        )}
+      </ul>
+    </div>
+  );
+}
 
 export type RollStage = "rolling" | "production" | "received" | "complete";
 
@@ -66,11 +119,14 @@ export function RollSummary({ outcome, stage = "complete", viewerId, seafarers =
       : outcome.totalReceived
         ? translateText(outcome.totalReceived === 1 ? "The island supplied {count} resource card." : "The island supplied {count} resource cards.", { count: outcome.totalReceived })
         : outcome.pendingGold ? translateText("{count} resource choices await gold production.", { count: outcome.pendingGold }) : translateText("No resources produced this roll.");
+  const viewerPendingGold = viewerId ? (outcome?.pendingGoldByPlayer?.[viewerId] ?? 0) : 0;
+  const viewerVolcanoStrike = viewerId ? outcome?.volcanoStrikeOutcomeByPlayer?.[viewerId] : undefined;
   const details = [
     result,
     outcome?.totalReceived && outcome.pendingGold ? translateText("{count} resource choices await gold production.", { count: outcome.pendingGold }) : "",
     outcome?.blockedTileIds.length ? translateText("The robber blocked a matching hex.") : "",
     outcome?.tornadoBlockedTileIds?.length ? translateText("The tornado blocked a matching hex.") : "",
+    viewerVolcanoStrike ? translateText(volcanoStrikeMessageKey(viewerVolcanoStrike)) : "",
     outcome?.shortages.length
       ? translateText("Bank shortage: {resources}. Not all resources could be supplied.", { resources: outcome.shortages.map(resource => resourceName(language, resource)).join(language === "ja" ? "、" : ", ") })
       : "",
@@ -91,18 +147,10 @@ export function RollSummary({ outcome, stage = "complete", viewerId, seafarers =
       >
         <Dice dice={outcome?.dice} rolling={rolling} />
         <div className="roll-summary-content">
-          {received && gains && total !== 7 && gainedResources.length > 0 ? (
-            <div className="roll-summary-private">
-              <p className="roll-summary-label">{translateText("You received")}</p>
-              <ul className="roll-summary-rewards" aria-label={translateText("Your roll rewards")}>
-                {gainedResources.map(resource => (
-                  <li key={resource} aria-label={translateText("{resource} +{count}", { resource: resourceName(language, resource), count: gains[resource] })} title={translateText("You received +{count} {resource}", { count: gains[resource], resource: resourceName(language, resource) })}>
-                    <ResourceCard resource={resource} iconClassName="h-4 w-4" className="roll-summary-resource" />
-                    <strong aria-hidden="true" className="roll-summary-gain">+{gains[resource]}</strong>
-                  </li>
-                ))}
-              </ul>
-            </div>
+          {received && gains && total !== 7 && (gainedResources.length > 0 || viewerPendingGold > 0) ? (
+            <RollRewardList gains={gains} gainedResources={gainedResources} goldCount={viewerPendingGold} />
+          ) : received && gains && total !== 7 && viewerVolcanoStrike ? (
+            <p className="roll-summary-title text-clay">{translateText(volcanoStrikeMessageKey(viewerVolcanoStrike))}</p>
           ) : received && gains && total !== 7 ? (
             <p className="roll-summary-title">{translateText("You received no resources this roll.")}</p>
           ) : !outcome || rolling ? (

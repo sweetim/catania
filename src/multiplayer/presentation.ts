@@ -11,11 +11,14 @@ export type SharedPublicEvent =
   | { id: number; kind: "development"; cardKind: DevelopmentKind; playerName: string; playerColor: string }
   | { id: number; kind: "robbery"; thiefName: string; victimName: string; emptyHand: boolean; playerColor: string }
   | { id: number; kind: "shortage"; resources: Resource[] }
-  | { id: number; kind: "sabotage"; pieceKind: "road" | "ship" | "settlement" | "city"; actorName: string; victimName: string; playerColor: string };
+  | { id: number; kind: "sabotage"; pieceKind: "road" | "ship" | "settlement" | "city"; actorName: string; victimName: string; playerColor: string }
+  | { id: number; kind: "volcano"; affectedNames: string[] };
 
 export type SharedRollProduction = {
   producingTileIds: string[];
   shortages: Resource[];
+  eruptedTileId?: string;
+  eruptedStruckVertexIds?: string[];
 };
 
 export function computeSharedRollProduction(previous: PublicGame, next: PublicGame): SharedRollProduction {
@@ -29,28 +32,40 @@ export function computeSharedRollProduction(previous: PublicGame, next: PublicGa
     paid[resource] = Math.max(0, previous.bank[resource] - next.bank[resource]);
   }
 
+  const newEruption = next.lastEruption && next.lastEruption.id !== previous.lastEruption?.id
+    ? next.lastEruption
+    : null;
+  const eruptedStruckVertexIds = newEruption ? newEruption.strikes.map(strike => strike.vertexId) : [];
+  const eruptedStruckSet = new Set(eruptedStruckVertexIds);
   const { verticesById } = getBoardIndex(next.board as Board);
   const producingTileIds: string[] = [];
   for (const tile of next.board.tiles) {
     if (tile.number !== rolledNumber || tile.id === next.robberTileId || tile.id === next.tornadoTileId) continue;
-    if (!isResource(tile.terrain) && tile.terrain !== "gold") continue;
-    let hasAdjacentBuilding = false;
+    if (!isResource(tile.terrain) && tile.terrain !== "gold" && tile.terrain !== "volcano") continue;
+    let hasProducingBuilding = false;
     for (const vertexId of tile.vertexIds) {
+      if (tile.terrain === "volcano" && newEruption?.tileId === tile.id && eruptedStruckSet.has(vertexId)) continue;
       const vertex = verticesById.get(vertexId);
       if (!vertex?.building) continue;
-      hasAdjacentBuilding = true;
+      hasProducingBuilding = true;
       if (isResource(tile.terrain)) {
         demand[tile.terrain] += vertex.building.kind === "city" ? 2 : 1;
       }
     }
-    if (!hasAdjacentBuilding) continue;
-    if (tile.terrain === "gold" || paid[tile.terrain] > 0) {
+    if (!hasProducingBuilding) continue;
+    if (tile.terrain === "gold" || tile.terrain === "volcano" || paid[tile.terrain] > 0) {
       producingTileIds.push(tile.id);
     }
   }
 
   const shortages = RESOURCES.filter(resource => demand[resource] > paid[resource]);
-  return { producingTileIds, shortages };
+  return {
+    producingTileIds,
+    shortages,
+    ...(newEruption && eruptedStruckVertexIds.length > 0
+      ? { eruptedTileId: newEruption.tileId, eruptedStruckVertexIds }
+      : {}),
+  };
 }
 
 function sameGameMessage(first: GameMessage, second: GameMessage): boolean {
@@ -183,6 +198,22 @@ export function detectSharedPublicEvents(
         playerColor: player.color,
       });
     }
+  }
+
+  if (next.lastEruption && next.lastEruption.id !== previous.lastEruption?.id) {
+    const affectedPlayerIds = new Set<string>();
+    for (const strike of next.lastEruption.strikes) {
+      if (strike.affectedPlayerId && (strike.effect === "destroyed" || strike.effect === "downgraded")) {
+        affectedPlayerIds.add(strike.affectedPlayerId);
+      }
+    }
+    for (const road of next.lastEruption.destroyedRoads) {
+      affectedPlayerIds.add(road.playerId);
+    }
+    const affectedNames = next.players
+      .filter(player => affectedPlayerIds.has(player.id))
+      .map(player => player.name);
+    events.push({ id: allocateId(), kind: "volcano", affectedNames });
   }
 
   for (const entry of newLogEntries(previous, next)) {

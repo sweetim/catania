@@ -181,23 +181,23 @@ describe("Custom World configuration validation", () => {
     state.activePlayerId = playerOne!.id;
     state.phase = { type: "roll" };
 
-    // Roll 3 + 3 = 6; choose index 0 (firstVolcano), 1 strike, corner 0.
+    // Roll 3 + 3 = 6; choose index 0 (firstVolcano), 1 strike, corner 0 -> secondVolcano stays calm and produces 2x gold (4 + 2 = 6).
     const chooseFirstDraws = [2 / 6, 2 / 6, 0 / 2, 0 / 3, 0 / 6];
     let index = 0;
     const afterFirst = applyAction(structuredClone(state), playerOne!.id, { type: "roll" }, () => chooseFirstDraws[index++]!);
     expect(afterFirst.lastEruption?.tileId).toBe(firstVolcano.id);
     expect(afterFirst.board.vertices.find(vertex => vertex.id === firstCorner.id)!.building?.kind).toBe("settlement");
     expect(afterFirst.board.vertices.find(vertex => vertex.id === secondCorner.id)!.building?.kind).toBe("city");
-    expect(afterFirst.phase).toEqual({ type: "actions" });
+    expect(afterFirst.phase).toEqual({ type: "gold", required: { [playerTwo!.id]: 6 } });
 
-    // Roll 3 + 3 = 6; choose index 1 (secondVolcano), 1 strike, corner 0.
+    // Roll 3 + 3 = 6; choose index 1 (secondVolcano), 1 strike, corner 0 -> firstVolcano produces 4 for playerOne and secondVolcano's survivor produces 2 for playerTwo.
     const chooseSecondDraws = [2 / 6, 2 / 6, 1 / 2, 0 / 3, 0 / 6];
     index = 0;
     const afterSecond = applyAction(structuredClone(state), playerOne!.id, { type: "roll" }, () => chooseSecondDraws[index++]!);
     expect(afterSecond.lastEruption?.tileId).toBe(secondVolcano.id);
     expect(afterSecond.board.vertices.find(vertex => vertex.id === firstCorner.id)!.building?.kind).toBe("city");
     expect(afterSecond.board.vertices.find(vertex => vertex.id === secondCorner.id)!.building?.kind).toBe("settlement");
-    expect(afterSecond.phase).toEqual({ type: "gold", required: { [playerTwo!.id]: 1 } });
+    expect(afterSecond.phase).toEqual({ type: "gold", required: { [playerOne!.id]: 4, [playerTwo!.id]: 2 } });
   });
 });
 

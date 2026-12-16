@@ -614,6 +614,15 @@ export function App() {
     () => rollPresentation && rollPresentation.stage !== "rolling" ? rollPresentation.outcome.producingTileIds : EMPTY_STRING_LIST,
     [rollPresentation],
   );
+  const eruptedTileId = rollPresentation && rollPresentation.stage !== "rolling"
+    ? rollPresentation.outcome.eruptedTileId
+    : undefined;
+  const eruptedStruckVertexIds = useMemo(
+    () => rollPresentation && rollPresentation.stage !== "rolling"
+      ? (rollPresentation.outcome.eruptedStruckVertexIds ?? EMPTY_STRING_LIST)
+      : EMPTY_STRING_LIST,
+    [rollPresentation],
+  );
   const rolledNumber = rollPresentation && rollPresentation.stage !== "rolling"
     ? rollPresentation.outcome.dice[0] + rollPresentation.outcome.dice[1] : undefined;
   const receivedResources = resourceReceipt?.playerId === viewerId ? resourceReceipt?.gains : undefined;
@@ -624,6 +633,9 @@ export function App() {
     viewer.id === controllingPlayer?.id ||
     (game?.phase.type === "discard" && (game.phase.required[viewer.id] ?? 0) > 0)
   );
+  const queuedGoldCount = viewer && game?.phase.type === "gold" && getController(game) !== viewer.id
+    ? game.phase.required[viewer.id]
+    : undefined;
   const handTaskOpen = Boolean(viewer && game && (game.trade ||
     (game.phase.type === "gold" && getController(game) === viewer.id) ||
     (game.phase.type === "discard" && (game.phase.required[viewer.id] ?? 0) > 0) ||
@@ -637,7 +649,9 @@ export function App() {
       ? buildMode === "move-ship"
         ? translateText(movingShipId ? "Choose a destination for your ship." : "Choose an open-ended ship, then its destination.")
         : phaseDescription(game, language)
-      : translateText("{name} is playing. You can inspect your hand and the island while you wait.", { name: controllingPlayer?.name ?? "" });
+      : queuedGoldCount !== undefined && controllingPlayer
+        ? translateText("{name} is choosing gold. Your turn to choose {count} next.", { name: controllingPlayer.name, count: queuedGoldCount })
+        : translateText("{name} is playing. You can inspect your hand and the island while you wait.", { name: controllingPlayer?.name ?? "" });
   const canAfford = (cost: ReturnType<typeof emptyResources>) =>
     Boolean(
       viewer &&
@@ -1461,6 +1475,8 @@ export function App() {
                     showBlockedSettlementLocations={showBlockedSettlementLocations}
                     fillBoardWithWater={fillBoardWithWater}
                     producingTileIds={producingTileIds}
+                    suppressedHarvestTileId={eruptedTileId}
+                    suppressedHarvestVertexIds={eruptedStruckVertexIds}
                     rolledNumber={rolledNumber}
                     onChangeTheme={openThemeDialog}
                     fit
@@ -1810,11 +1826,15 @@ export function App() {
                   </div>
                   <TurnInstructions
                     title={instructionTitle}
-                    description={computerPlayer && !rollBusy ? translateText(game.trade
-                      ? "{name} is considering the trade."
-                      : game.phase.type === "discard"
-                        ? "{name} is discarding resources."
-                        : "{name} is playing automatically.", { name: computerPlayer.name }) : instructionDescription}
+                    description={computerPlayer && !rollBusy ? (
+                      queuedGoldCount !== undefined
+                        ? translateText("{name} is choosing gold. Your turn to choose {count} next.", { name: computerPlayer.name, count: queuedGoldCount })
+                        : translateText(game.trade
+                          ? "{name} is considering the trade."
+                          : game.phase.type === "discard"
+                            ? "{name} is discarding resources."
+                            : "{name} is playing automatically.", { name: computerPlayer.name })
+                    ) : instructionDescription}
                     computerActivity={Boolean(computerPlayer)}
                     onCancelKnight={canCancelKnight ? () => perform({ type: "cancel-knight" }) : undefined}
                     onCancelVolcanoGold={canCancelVolcanoGold ? () => perform({ type: "cancel-volcano-gold" }) : undefined}
@@ -1900,7 +1920,7 @@ export function App() {
               <RollSummary seafarers={isSeafarers(game.variant)} outcome={rollPresentation?.outcome} stage={rollPresentation?.stage} />
               <BankSupply resources={game.bank} developmentCards={game.developmentDeck.length} />
             </div>
-            <Board board={game.board} fogRevealHistory={fogRevealHistory} boardMotionHistory={boardMotionHistory} players={game.players} robberTileId={game.robberTileId} pirateTileId={game.pirateTileId} tornadoTileId={game.tornadoTileId} tornadoRemoved={game.tornadoRemoved === true} revealTornadoInFog={game.revealTornadoLocation === true} lastEruption={game.lastEruption ?? null} showBlockedSettlementLocations={showBlockedSettlementLocations} fillBoardWithWater={fillBoardWithWater} producingTileIds={producingTileIds} rolledNumber={rolledNumber} onChangeTheme={openThemeDialog} interactive={false} compact fit victoryTarget={victoryTarget(game.variant)} />
+            <Board board={game.board} fogRevealHistory={fogRevealHistory} boardMotionHistory={boardMotionHistory} players={game.players} robberTileId={game.robberTileId} pirateTileId={game.pirateTileId} tornadoTileId={game.tornadoTileId} tornadoRemoved={game.tornadoRemoved === true} revealTornadoInFog={game.revealTornadoLocation === true} lastEruption={game.lastEruption ?? null} showBlockedSettlementLocations={showBlockedSettlementLocations} fillBoardWithWater={fillBoardWithWater} producingTileIds={producingTileIds} suppressedHarvestTileId={eruptedTileId} suppressedHarvestVertexIds={eruptedStruckVertexIds} rolledNumber={rolledNumber} onChangeTheme={openThemeDialog} interactive={false} compact fit victoryTarget={victoryTarget(game.variant)} />
             {error && <p role="alert" className="mt-4 text-sm text-clay">{errorText}</p>}
           </main>
         )}

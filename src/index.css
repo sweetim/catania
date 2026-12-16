@@ -2786,6 +2786,11 @@
   height: 46px;
 }
 
+.roll-summary-gold-card {
+  border: 1px solid #d2a746;
+  background: linear-gradient(155deg, #fbe8a6, #ecc255);
+}
+
 .roll-summary-resource>span>span {
   letter-spacing: 0;
 }

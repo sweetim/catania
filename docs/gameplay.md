@@ -265,7 +265,8 @@ the mix is complete.
 - **Fog on:** the whole 42-hex map hides under fog and plays exactly like
   Foggy World — fixed per-cell discoveries, cell-first setup, discovery
   rewards, relocating harbors, and no island bonuses — but with your terrain
-  counts instead of the fixed mix.
+  counts instead of the fixed mix (uncovering a fog-hidden volcano grants 2 gold resource choices).
+- **Volcanoes:** volcanoes are off-limits to the robber and tornado. When a volcano's number is rolled, one matching volcano erupts on 1 to 3 random corners (downgrading cities, destroying non-final settlements and connected roads; struck corners yield no gold even if spared or blessed), while surviving corners and any other matching volcanoes on that roll harvest double gold (`2` per settlement, `4` per city).
 - **Sabotage build action:** when enabled, adds **Sabotage** to the build
   options after rolling (cost: 1 of each of the five resources). Like building a
   road, select **Sabotage** and choose an opponent target on the board to either

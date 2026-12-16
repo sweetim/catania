@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { applyAction, createGame, emptyResources, RESOURCES } from "../../src/game/engine";
+import { DEFAULT_CUSTOM_MAP_CONFIG } from "../../src/game/types";
 import type { GameState, Player } from "../../src/game/types";
 import { getRollOutcome, type RollOutcome } from "../../src/rollPresentation";
 
@@ -215,5 +216,68 @@ describe("roll presentation", () => {
     expect(laterOutcome.gains).toEqual(firstOutcome.gains);
     expect(laterOutcome.id).toBe(`8-${firstPlayer}`);
     expect(laterOutcome.id).not.toBe(firstOutcome.id);
+  });
+
+  test("reports volcano production, per-player gold, erupted struck corners, and strike reasons across matching volcanoes", () => {
+    const base = createGame(profiles, () => 0.999999, undefined, "custom-world", 12, {
+      ...DEFAULT_CUSTOM_MAP_CONFIG,
+      wood: 4,
+      volcano: 2,
+    });
+    for (const tile of base.board.tiles) tile.number = null;
+    for (const vertex of base.board.vertices) vertex.building = null;
+    const volcanoes = base.board.tiles.filter(tile => tile.terrain === "volcano");
+    const firstVolcano = volcanoes[0]!;
+    const secondVolcano = volcanoes[1]!;
+    firstVolcano.number = 6;
+    secondVolcano.number = 6;
+    const firstStruckCorner = firstVolcano.vertexIds[0]!;
+    const firstSurvivorCorner = firstVolcano.vertexIds[2]!;
+    const secondCorner = secondVolcano.vertexIds.find(id => !firstVolcano.vertexIds.includes(id))!;
+
+    // Case 1: firstVolcano erupts (striking player-1 city, sparing player-2's surviving settlement -> 2 gold) while secondVolcano yields 4 gold for player-3 city.
+    const splitState = structuredClone(base);
+    splitState.phase = { type: "roll" };
+    splitState.turnNumber = 5;
+    splitState.setupIndex = splitState.setupOrder.length;
+    splitState.board.vertices.find(vertex => vertex.id === firstStruckCorner)!.building = { playerId: firstPlayer, kind: "city" };
+    splitState.board.vertices.find(vertex => vertex.id === firstSurvivorCorner)!.building = { playerId: secondPlayer, kind: "settlement" };
+    splitState.board.vertices.find(vertex => vertex.id === secondCorner)!.building = { playerId: thirdPlayer, kind: "city" };
+    const splitDraws = [2 / 6, 2 / 6, 0 / 2, 0 / 3, 0 / 6];
+    let drawIndex = 0;
+    const afterSplit = applyAction(splitState, firstPlayer, { type: "roll" }, () => splitDraws[drawIndex++]!);
+    const splitOutcome = getRollOutcome(splitState, afterSplit);
+    expect(splitOutcome.producingTileIds.toSorted()).toEqual([firstVolcano.id, secondVolcano.id].toSorted());
+    expect(splitOutcome.pendingGold).toBe(6);
+    expect(splitOutcome.pendingGoldByPlayer).toEqual({ [secondPlayer]: 2, [thirdPlayer]: 4 });
+    expect(splitOutcome.volcanoStrikeOutcomeByPlayer).toEqual({ [firstPlayer]: "struck" });
+    expect(splitOutcome.eruptedTileId).toBe(firstVolcano.id);
+    expect(splitOutcome.eruptedStruckVertexIds).toEqual([firstStruckCorner]);
+
+    // Case 2: erupting volcano has ONLY a struck corner (no other buildings, no second matching volcano) -> excluded from producingTileIds.
+    const struckOnly = structuredClone(base);
+    secondVolcano.number = null;
+    struckOnly.board.tiles.find(tile => tile.id === secondVolcano.id)!.number = null;
+    struckOnly.phase = { type: "roll" };
+    struckOnly.turnNumber = 6;
+    struckOnly.setupIndex = struckOnly.setupOrder.length;
+    struckOnly.board.vertices.find(vertex => vertex.id === firstStruckCorner)!.building = { playerId: firstPlayer, kind: "settlement" };
+
+    // Last settlement spared.
+    drawIndex = 0;
+    const afterSpared = applyAction(structuredClone(struckOnly), firstPlayer, { type: "roll" }, () => [2 / 6, 2 / 6, 0 / 3, 0 / 6][drawIndex++]!);
+    const sparedOutcome = getRollOutcome(struckOnly, afterSpared);
+    expect(sparedOutcome.producingTileIds).toEqual([]);
+    expect(sparedOutcome.pendingGold).toBeUndefined();
+    expect(sparedOutcome.volcanoStrikeOutcomeByPlayer).toEqual({ [firstPlayer]: "spared" });
+
+    // Blessed player protected on struck corner.
+    const blessedState = structuredClone(struckOnly);
+    blessedState.players.find(player => player.id === firstPlayer)!.blessed = true;
+    drawIndex = 0;
+    const afterBlessed = applyAction(blessedState, firstPlayer, { type: "roll" }, () => [2 / 6, 2 / 6, 0 / 3, 0 / 6][drawIndex++]!);
+    const blessedOutcome = getRollOutcome(blessedState, afterBlessed);
+    expect(blessedOutcome.producingTileIds).toEqual([]);
+    expect(blessedOutcome.volcanoStrikeOutcomeByPlayer).toEqual({ [firstPlayer]: "blessed" });
   });
 });
