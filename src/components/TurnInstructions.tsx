@@ -72,7 +72,7 @@ export function getPhaseInstructions({
     }))
     .with({ type: "gold" }, () => ({
       title: translateText("Choose your gold resources"),
-      description: translateText("Choose your gold resources"),
+      description: translateText("Pick any available resource cards from the bank."),
     }))
     .with({ type: "robber" }, () => ({
       title: translateText(isSeafarers(variant) ? "Move the robber or pirate." : pendingKnight ? "Move the robber." : "The robber is on the move."),

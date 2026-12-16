@@ -29,9 +29,9 @@ assets are local.
   Four Islands rewards settling beyond your starting islands; Fog Islands adds hidden
   terrain and discovery resources; the fog worlds hide the entire map under fog;
   Volcano Islands adds erupting volcanoes (off-limits to the robber) that strike 1 to 3
-  random corners—damaging buildings and destroying connected roads—while granting gold
-  to surviving neighbors; and Custom World lets you
-  set every terrain count yourself (including volcanoes), with optional whole-map fog,
+  random corners—damaging buildings and destroying connected roads—while granting double gold
+  (2 per settlement, 4 per city) to surviving neighbors; and Custom World lets you
+  set every terrain count yourself (including volcanoes, which grant 2 gold choices on fog discovery and harvest gold on non-erupting matching hexes), with optional whole-map fog,
   Sabotage, and a tornado that walks one hex on every 7. Victory targets are 13 for New Shores and 12 for the other scenarios.
   When a fog game is won, the whole map is revealed so everyone can view the full island.
 - Six board themes, responsive layouts, and keyboard-accessible placement controls.

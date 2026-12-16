@@ -1,10 +1,9 @@
 import { memo, useEffect, useRef, useState } from "react";
-import { ResourceCard } from "../components/GameUi";
-import { Dice } from "../components/RollSummary";
+import { Dice, RollRewardList, volcanoStrikeMessageKey } from "../components/RollSummary";
 import { RESOURCES } from "../game/engine";
 import type { Resources } from "../game/types";
-import { resourceName } from "../i18n";
-import { useLanguage, useTranslation } from "../localization";
+import { useTranslation } from "../localization";
+import type { VolcanoStrikeOutcome } from "../rollPresentation";
 import { multiplayerUiTranslations } from "../translations/multiplayer-ui";
 import type { PublicGame } from "./types";
 
@@ -60,12 +59,13 @@ export const SharedBoardDice = memo(function SharedBoardDice({ game }: { game: P
   );
 });
 
-export const MultiplayerDice = memo(function MultiplayerDice({ game, gains, rollSettled = false }: {
+export const MultiplayerDice = memo(function MultiplayerDice({ game, gains, goldCount = 0, volcanoStrike, rollSettled = false }: {
   game: PublicGame;
   gains?: Resources | null;
+  goldCount?: number;
+  volcanoStrike?: VolcanoStrikeOutcome;
   rollSettled?: boolean;
 }) {
-  const { language } = useLanguage();
   const translateText = useTranslation(multiplayerUiTranslations);
   const dice = game.dice;
   const rollIdentity = dice ? `${game.gameId}:${game.turnNumber}:${game.activePlayerId}:${dice[0]}:${dice[1]}` : null;
@@ -89,22 +89,17 @@ export const MultiplayerDice = memo(function MultiplayerDice({ game, gains, roll
       >
         <Dice key={rollIdentity} dice={dice} rolling={rolling} />
         <div className="roll-summary-content">
-          {!rolling && gainedResources.length > 0 && gains ? (
-            <div className="roll-summary-private">
-              <p className="roll-summary-label">{translateText("You received")}</p>
-              <ul className="roll-summary-rewards" aria-label={translateText("Your roll rewards")}>
-                {gainedResources.map(resource => (
-                  <li key={resource} aria-label={translateText("{resource} +{count}", { resource: resourceName(language, resource), count: gains[resource] })} title={translateText("You received +{count} {resource}", { count: gains[resource], resource: resourceName(language, resource) })}>
-                    <ResourceCard resource={resource} compact iconClassName="h-4 w-4" className="roll-summary-resource" />
-                    <strong aria-hidden="true" className="roll-summary-gain">+{gains[resource]}</strong>
-                  </li>
-                ))}
-              </ul>
-            </div>
+          {!rolling && (gainedResources.length > 0 || goldCount > 0) ? (
+            <RollRewardList gains={gains} gainedResources={gainedResources} goldCount={goldCount} />
           ) : sevenRolled ? (
             <>
               <p className="roll-summary-label">{translateText("{name} rolled {result}", { name: playerName, result })}</p>
               <p className="roll-summary-title text-clay">{translateText("Robber activates!")}</p>
+            </>
+          ) : !rolling && dice && rollSettled && total !== 7 && volcanoStrike ? (
+            <>
+              <p className="roll-summary-label">{translateText("{name} rolled {result}", { name: playerName, result })}</p>
+              <p className="roll-summary-title text-clay">{translateText(volcanoStrikeMessageKey(volcanoStrike))}</p>
             </>
           ) : !rolling && dice && rollSettled && total !== 7 ? (
             <>

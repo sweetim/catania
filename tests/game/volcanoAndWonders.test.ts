@@ -100,7 +100,7 @@ describe("Volcano Islands", () => {
     });
     expect(rolled.board.vertices.find(vertex => vertex.id === struckVertex.id)!.building)
       .toEqual({ playerId: playerOne.id, kind: "settlement" });
-    expect(rolled.phase).toEqual({ type: "gold", required: { [playerTwo.id]: 2 } });
+    expect(rolled.phase).toEqual({ type: "gold", required: { [playerTwo.id]: 4 } });
 
     // Multi-strike eruption (max = 6 / 2 = 3 corners): strikes indices 0, 1, 2 -> destroys connected roads, spares ships, and leaves surviving corners with gold.
     const multiStrikeState = structuredClone(state);
@@ -138,8 +138,8 @@ describe("Volcano Islands", () => {
       playerId: playerThree.id,
       kind: "ship",
     });
-    // Untouched corner still harvests gold.
-    expect(multiRolled.phase).toEqual({ type: "gold", required: { [playerThree.id]: 1 } });
+    // Untouched corner still harvests 2x volcano gold.
+    expect(multiRolled.phase).toEqual({ type: "gold", required: { [playerThree.id]: 2 } });
     // Road destruction logs appear and harmless message does not.
     expect(multiRolled.log.some(entry => entry.key === "Volcano eruption destroys {victim}'s road.")).toBe(true);
     expect(multiRolled.log.some(entry => entry.key === "A volcano erupts harmlessly.")).toBe(false);
@@ -449,5 +449,99 @@ describe("Custom World Volcanoes", () => {
     snap.game!.canCancelVolcanoGold = true;
     snap.game!.phase = { type: "volcano-gold", returnPhase: "actions" };
     expect(parseServerMessage({ type: "snapshot", snapshot: snap })).toEqual({ type: "snapshot", snapshot: snap });
+
+    const highGoldSnap = structuredClone(snap);
+    highGoldSnap.game!.phase = { type: "gold", required: { "player-1": 60 } };
+    expect(parseServerMessage({ type: "snapshot", snapshot: highGoldSnap })).toEqual({ type: "snapshot", snapshot: highGoldSnap });
+
+    const overGoldSnap = structuredClone(snap);
+    overGoldSnap.game!.phase = { type: "gold", required: { "player-1": 96 } };
+    expect(() => parseServerMessage({ type: "snapshot", snapshot: overGoldSnap })).toThrow();
+
+    const overDiscardSnap = structuredClone(snap);
+    overDiscardSnap.game!.phase = { type: "discard", required: { "player-1": 48 } };
+    expect(() => parseServerMessage({ type: "snapshot", snapshot: overDiscardSnap })).toThrow();
+  });
+
+  test("fog discovery of a volcano grants 2 gold choices during setup and exploration while gold hexes grant 1", () => {
+    const foggyConfig: CustomMapConfig = {
+      ...DEFAULT_CUSTOM_MAP_CONFIG,
+      wood: 5,
+      wool: 5,
+      grain: 5,
+      gold: 1,
+      volcano: 1,
+      sea: 16,
+      fog: true,
+    };
+    let state = createGame(profiles, randomFromSeed(29), undefined, "custom-world", 12, foggyConfig);
+    const playerId = state.activePlayerId;
+    const firstTile = state.board.tiles.find(tile => tile.terrain === "fog")!;
+    const neighborEdge = state.board.edges.find(edge =>
+      firstTile.vertexIds.includes(edge.vertexIds[0]!) &&
+      firstTile.vertexIds.includes(edge.vertexIds[1]!),
+    )!;
+    const adjacentFogTile = state.board.tiles.find(tile =>
+      tile.id !== firstTile.id &&
+      tile.terrain === "fog" &&
+      neighborEdge.vertexIds.every(vertexId => tile.vertexIds.includes(vertexId)),
+    )!;
+    const remoteFogTile = state.board.tiles.find(tile =>
+      tile.id !== firstTile.id &&
+      tile.id !== adjacentFogTile.id &&
+      tile.terrain === "fog" &&
+      firstTile.vertexIds.every(vertexId => !tile.vertexIds.includes(vertexId)),
+    )!;
+    state.board.fogDiscoveriesByTileId![firstTile.id] = { terrain: "volcano", number: 6 };
+    state.board.fogDiscoveriesByTileId![adjacentFogTile.id] = { terrain: "gold", number: 5 };
+    state.board.fogDiscoveriesByTileId![remoteFogTile.id] = { terrain: "volcano", number: 8 };
+
+    // Setup reveal of a fog-hidden volcano grants 2 gold choices before placing the settlement.
+    state = applyAction(state, playerId, { type: "reveal-tile", tileId: firstTile.id });
+    expect(state.phase).toEqual({
+      type: "gold",
+      required: { [playerId]: 2 },
+      resumePhase: { type: "setup-settlement", tileId: firstTile.id },
+      resumePlayerId: playerId,
+    });
+    state = applyAction(state, playerId, {
+      type: "choose-gold",
+      resources: { wood: 1, brick: 1, wool: 0, grain: 0, ore: 0 },
+    });
+    expect(state.phase).toEqual({ type: "setup-settlement", tileId: firstTile.id });
+
+    // Building a setup road touching a fog-hidden gold hex still grants 1 gold choice.
+    const vertexId = neighborEdge.vertexIds[0]!;
+    state = applyAction(state, playerId, { type: "place-settlement", vertexId });
+    state = applyAction(state, playerId, { type: "place-road", edgeId: neighborEdge.id });
+    expect(state.phase).toMatchObject({
+      type: "gold",
+      required: { [playerId]: 1 },
+    });
+
+    // Mid-game road exploration touching a fog-hidden volcano also grants 2 gold choices.
+    const secondPlayer = state.players.find(player => player.id !== playerId)!;
+    const remoteEdge = state.board.edges.find(edge =>
+      remoteFogTile.vertexIds.includes(edge.vertexIds[0]!) &&
+      !edge.vertexIds.every(id => remoteFogTile.vertexIds.includes(id)) &&
+      state.board.tiles.some(tile => tile.id !== remoteFogTile.id && edge.vertexIds.every(id => tile.vertexIds.includes(id))),
+    )!;
+    const revealedAnchorTile = state.board.tiles.find(tile =>
+      tile.id !== remoteFogTile.id && remoteEdge.vertexIds.every(id => tile.vertexIds.includes(id)),
+    )!;
+    revealedAnchorTile.terrain = "wood";
+    revealedAnchorTile.number = 4;
+    const anchorVertex = state.board.vertices.find(vertex => vertex.id === remoteEdge.vertexIds[0]!)!;
+    anchorVertex.building = { playerId: secondPlayer.id, kind: "settlement" };
+    secondPlayer.resources = { wood: 1, brick: 1, wool: 0, grain: 0, ore: 0 };
+    state.activePlayerId = secondPlayer.id;
+    state.phase = { type: "actions" };
+    state = applyAction(state, secondPlayer.id, { type: "place-road", edgeId: remoteEdge.id });
+    expect(state.phase).toEqual({
+      type: "gold",
+      required: { [secondPlayer.id]: 2 },
+      resumePhase: { type: "actions" },
+      resumePlayerId: secondPlayer.id,
+    });
   });
 });

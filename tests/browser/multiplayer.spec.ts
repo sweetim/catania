@@ -5039,3 +5039,182 @@ test("WebRTC gameplay uses compact incremental deltas without board payloads and
   await expect(alex.getByLabel("Your hand and actions", { exact: true })).toBeVisible();
   expect((await latestSnapshot(alex)).version).toBeGreaterThanOrEqual(snapshotBeforeGap.version);
 });
+
+test("multiplayer shared board and phone show volcano +2 gold harvest, eruption toast, and gold selection", { tag: "@desktop-only" }, async ({ multiplayer }) => {
+  const host = await multiplayer.newPage("Host");
+  await host.emulateMedia({ reducedMotion: "no-preference" });
+  await host.goto("/?multiplayer=1");
+  await host.getByRole("button", { name: "Game version", exact: true }).click();
+  await host.getByRole("option", { name: "Volcano Islands" }).click();
+  const mapCodeInput = host.getByRole("textbox", { name: "Map code", exact: true });
+  await mapCodeInput.fill("23456789");
+  await mapCodeInput.press("Enter");
+  await expect(host.locator(".volcano-artwork")).toHaveCount(3);
+
+  const invitation = await host.getByLabel("Game invitation", { exact: true }).inputValue();
+  const alex = await multiplayer.newPage("Alex", true);
+  await requestSeat(alex, invitation, "Alex");
+  await host.getByRole("button", { name: "Admit Alex", exact: true }).click();
+  await host.getByRole("button", { name: "Add computer", exact: true }).click();
+  await host.getByRole("button", { name: "Add computer", exact: true }).click();
+  await host.getByRole("button", { name: "Start game", exact: true }).click();
+
+  await expect(alex.getByTestId("game-phase")).toBeVisible();
+  const board = createBoard(seededRandom("23456789"), "volcano-islands");
+  const mainVolcano = board.tiles.find(tile => tile.terrain === "volcano" && tile.islandId === "main")!;
+  const volcanoNumber = mainVolcano.number!;
+  const matchingVolcanoes = board.tiles.filter(tile => tile.terrain === "volcano" && tile.number === volcanoNumber);
+  const mainVolcanoIndex = matchingVolcanoes.findIndex(tile => tile.id === mainVolcano.id);
+  const volcanoSelectionDraw = matchingVolcanoes.length > 1 ? [(mainVolcanoIndex + 0.5) / matchingVolcanoes.length] : [];
+  const volcanoDice: [number, number] = volcanoNumber <= 7 ? [1, volcanoNumber - 1] : [volcanoNumber - 6, 6];
+  const tilesById = new Map(board.tiles.map(tile => [tile.id, tile]));
+  const verticesById = new Map(board.vertices.map(vertex => [vertex.id, vertex]));
+  let alexVolcanoCorner = "";
+
+  for (let placement = 0; placement < 2; placement++) {
+    await expectPhase([host, alex], "setup-settlement", "Alex");
+    const legalButtons = host.locator('[role="button"][aria-label^="Place settlement at "]');
+    await legalButtons.first().waitFor();
+    const legalLabels = await legalButtons.evaluateAll(
+      elements => elements.map(element => element.getAttribute("aria-label") ?? ""),
+    );
+    const legalVertices = legalLabels.map(label => label.replace("Place settlement at ", ""));
+    const chosenVertex = placement === 0
+      ? (mainVolcano.vertexIds.find(id =>
+          legalVertices.includes(id) &&
+          verticesById.get(id)!.tileIds.every(tileId => tileId === mainVolcano.id || tilesById.get(tileId)!.number !== volcanoNumber),
+        ) ?? mainVolcano.vertexIds.find(id => legalVertices.includes(id)) ?? legalVertices[0]!)
+      : (legalVertices.find(id => !mainVolcano.vertexIds.includes(id)) ?? legalVertices[0]!);
+    if (placement === 0) alexVolcanoCorner = chosenVertex;
+    await host.getByRole("button", { name: `Place settlement at ${chosenVertex}`, exact: true }).click();
+    await host.getByRole("button", { name: "Confirm placement", exact: true }).click();
+    await expectPhase([host, alex], "setup-road", "Alex");
+    await host.getByRole("button", { name: /^Build (road|ship) at / }).first().click();
+    await host.getByRole("button", { name: "Confirm placement", exact: true }).click();
+  }
+
+  const tradeRequest = alex.getByRole("dialog", { name: "Trade request", exact: true });
+  await alex.addLocatorHandler(tradeRequest, async dialog => {
+    await dialog.getByRole("button", { name: "Decline", exact: true }).click();
+  });
+  await expect(alex.getByRole("button", { name: "Roll the dice", exact: true })).toBeEnabled({ timeout: 20_000 });
+  await alex.removeLocatorHandler(tradeRequest);
+
+  const boardLabels = await host.locator(".board-surface [aria-label]").evaluateAll(
+    elements => elements.map(element => element.getAttribute("aria-label") ?? ""),
+  );
+  const hasPieceAt = (locationId: string) => boardLabels.some(label => label.includes("'s ") && label.endsWith(` at ${locationId}`));
+  const harmlessIndex = mainVolcano.vertexIds.findIndex(vertexId =>
+    vertexId !== alexVolcanoCorner &&
+    !hasPieceAt(vertexId) &&
+    verticesById.get(vertexId)!.edgeIds.every(edgeId => !hasPieceAt(edgeId)),
+  );
+  const emptyCornerIndex = harmlessIndex >= 0
+    ? harmlessIndex
+    : mainVolcano.vertexIds.findIndex(vertexId => vertexId !== alexVolcanoCorner && !hasPieceAt(vertexId));
+
+  // Force the host roll to match mainVolcano and strike an empty corner so Alex harvests +2 gold.
+  await host.evaluate(values => {
+    let index = 0;
+    Object.defineProperty(crypto, "getRandomValues", {
+      configurable: true,
+      value: (target: Uint32Array) => {
+        for (let position = 0; position < target.length; position++) {
+          const fraction = values[index++] ?? 0;
+          target[position] = Math.floor(fraction * 0x100000000);
+        }
+        return target;
+      },
+    });
+  }, [(volcanoDice[0] - 0.5) / 6, (volcanoDice[1] - 0.5) / 6, ...volcanoSelectionDraw, 0 / 3, (emptyCornerIndex + 0.5) / mainVolcano.vertexIds.length]);
+
+  await alex.getByRole("button", { name: "Roll the dice", exact: true }).click();
+  await expectPhase([host, alex], "gold", "Alex");
+
+  await expect(host.locator(".board-harvest-chip", { hasText: "+2" }).first()).toBeVisible();
+  await expect(host.getByRole("status", { name: "Table announcement", exact: true })).toContainText("Volcano erupted harmlessly");
+  await expect(host.getByRole("status", { name: "Table phase", exact: true })).toContainText("Choosing gold: Alex (2)");
+
+  const choices = alex.getByRole("dialog", { name: "Choose 2 gold resources", exact: true });
+  await expect(choices).toBeVisible();
+  await choices.getByRole("button", { name: "Close dialog", exact: true }).click();
+  const phoneRoll = alex.getByRole("region", { name: "Roll result", exact: true });
+  await expect(phoneRoll.getByRole("listitem", { name: "Gold +2", exact: true })).toBeVisible();
+  await alex.getByRole("button", { name: "Choose gold (2)", exact: true }).click();
+  await expect(choices).toBeVisible();
+  await choices.getByRole("button", { name: "Add Wood", exact: true }).click();
+  await choices.getByRole("button", { name: "Add Ore", exact: true }).click();
+  await choices.getByRole("button", { name: "Collect 2 resources", exact: true }).click();
+  await expectPhase([host, alex], "actions", "Alex");
+});
+
+test("multiplayer phone dice tray shows gold and lava-struck reasons across EN/JA and 320px", { tag: "@desktop-only" }, async ({ multiplayer }) => {
+  const { phone, snapshot, present } = await privateDialogFixture(multiplayer);
+  const game = snapshot.game!;
+  const player = snapshot.privatePlayer!;
+
+  // 1. Gold reward chip on phone MultiplayerDice without false "No resources received."
+  game.phase = { type: "roll" };
+  game.dice = null;
+  await present();
+
+  game.dice = [3, 3];
+  game.phase = { type: "gold", required: { [player.id]: 4 } };
+  await present();
+
+  await phone.getByRole("dialog", { name: "Choose 4 gold resources", exact: true }).getByRole("button", { name: "Close dialog", exact: true }).click();
+  const phoneRoll = phone.getByRole("region", { name: "Roll result", exact: true });
+  await expect(phoneRoll.getByRole("listitem", { name: "Gold +4", exact: true })).toBeVisible();
+  await expect(phoneRoll.getByText("No resources received.", { exact: true })).toHaveCount(0);
+  await privateScreenFits(phone);
+
+  // 2. Struck by lava on 0-gold roll shows specific strike text in EN and JA.
+  game.phase = { type: "roll" };
+  game.dice = null;
+  game.turnNumber = 6;
+  await present();
+
+  game.dice = [3, 3];
+  game.phase = { type: "actions" };
+  game.lastEruption = {
+    id: 1,
+    tileId: "tile-0",
+    turnNumber: 6,
+    strikes: [{ vertexId: "vertex-0", affectedPlayerId: player.id, effect: "destroyed" }],
+    destroyedRoads: [],
+  };
+  await present();
+
+  await expect(phoneRoll.getByText("Struck by lava — no gold produced.", { exact: true })).toBeVisible();
+  await expect(phoneRoll.getByText("No resources received.", { exact: true })).toHaveCount(0);
+  await privateScreenFits(phone);
+
+  await selectMenuLanguage(phone, "en", "ja");
+  const jaPhoneRoll = phone.getByRole("region", { name: "サイコロの結果", exact: true });
+  await expect(jaPhoneRoll.getByText("溶岩が直撃したため、金は産出されませんでした。", { exact: true })).toBeVisible();
+  await noHorizontalOverflow(phone);
+  await expect.poll(() => phone.evaluate(() => Math.max(document.documentElement.scrollHeight, document.body.scrollHeight)))
+    .toBeLessThanOrEqual(phone.viewportSize()!.height);
+
+  // 3. Protected by Blessing on 0-gold roll.
+  await selectMenuLanguage(phone, "ja", "en");
+  player.blessed = true;
+  game.phase = { type: "roll" };
+  game.dice = null;
+  game.turnNumber = 7;
+  await present();
+
+  game.dice = [3, 3];
+  game.phase = { type: "actions" };
+  game.lastEruption = {
+    id: 2,
+    tileId: "tile-0",
+    turnNumber: 7,
+    strikes: [{ vertexId: "vertex-0", affectedPlayerId: player.id, effect: "spared" }],
+    destroyedRoads: [],
+  };
+  await present();
+
+  await expect(phoneRoll.getByText("Protected by Blessing — no gold on struck corner.", { exact: true })).toBeVisible();
+  await privateScreenFits(phone);
+});

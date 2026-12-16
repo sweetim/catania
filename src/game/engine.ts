@@ -994,6 +994,15 @@ function produce(state: GameState, number: number, random: () => number): Record
   const index = getBoardIndex(state.board);
   const claims = Object.fromEntries(state.players.map(player => [player.id, emptyResources()]));
   const gold: Record<string, number> = {};
+  const collectVolcanoGold = (vertexIds: readonly string[], excludedVertexIds?: ReadonlySet<string>): void => {
+    for (const vertexId of vertexIds) {
+      if (excludedVertexIds?.has(vertexId)) continue;
+      const building = index.verticesById.get(vertexId)!.building;
+      if (building) {
+        gold[building.playerId] = (gold[building.playerId] ?? 0) + (building.kind === "city" ? 4 : 2);
+      }
+    }
+  };
   const matchingVolcanoes = state.board.tiles.filter(tile =>
     tile.terrain === "volcano" &&
     tile.id !== state.robberTileId &&
@@ -1008,7 +1017,10 @@ function produce(state: GameState, number: number, random: () => number): Record
   for (const tile of state.board.tiles) {
     if (tile.id === state.robberTileId || tile.id === state.tornadoTileId || tile.number !== number) continue;
     if (tile.terrain === "volcano") {
-      if (tile.id !== activeVolcanoId) continue;
+      if (tile.id !== activeVolcanoId) {
+        collectVolcanoGold(tile.vertexIds);
+        continue;
+      }
       const maximumStrikes = Math.max(1, Math.floor(tile.vertexIds.length / 2));
       const strikeCount = 1 + randomInteger(maximumStrikes, random);
       const remainingVertexIds = [...tile.vertexIds];
@@ -1083,13 +1095,7 @@ function produce(state: GameState, number: number, random: () => number): Record
         strikes,
         destroyedRoads,
       };
-      for (const vertexId of tile.vertexIds) {
-        if (struckVertexSet.has(vertexId)) continue;
-        const building = index.verticesById.get(vertexId)!.building;
-        if (building) {
-          gold[building.playerId] = (gold[building.playerId] ?? 0) + (building.kind === "city" ? 2 : 1);
-        }
-      }
+      collectVolcanoGold(tile.vertexIds, struckVertexSet);
       continue;
     }
     if (!isResource(tile.terrain) && tile.terrain !== "gold") continue;
@@ -1144,7 +1150,8 @@ function discoverFogTiles(state: GameState, player: Player, tiles: Tile[]): numb
   let gold = 0;
   for (const tile of tiles) {
     const discovered = discoverFromFog(state, player, tile);
-    if (discovered === "gold" || discovered === "volcano") gold++;
+    if (discovered === "gold") gold += 1;
+    else if (discovered === "volcano") gold += 2;
     state.log.push({ key: "{player} explores a fog hex.", parameters: { player: player.name } });
   }
   return gold;
