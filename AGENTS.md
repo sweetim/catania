@@ -97,6 +97,12 @@ work") require constant clarification.
 - Multiple agents work on this workspace concurrently. For every Playwright run,
   always isolate ports, output directories, and worker count:
   `PLAYWRIGHT_PORT=<p1> PLAYWRIGHT_SIGNALING_PORT=<p2> PLAYWRIGHT_HTML_OUTPUT_DIR=playwright-report/<run> mise exec -- bun run test:browser --output=test-results/<run> --workers=4 <spec-or-grep>`
+- When creating a git worktree—or starting work in a newly created worktree—always
+  pull the latest `master` first (`git fetch origin master`, and fast-forward
+  local `master` via `git pull --ff-only origin master` in the main checkout
+  when it is clean) and base or sync the worktree branch onto `origin/master`
+  (`git worktree add -b <branch> <path> origin/master`, or rebase/fast-forward
+  an existing clean worktree branch onto `origin/master`) before making changes.
 - This workspace runs over Remote SSH, where arbitrary `127.0.0.1:<port>` or
   `localhost:<port>` dev servers are not reachable from VS Code's integrated
   browser (`openBrowserPage`). Verify UI changes via Playwright browser tests
