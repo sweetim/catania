@@ -1,43 +1,112 @@
 # Catania
 
-A Catan-style game with Original and Seafarers modes, single-device play for 1-4 humans (AI fills a 3-4
-player table), or a shared board with private human phones and computer opponents
-at a 3-4 player table.
-Built with Bun, React 19, TypeScript, and Tailwind CSS v4. All illustrations and
-assets are local.
+A free, open-source Catan-style tabletop game built with Bun, React 19,
+TypeScript, and Tailwind CSS v4. Play offline solo against AI, pass-and-play
+on one device, or turn any TV, tablet, or laptop into a shared board with
+private phone hands over peer-to-peer WebRTC—with zero accounts, zero paywalls,
+and no game backend. All illustrations and assets are local.
 
-![Catania gameplay screenshot](docs/screenshot.png)
+![Catania gameplay showing volcano eruption, tornado destruction, and blessed settlements](docs/gameplay.gif)
 
-## Features
+## What Makes Catania Different
 
-- Solo AI opponents or human pass-and-play on one device.
-- Shared-board multiplayer with QR invitations, private phone hands, and optional computer opponents.
-  Join by scanning the invitation with the phone's camera or the home page's in-app
-  scanner (in-app scanning needs HTTPS). The host can reset the game or return
-  everyone to the lobby with the same island and players at any time, and show the
-  invitation again mid-game so a lost phone can rejoin its disconnected seat.
-- Named per-device player profiles (created, selected, or renamed when entering):
-  lifetime games, wins, and points, prefilled seat names, and the winner's
-  history shown on the shared board when a game ends.
-- Every island has a map code; enter it to replay the exact same island later.
-- Base-game rules, trading, development cards, Longest Road, and Largest Army.
-- Choose **Original** (default), **Seafarers** (Heading for New Shores),
-  **Four Islands**, **Fog Islands**, **Foggy World**, **Mystery World**,
-  **Volcano Islands**, or **Custom World** before starting,
-  locally or in the host lobby.
-  Seafarers scenarios include ships and movement, the pirate, and computer opponents.
-  Four Islands rewards settling beyond your starting islands; Fog Islands adds hidden
-  terrain and discovery resources; the fog worlds hide the entire map under fog;
-  Volcano Islands adds erupting volcanoes (off-limits to the robber) that strike 1 to 3
-  random corners—damaging buildings and destroying connected roads—while granting double gold
-  (2 per settlement, 4 per city) to surviving neighbors; and Custom World lets you
-  set every terrain count yourself (including volcanoes, which grant 2 gold choices on fog discovery and harvest gold on non-erupting matching hexes), with optional whole-map fog,
-  Sabotage, and a tornado that walks one hex on every 7. Victory targets are 13 for New Shores and 12 for the other scenarios.
-  When a fog game is won, the whole map is revealed so everyone can view the full island.
-- Six board themes, responsive layouts, and keyboard-accessible placement controls.
-- Installable as a progressive web app: add Catania to a home screen and launch it
-  offline; single-device play keeps working without a network.
-- English and Japanese interfaces, including help, accessible controls, activity, and errors.
+### Living-Room Shared Board + Private Phones (Zero Backend)
+
+- **True tabletop multiplayer:** Host the shared board on a big screen while
+  3–4 players scan a QR code (phone camera or in-app scanner; in-app scanning
+  needs HTTPS) to hold private hands, hidden victory points, trades, and theft
+  notices on their own phones.
+- **No accounts, servers, or databases:** Direct encrypted WebRTC data channels
+  (PeerJS Cloud signaling + Google STUN) push compact state deltas with
+  automatic resync. The host can fill open seats with AI, adjust the victory
+  target from **3 to 13 VP**, reset the game, return everyone to the lobby with
+  the same island and roster, or reopen the QR code mid-game so a lost or
+  disconnected phone can reclaim its seat.
+- **Live table awareness:** Shared boards display a live **2–12 dice-roll
+  histogram**, turn-by-turn activity pills, award callouts, and private
+  robbery, sabotage, and trade receipts that never leak stolen cards publicly.
+- **Offline single-device, PWA, and native mobile apps:** Play solo vs. AI or
+  pass-and-play without a network, install Catania as an offline progressive web
+  app, or build the bundled Expo iOS & Android app ([`mobile/`](mobile/)) with
+  native haptics, camera QR scanning, and Universal/App Links.
+
+### Dynamic Disasters, Sabotage & Tactical Counterplay
+
+- **Erupting Volcanoes** (*Volcano Islands* & *Custom World*): Volcano hexes
+  are off-limits to the robber and tornado. Rolling a volcano's number erupts
+  one matching volcano, launching curved lava streams at 1–3 random corners—destroying
+  settlements (sparing a player's last building) and connected roads while
+  downgrading cities (struck corners yield no gold even if spared or blessed)—while
+  surviving corners and any other matching volcanoes on that roll harvest
+  **double gold** (`2` per settlement, `4` per city). Uncovering a fog-hidden
+  volcano grants **2 gold choices**.
+- **Roaming Tornado** (*Custom World*): Spawns on a random resource or gold hex
+  and walks one hex on every rolled `7` (avoiding volcanoes, the robber, and the
+  pirate, and prioritizing unexplored tiles). It blocks production, building,
+  city upgrades, and ship movement on its hex, downgrades cities, and shatters
+  settlements, roads, and ships into spiraling debris while sparing a player's
+  last building. Under fog, keep it hidden or turn on **Reveal tornado
+  location** to track it without exposing the terrain underneath.
+- **Expanded Disaster Development Deck:** Disaster scenarios add new tactical
+  cards beyond the base 25-card deck:
+  - **Blessing** (2 cards): Grants permanent immunity against volcano eruptions
+    and tornadoes for the rest of the game (opponent Sabotage still applies),
+    wrapping your settlements and cities in luminous crystal sanctuary domes
+    with winged-star finials and a gold seat badge.
+  - **Calm the storm** (1 card when tornado is enabled): Permanently banishes
+    the tornado from the board.
+  - **Golden alchemy** (1 card per volcano hex): Permanently transforms any
+    revealed volcano into a gold hex while preserving its number token.
+- **Comeback & Aggression Awards:** Suffering 3+ disaster losses claims
+  **Disaster Survivor (+3 VP)** (spared last settlements and blessed pieces do
+  not count). With **Sabotage** enabled in Custom World, pay 1 of each resource
+  after rolling to destroy an opponent road, ship, or non-last settlement—or
+  downgrade a city—with animated destruction; 3+ sabotages claim **Master
+  Saboteur (+2 VP)**.
+
+### 8 Playable Scenarios & Full 42-Hex Custom World Designer
+
+- Choose **Original** (10 VP), **Seafarers** (*Heading for New Shores*, 13 VP),
+  **Four Islands** (12 VP), **Fog Islands** (12 VP), **Foggy World** (12 VP),
+  **Mystery World** (12 VP), **Volcano Islands** (12 VP), or **Custom World**
+  (12 VP). Seafarers scenarios include ships and once-per-turn ship movement,
+  the pirate, gold fields, island bonuses, and full-map reveal on victory in fog
+  games.
+- **Foggy World & Mystery World** hide all 42 tiles under fog with cell-first
+  setup, fixed per-cell discoveries, and nine harbors that dynamically appear on
+  revealed coastlines (Mystery World also randomizes terrain counts each map).
+- **Custom World** gives you steppers for all 9 terrain types (wood, brick, wool,
+  grain, ore, gold, volcano, desert, and sea) plus **Fog**, **Sabotage**,
+  **Tornado**, and **Reveal tornado location** toggles—producing either one
+  connected island or a fully fogged world.
+- **Shareable Map Codes & Replayable Profiles:** Every board generates an
+  8-character **map code** (and Custom World deep-link URL) to replay the exact
+  island later. Local per-device player profiles track lifetime games, wins,
+  points, and **Game history** with one-click **Replay map**, displaying the
+  winner's totals on the shared board when a game ends.
+
+### Auction Trading, Offline AI & Tabletop Polish
+
+- **Request-first trading:** Beyond classic **Exact offer** and **Bank & ports**
+  trades (with live affordability previews), **Request cards** lets you ask for
+  what you need and compare competing `You give / You receive` quotes from
+  humans and computers side by side.
+- **Zero-cloud heuristic AI:** Local computer opponents play every scenario—
+  including Seafarers ships, blind fog exploration (never peeking at hidden
+  tiles), gold picks, robber/pirate targeting, and active trade requests.
+- **6 Local Themes & Bilingual EN/JA:** Switch live between *Illustrated Island*,
+  *Mediterranean Ceramic*, *Carved Wooden Tabletop*, *Pixel-Art Kingdom*, *Space
+  Frontier*, and *Underwater Colonies*, automatically synced to connected
+  phones. Choose **English** or **日本語** independently on every device,
+  including rules help, activity logs, and errors.
+- **Accessible, Responsive UX:** Optional turn-start and incoming-trade haptics,
+  keyboard-accessible board placement, blocked-corner indicators, fill-with-water
+  toggle, and viewport-locked layouts from narrow `320px` phones and unfolded
+  foldables to desktop screens.
+- **Mathematically verified rules & protocol:** Backed by a four-tier formal
+  verification suite—`fast-check` property and differential tests, Quint model
+  checking with TypeScript trace replay, Z3 SMT proofs, and machine-checked
+  Lean 4 proofs ([`formal/DISCOVERED_BUGS.md`](formal/DISCOVERED_BUGS.md)).
 
 ## Quick Start
 
@@ -177,7 +246,8 @@ and manual checks. Bugs surfaced by the proofs are cataloged in
 - Games live in memory. Refreshing or closing the single-device game or multiplayer
   host loses the game; there is no saved-game recovery.
 - Seafarers supports Heading for New Shores, Four Islands, Fog Islands, the fog
-  worlds, and Custom World. Each uses the same randomized 42-hex scenario layout
+  worlds, Volcano Islands, and Custom World. Each uses the same randomized 42-hex
+  scenario layout
   for three- and four-player tables. Custom World fills that frame with the terrain
   counts you configure (42 tiles total, at least 8 land), either as one visible
   connected island or fully hidden under fog. Other scenarios are not included.
