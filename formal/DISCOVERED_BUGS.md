@@ -1,16 +1,16 @@
 # Bugs Discovered by Mathematical & Formal Verification
 
-This report documents every real bug and latent mathematical bound violation uncovered on `master` (`39c6b7e`) by the four-tier formal verification suite. **Per user request, `src/` was NOT modified in this PR.** Each confirmed bug has a minimal, deterministic `test.failing(...)` reproduction in [`tests/game/formal/discovered-bugs.test.ts`](../tests/game/formal/discovered-bugs.test.ts).
+This report documents every real bug and mathematical bound finding uncovered by the four-tier formal verification suite. **BUG-01 through BUG-04 are now fixed**, and their regression tests run as passing `test(...)` entries in [`tests/game/formal/discovered-bugs.test.ts`](../tests/game/formal/discovered-bugs.test.ts). **Audit T4c is resolved** by PR #26 raising the `gold.required` wire cap to `95` alongside 2×/4× volcano gold rewards.
 
 ## Summary
 
-| ID | Discovered By | Component | Violated Mathematical Invariant | Severity |
-| :--- | :--- | :--- | :--- | :--- |
-| **BUG-01** | Tier 1 (`fast-check` board fuzzer) | [`src/game/board.ts`](../src/game/board.ts#L241-L258) | Exported geometry function `portAnchor` must return finite coordinates (`Number.isFinite`) for every port on every generated board. | Medium |
-| **BUG-02** | Tier 1 / protocol concurrency probe | [`src/multiplayer/state.ts`](../src/multiplayer/state.ts#L523-L532) | Structural equality of resource vectors (`Resources`) must be invariant under object-key permutation. | Medium |
-| **BUG-03** | Tier 1 / phase-ordering audit | [`src/game/engine.ts`](../src/game/engine.ts#L1419-L1426) | `road-building` must not exit while `remaining > 0` and legal placement edges exist after the move's own `exploreFog` side effect. | High |
-| **BUG-04** | Tier 1 / protocol validator audit | [`src/multiplayer/protocol.ts`](../src/multiplayer/protocol.ts#L492-L501) | Wire validators (`validatePhoneSnapshot`, `parseServerMessage`, `decodeServerWireMessage`) must reject malformed inputs safely (returning `false` / throwing `GameError`), never throwing an unhandled `TypeError`. | Medium |
-| **Audit T4c** *(latent)* | Tier 3 (Z3 SMT solver) | [`src/multiplayer/protocol.ts`](../src/multiplayer/protocol.ts#L236) | `gold.required` cap (`integer(count, 47)`) must exceed the maximum possible single-roll gold reward. (Holds for `master`'s 1×/2× volcano gold, **fails** under 2×/4× volcano gold.) | Latent |
+| ID | Discovered By | Component | Violated Mathematical Invariant | Severity | Status |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **BUG-01** | Tier 1 (`fast-check` board fuzzer) | [`src/game/board.ts`](../src/game/board.ts#L241-L272) | Exported geometry function `portAnchor` must return finite coordinates (`Number.isFinite`) for every port on every generated board. | Medium | **Fixed** |
+| **BUG-02** | Tier 1 / protocol concurrency probe | [`src/multiplayer/state.ts`](../src/multiplayer/state.ts#L525-L545) | Structural equality of resource vectors (`Resources`) must be invariant under object-key permutation. | Medium | **Fixed** |
+| **BUG-03** | Tier 1 / phase-ordering audit | [`src/game/engine.ts`](../src/game/engine.ts#L1164-L1190) | `road-building` must not exit while `remaining > 0` and legal placement edges exist after the move's own `exploreFog` side effect. | High | **Fixed** |
+| **BUG-04** | Tier 1 / protocol validator audit | [`src/multiplayer/protocol.ts`](../src/multiplayer/protocol.ts#L495-L512) | Wire validators (`validatePhoneSnapshot`, `parseServerMessage`, `decodeServerWireMessage`) must reject malformed inputs safely (returning `false` / throwing `GameError`), never throwing an unhandled `TypeError`. | Medium | **Fixed** |
+| **Audit T4c** | Tier 3 (Z3 SMT solver) | [`src/multiplayer/protocol.ts`](../src/multiplayer/protocol.ts#L236-L237) | `gold.required` cap must exceed the maximum possible single-roll 2×/4× volcano gold reward (`78`). | Latent | **Resolved** (cap raised to `95` in PR #26; proved `UNSAT` in `formal/smt/verify.ts`) |
 
 ---
 
@@ -29,7 +29,7 @@ This report documents every real bug and latent mathematical bound violation unc
   ```
   returning `{ x: 0, y: 0, portX: NaN, portY: NaN }`.
 - **Impact:** Current callers (`relocateFoggyWorldPorts` and `Board.tsx`) filter to `isPortRevealed`, where `land !== undefined` avoids `(0, 0)`, so the UI is shielded today. However, `portAnchor` is an exported public function with no `isPortRevealed` guard and violates finiteness for valid `board.ports` entries on fog boards.
-- **Recommended Fix:** Guard `distance === 0` (or `coastDistance === 0`) by falling back to a unit outward vector (for example, perpendicular to the edge or `(0, -1)`).
+- **Resolution:** Fixed in [`src/game/board.ts`](../src/game/board.ts#L254-L270). When `land` is absent and `distance === 0`, `portAnchor` falls back to pointing toward an adjacent `sea` tile, else perpendicular to the edge, else `(0, -1)`. The temporary bypass in `tests/game/formal/board-and-ai.test.ts` was removed and `tests/game/seafarers.test.ts` now asserts `Number.isFinite` for both coordinates.
 
 ---
 
@@ -43,7 +43,7 @@ This report documents every real bug and latent mathematical bound violation unc
   3. `player-2` submits `respond-trade` with `trade.give = { brick: 0, grain: 0, ore: 0, wood: 1, wool: 0 }` and `trade.receive = { brick: 1, grain: 0, ore: 0, wood: 0, wool: 0 }` — mathematically identical resource vectors, different property insertion order.
   4. `HostRoom.command` rejects the command with `"The game changed. Review the latest state and try again."` because it compares `JSON.stringify(trade.give) === JSON.stringify(command.trade.give)` (and likewise for `trade.receive` and `partnerPrice`).
 - **Impact:** Any client, serializer, or test constructing equivalent `Resources` objects with keys in non-`RESOURCES` order (such as alphabetical order) silently fails trade-scoped optimistic-locking retries after unrelated version bumps.
-- **Recommended Fix:** Replace `JSON.stringify` comparisons in `HostRoom.command` with a canonical structural comparator `sameResources(first, second)` iterating over `RESOURCES`.
+- **Resolution:** Fixed in [`src/multiplayer/state.ts`](../src/multiplayer/state.ts#L33-L36) and [`src/multiplayer/state.ts`](../src/multiplayer/state.ts#L525-L545) by adding structural `sameResources(first, second)` iterating over `RESOURCES` and using it for `trade.give`, `trade.receive`, and `partnerPrice` checks (requiring `partnerResponse !== undefined && partnerResponse !== false`).
 
 ---
 
@@ -55,7 +55,7 @@ This report documents every real bug and latent mathematical bound violation unc
   - **Before `exploreFog`:** `legalRoadEdges` is `[]` (because `isLand("fog")` is `false`) and `legalShipEdges` is `[]`, so line 1423 prematurely transitions `state.phase` to `{ type: "actions" }`.
   - **Immediately after (same `applyAction` call):** `exploreFog` reveals `F1` as `"wood"`, creating **2 legal road edges** (`["edge-8", "edge-9"]`) that the player can no longer build for free.
   - **Compounding effect:** If `F1` reveals as `"gold"`, `resolveExplorationGold` captures `resumePhase: { type: "actions" }` instead of `{ type: "road-building", remaining: 1, returnPhase: "actions" }`, permanently erasing the second free road.
-- **Recommended Fix:** Call `exploreFog(state, playerId, edge.id)` **before** checking whether `road-building` has any remaining legal road or ship edges (while ensuring `resumePhase` inside `resolveExplorationGold` is updated accordingly).
+- **Resolution:** Fixed in [`src/game/engine.ts`](../src/game/engine.ts#L1164-L1190) and [`src/game/engine.ts`](../src/game/engine.ts#L1413-L1433) by splitting `exploreFog` into `discoverFogAtEdge` (reveals fog hexes without changing `state.phase`) and `resolveExplorationGold`. `place-road` and `place-ship` now call `discoverFogAtEdge` before the `setup-road` / `road-building` phase transition and `resolveExplorationGold` after it.
 
 ---
 
@@ -74,16 +74,16 @@ This report documents every real bug and latent mathematical bound violation unc
   - Calling `validatePhoneSnapshot(malformed)` throws `TypeError: null is not an object (evaluating 'value.privatePlayer.id')` instead of returning `false`.
   - Calling `parseServerMessage({ type: "snapshot", snapshot: malformed })` (and `decodeServerWireMessage`) throws the same unhandled `TypeError` instead of `GameError("The host sent an invalid network message.")`.
 - **Root Cause:** In `validatePhoneSnapshot`, the `privateThefts` predicate (line 489) checks `!record(value.privatePlayer)`, whereas the immediately following `privateMonopolies` predicate (line 497) unconditionally reads `(value.privatePlayer as RecordValue).id`.
-- **Recommended Fix:** Guard `if (!record(value.privatePlayer)) return false;` (or check `record(value.privatePlayer)`) before dereferencing `value.privatePlayer.id` in the `privateMonopolies` check.
+- **Resolution:** Fixed in [`src/multiplayer/protocol.ts`](../src/multiplayer/protocol.ts#L501-L511) by checking `!record(value.privatePlayer) || !record(value.game)` before reading `value.privatePlayer.id` in the `privateMonopolies` validator (matching `privateThefts`).
 
 ---
 
-### Latent SMT Audit Finding (`T4c`): `protocol.ts` `gold.required` cap of `47` breaks under 2× volcano gold
+### SMT Audit Finding (`T4c`): `protocol.ts` `gold.required` cap under 2×/4× volcano gold — **Resolved**
 
-- **Location:** [`src/multiplayer/protocol.ts:236`](../src/multiplayer/protocol.ts#L236)
+- **Location:** [`src/multiplayer/protocol.ts:236-237`](../src/multiplayer/protocol.ts#L236-L237)
 - **Tier / Tool:** Tier 3 Z3 SMT solver (`formal/smt/verify.ts`, theorem `T4c`)
-- **Z3 Status:** `SAT (WITNESS)`: `cities = 2, settlements = 5, cityHits = 6, settlementHits = 12` → `6 × 4 + 12 × 2 = 48 > 47`.
-- **Note:** On `master` (`39c6b7e`), `src/game/engine.ts` grants 1×/2× volcano gold (max `39 ≤ 47`, proved `UNSAT` in `T4b`), and max discard is `⌊95 / 2⌋ = 47` (`UNSAT` in `T4a`). Thus this is **not** reachable on `master`, but **becomes reachable** if volcano gold rewards are doubled to 2×/4× without raising the `gold` wire bound (e.g., to `95`).
+- **History:** On pre-PR-#26 `master` (`39c6b7e`), `protocol.ts` shared a `47` cap between `discard` and `gold`, which held for 1×/2× gold (`max 39 ≤ 47`) but produced a `SAT` witness (`48 > 47`) under 2×/4× volcano gold.
+- **Resolution:** PR #26 (`66c1743`) updated `collectVolcanoGold` to award 2 gold per settlement / 4 gold per city and split `protocol.ts` to `47` for `discard` and `95` for `gold`. `formal/smt/verify.ts` now checks `T4b` (`max 39 ≤ 95`) and `T4c` (`max 78 ≤ 95`) as hard theorems; both return `UNSAT (PROVED)`.
 
 ---
 

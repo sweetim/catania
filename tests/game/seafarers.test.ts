@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createBoard, edgeTiles, isPortRevealed, portAnchor, portHexId, relocateFoggyWorldPorts, seededRandom } from "../../src/game/board";
+import { createBoard, edgeTiles, getBoardIndex, isPortRevealed, portAnchor, portHexId, relocateFoggyWorldPorts, seededRandom } from "../../src/game/board";
 import { chooseComputerAction, getController } from "../../src/game/computer";
 import {
   applyAction, COSTS, createGame, emptyResources, getLongestRoadLength, getScore, getTradeRatio, legalRoadEdges,
@@ -242,7 +242,11 @@ describe("Foggy World", () => {
       expect(deck.filter(discovery => discovery.number !== null).flatMap(discovery => discovery.number === null ? [] : [discovery.number]).sort((first, second) => first - second))
         .toEqual([2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 5, 6, 6, 6, 8, 8, 8, 9, 9, 9, 10, 10, 10, 11, 11, 11, 12, 12]);
       // Harbor labels anchor outward while everything is fog, so the preview renders.
-      for (const port of board.ports) expect(portAnchor(board, port).portX).toBeDefined();
+      for (const port of board.ports) {
+        const anchor = portAnchor(board, port);
+        expect(Number.isFinite(anchor.portX)).toBe(true);
+        expect(Number.isFinite(anchor.portY)).toBe(true);
+      }
     }
     expect(createBoard(seededRandom("6SMHDES6"), "foggy-world")).toEqual(createBoard(seededRandom("6SMHDES6"), "foggy-world"));
   });
@@ -992,7 +996,11 @@ describe("Mystery World", () => {
         expect(used[number]!, `${number} drawn too often`).toBeLessThanOrEqual(pool[number] ?? 0);
       }
       signatures.add(`${producing}:${count("desert")}:${count("sea")}`);
-      for (const port of board.ports) expect(portAnchor(board, port).portX).toBeDefined();
+      for (const port of board.ports) {
+        const anchor = portAnchor(board, port);
+        expect(Number.isFinite(anchor.portX)).toBe(true);
+        expect(Number.isFinite(anchor.portY)).toBe(true);
+      }
     }
     expect(signatures.size).toBeGreaterThan(1);
     expect(createBoard(seededRandom("6SMHDES6"), "mystery-world")).toEqual(createBoard(seededRandom("6SMHDES6"), "mystery-world"));
@@ -1446,4 +1454,117 @@ describe("Seafarers computer games", () => {
     expect(ships).toBeGreaterThan(0);
     expect(getScore(state, state.winnerId!).total).toBeGreaterThanOrEqual(13);
   }, 30000);
+});
+
+describe("fog exploration phase ordering", () => {
+  test("road-building revealing sea with no remaining legal routes exits cleanly to actions", () => {
+    const state = createGame(profiles.slice(0, 3), seededRandom("RBSEA234"), undefined, "foggy-world");
+    const index = getBoardIndex(state.board);
+    const activePlayerId = state.activePlayerId;
+    const opponentPlayerId = state.players.find(player => player.id !== activePlayerId)!.id;
+    const landTile = state.board.tiles.find(tile => tile.vertexIds.every(vertexId => index.verticesById.get(vertexId)!.tileIds.length === 3))!;
+    const adjacentTileIds = new Set<string>();
+    for (const vertexId of landTile.vertexIds) {
+      for (const tileId of index.verticesById.get(vertexId)!.tileIds) {
+        if (tileId !== landTile.id) adjacentTileIds.add(tileId);
+      }
+    }
+    const adjacentTiles = [...adjacentTileIds].map(tileId => index.tilesById.get(tileId)!);
+    const firstFogTile = adjacentTiles[0]!;
+    const secondFogTile = adjacentTiles.find(tile => tile.id !== firstFogTile.id && tile.vertexIds.some(vertexId => firstFogTile.vertexIds.includes(vertexId)))!;
+
+    for (const tile of state.board.tiles) {
+      if (tile.id === landTile.id) {
+        tile.terrain = "wood";
+        tile.number = 6;
+      } else if (tile.id === firstFogTile.id || tile.id === secondFogTile.id) {
+        tile.terrain = "fog";
+        tile.number = null;
+      } else {
+        tile.terrain = "sea";
+        tile.number = null;
+      }
+    }
+    state.board.fogDiscoveriesByTileId = {
+      [firstFogTile.id]: { terrain: "sea", number: null },
+      [secondFogTile.id]: { terrain: "sea", number: null },
+    };
+
+    const sharedVertices = landTile.vertexIds.filter(vertexId => firstFogTile.vertexIds.includes(vertexId));
+    const farVertex = index.verticesById.get(sharedVertices.find(vertexId => secondFogTile.vertexIds.includes(vertexId))!)!;
+    const nearVertex = index.verticesById.get(sharedVertices.find(vertexId => vertexId !== farVertex.id)!)!;
+    const bridgeEdge = state.board.edges.find(edge => edge.vertexIds.includes(nearVertex.id) && edge.vertexIds.includes(farVertex.id))!;
+
+    nearVertex.building = { playerId: activePlayerId, kind: "settlement" };
+    for (const edge of state.board.edges) {
+      if (edge.id !== bridgeEdge.id && edge.vertexIds.every(vertexId => landTile.vertexIds.includes(vertexId))) {
+        edge.playerId = opponentPlayerId;
+      }
+    }
+    let placedShips = 0;
+    for (const edge of state.board.edges) {
+      if (placedShips >= 15) break;
+      if (
+        edge.playerId === null &&
+        edge.id !== bridgeEdge.id &&
+        !landTile.vertexIds.some(vertexId => edge.vertexIds.includes(vertexId)) &&
+        !firstFogTile.vertexIds.some(vertexId => edge.vertexIds.includes(vertexId)) &&
+        !secondFogTile.vertexIds.some(vertexId => edge.vertexIds.includes(vertexId))
+      ) {
+        edge.playerId = activePlayerId;
+        edge.kind = "ship";
+        placedShips++;
+      }
+    }
+    state.phase = { type: "road-building", remaining: 2, returnPhase: "actions" };
+    state.turnNumber = 2;
+
+    const after = applyAction(state, activePlayerId, { type: "place-road", edgeId: bridgeEdge.id });
+    expect(after.phase).toEqual({ type: "actions" });
+    expect(legalRoadEdges(after, activePlayerId)).toEqual([]);
+    expect(legalShipEdges(after, activePlayerId)).toEqual([]);
+  });
+
+  test("setup-road revealing gold advances setupIndex and resumes with the next player", () => {
+    const state = createGame(profiles.slice(0, 3), seededRandom("SRGLD234"), undefined, "foggy-world");
+    const index = getBoardIndex(state.board);
+    const firstPlayerId = state.setupOrder[0]!;
+    const secondPlayerId = state.setupOrder[1]!;
+    const landTile = state.board.tiles.find(tile => tile.vertexIds.every(vertexId => index.verticesById.get(vertexId)!.tileIds.length === 3))!;
+    const fogTileId = index.verticesById.get(landTile.vertexIds[0]!)!.tileIds.find(tileId => tileId !== landTile.id)!;
+    const fogTile = index.tilesById.get(fogTileId)!;
+    const settlementVertexId = landTile.vertexIds.find(vertexId => !fogTile.vertexIds.includes(vertexId) && index.verticesById.get(vertexId)!.edgeIds.some(edgeId => index.edgesById.get(edgeId)!.vertexIds.some(otherId => fogTile.vertexIds.includes(otherId))))!;
+    const edgeToFog = state.board.edges.find(edge => edge.vertexIds.includes(settlementVertexId) && edge.vertexIds.some(vertexId => fogTile.vertexIds.includes(vertexId)))!;
+
+    for (const tile of state.board.tiles) {
+      if (tile.id === landTile.id) {
+        tile.terrain = "wood";
+        tile.number = 6;
+      } else if (tile.id === fogTile.id) {
+        tile.terrain = "fog";
+        tile.number = null;
+      } else {
+        tile.terrain = "sea";
+        tile.number = null;
+      }
+    }
+    state.board.fogDiscoveriesByTileId = { [fogTile.id]: { terrain: "gold", number: 8 } };
+    index.verticesById.get(settlementVertexId)!.building = { playerId: firstPlayerId, kind: "settlement" };
+    state.setupIndex = 0;
+    state.activePlayerId = firstPlayerId;
+    state.phase = { type: "setup-road", vertexId: settlementVertexId };
+
+    const after = applyAction(state, firstPlayerId, { type: "place-road", edgeId: edgeToFog.id });
+    expect(after.setupIndex).toBe(1);
+    expect(after.phase).toEqual({
+      type: "gold",
+      required: { [firstPlayerId]: 1 },
+      resumePhase: { type: "setup-reveal" },
+      resumePlayerId: secondPlayerId,
+    });
+    const resumed = applyAction(after, firstPlayerId, { type: "choose-gold", resources: resources({ wood: 1 }) });
+    expect(resumed.phase).toEqual({ type: "setup-reveal" });
+    expect(resumed.activePlayerId).toBe(secondPlayerId);
+    expect(resumed.setupIndex).toBe(1);
+  });
 });

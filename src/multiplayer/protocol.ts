@@ -500,11 +500,12 @@ export function validatePhoneSnapshot(value: unknown): value is RoomSnapshot {
     }) &&
     array(value.privateMonopolies, 100, monopoly => {
       if (!record(monopoly) || !fields(monopoly, ["id", "playerId", "resource", "losses"]) || !integer(monopoly.id) || monopoly.id <= previousMonopolyId ||
-        !identifier(monopoly.playerId, "player") || !resource(monopoly.resource) || !record(monopoly.losses)) return false;
-      const ownerId = (value.privatePlayer as RecordValue).id;
+        !identifier(monopoly.playerId, "player") || !resource(monopoly.resource) || !record(monopoly.losses) ||
+        !record(value.privatePlayer) || !record(value.game)) return false;
+      const ownerId = value.privatePlayer.id;
       if (typeof ownerId !== "string" || monopoly.playerId === ownerId || !Object.hasOwn(monopoly.losses, ownerId) ||
         !Object.entries(monopoly.losses).every(([playerId, count]) => identifier(playerId, "player") && integer(count, 19) && count > 0) ||
-        !record(value.game) || !(value.game.players as RecordValue[]).some(player => player.id === monopoly.playerId)) return false;
+        !(value.game.players as RecordValue[]).some(player => player.id === monopoly.playerId)) return false;
       previousMonopolyId = monopoly.id;
       return true;
     }) &&

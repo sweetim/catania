@@ -7,7 +7,7 @@ import {
 } from "../game/engine";
 import {
   DEFAULT_CUSTOM_MAP_CONFIG, hasDisasterHazards, isCustomMapConfig, isCustomMapConfigDraft, isGameVariant, isSeafarers, isVictoryPointsToWin,
-  normalizeCustomMapConfig, sameCustomMapBoardShape, type Board, type CustomMapConfig, type GameAction, type GameState, type GameVariant, type Resource,
+  normalizeCustomMapConfig, sameCustomMapBoardShape, type Board, type CustomMapConfig, type GameAction, type GameState, type GameVariant, type Resource, type Resources,
 } from "../game/types";
 import { GameError, gameErrorMessage } from "../game/messages";
 import type { GameMessage } from "../game/messages";
@@ -28,6 +28,11 @@ type PhonePublicGameBase = Omit<PublicGame, "board" | "robberTileId" | "pirateTi
 
 function requireRoom(condition: unknown, message: GameMessage["key"]): asserts condition {
   if (!condition) throw new GameError(message);
+}
+
+function sameResources(first: Resources | null, second: Resources | null): boolean {
+  if (first === null || second === null) return first === second;
+  return RESOURCES.every(resource => first[resource] === second[resource]);
 }
 
 function publicBoard(board: Board): NonNullable<PublicGame["board"]> {
@@ -523,15 +528,15 @@ export class HostRoom {
       );
       const sameTrade = isTradeScopedAction && command.trade !== undefined && trade !== null &&
         trade.offeredBy === command.trade.offeredBy &&
-        JSON.stringify(trade.give) === JSON.stringify(command.trade.give) &&
-        JSON.stringify(trade.receive) === JSON.stringify(command.trade.receive);
+        sameResources(trade.give, command.trade.give) &&
+        sameResources(trade.receive, command.trade.receive);
       const tradeScopedValid = isTradeScopedAction && action !== null && match(action)
         .with({ type: "respond-trade" }, { type: "propose-trade" }, { type: "cancel-trade" }, () => sameTrade)
         .with({ type: "offer-trade" }, { type: "request-trade" }, () => sameTrade && trade !== null && trade.offeredBy === seat.player.id)
         .with({ type: "complete-trade" }, complete => {
           if (!sameTrade || !command.trade?.partnerPrice || trade === null) return false;
           const partnerResponse = trade.responses[complete.playerId];
-          return Boolean(partnerResponse) && JSON.stringify(partnerResponse) === JSON.stringify(command.trade.partnerPrice);
+          return partnerResponse !== undefined && partnerResponse !== false && sameResources(partnerResponse, command.trade.partnerPrice);
         })
         .otherwise(() => false);
       requireRoom(!isTradeScopedAction ? command.version === this.version : tradeScopedValid,
