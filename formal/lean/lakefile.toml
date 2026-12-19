@@ -1,0 +1,6 @@
+name = "catania_proofs"
+version = "0.1.0"
+defaultTargets = ["CataniaProofs"]
+
+[[lean_lib]]
+name = "CataniaProofs"
