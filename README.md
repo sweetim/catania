@@ -157,6 +157,10 @@ submits Android production builds directly to Google Play's closed testing
 
 ```bash
 bun run test
+bun run test:formal
+bun run verify:smt
+bun run verify:quint
+bun run verify:lean
 bun run typecheck
 bun run build
 bun run test:browser
@@ -164,7 +168,9 @@ bun run test:browser:pwa
 ```
 
 Browser tests require Chromium: `bunx playwright install chromium`.
-See the [testing guide](docs/testing.md) for test ports and manual checks.
+See the [testing guide](docs/testing.md) for test ports, formal verification tiers,
+and manual checks. Bugs surfaced by the proofs are cataloged in
+[`formal/DISCOVERED_BUGS.md`](formal/DISCOVERED_BUGS.md).
 
 ## Limitations
 

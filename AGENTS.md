@@ -108,6 +108,15 @@ work") require constant clarification.
   browser (`openBrowserPage`). Verify UI changes via Playwright browser tests
   and inspect their captured screenshots; only use `openBrowserPage` with a
   known reachable host/IP (`HOST=<host>`).
+- After changes to game rules (`src/game/`) or multiplayer state, delta sync, or
+  wire protocol (`src/multiplayer/state.ts`, `delta.ts`, `protocol.ts`), run the
+  formal verification suite: `bun run test:formal` (also included in
+  `bun run test`), `bun run verify:smt`, `bun run verify:quint` (uses
+  `--backend=typescript` so it works offline in the sandbox), and
+  `bun run verify:lean` when Lean 4 is installed. Update specs/proofs under
+  `tests/game/formal/` and `formal/` when rules or bounds intentionally change,
+  and promote any fixed `test.failing(...)` entries in
+  `tests/game/formal/discovered-bugs.test.ts` to passing assertions.
 
 ## 6. Learn From User Feedback
 
