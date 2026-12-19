@@ -16,6 +16,10 @@
     "mobile:submit:all": "cd mobile && eas submit --platform all --latest",
     "typecheck": "tsgo --noEmit",
     "test": "bun test tests/game",
+    "test:formal": "bun test tests/game/formal",
+    "verify:smt": "bun run formal/smt/verify.ts",
+    "verify:quint": "bun node_modules/@informalsystems/quint/dist/src/cli.js typecheck formal/quint/game_phase.qnt && bun node_modules/@informalsystems/quint/dist/src/cli.js typecheck formal/quint/host_room.qnt && bun node_modules/@informalsystems/quint/dist/src/cli.js run --backend=typescript --max-samples=300 --max-steps=50 --invariant=allInvariants formal/quint/game_phase.qnt && bun node_modules/@informalsystems/quint/dist/src/cli.js run --backend=typescript --max-samples=300 --max-steps=50 --invariant=allInvariants formal/quint/host_room.qnt",
+    "verify:lean": "cd formal/lean && lake build",
     "test:browser": "playwright test",
     "test:browser:pwa": "playwright test --config playwright.pwa.config.ts",
     "test:browser:robber": "playwright test --config playwright.robber.config.ts"
@@ -31,14 +35,17 @@
     "ts-pattern": "^5.9.2"
   },
   "devDependencies": {
+    "@informalsystems/quint": "^0.35.0",
     "@playwright/test": "^1.64.1",
     "@types/bun": "latest",
     "@types/qrcode": "^1.5.6",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "@typescript/native-preview": "^7.0.0-dev.20260707.2",
+    "fast-check": "^5.0.1",
     "peer": "^1.0.2",
     "peerjs-js-binarypack": "^2.1.0",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "z3-solver": "^5.5.0"
   }
 }

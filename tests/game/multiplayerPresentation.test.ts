@@ -221,4 +221,67 @@ describe("private sabotage victim detection", () => {
       expect.objectContaining({ kind: "award", award: "disaster-survivor", playerName: "Grace", previousHolderName: "Ada" }),
     ]);
   });
+
+  test("includes producing volcanoes and struck vertices in shared production and emits volcano toast events without sabotage false positives", () => {
+    const room = new HostRoom("volcano-presentation-secret");
+    room.setVariant("custom-world");
+    room.setCustomMapConfig({ ...DEFAULT_CUSTOM_MAP_CONFIG, wood: 4, volcano: 2 });
+    for (const [index, name] of ["Ada", "Grace", "Linus"].entries()) {
+      room.join(`connection-${index + 1}`, { type: "join", name, secret: "volcano-presentation-secret" });
+      room.admit(`connection-${index + 1}`);
+    }
+    room.start();
+    const game = room.game!;
+    const volcanoes = game.board.tiles.filter(tile => tile.terrain === "volcano");
+    const [firstVolcano, secondVolcano] = volcanoes as [typeof volcanoes[number], typeof volcanoes[number]];
+    for (const tile of game.board.tiles) tile.number = null;
+    for (const vertex of game.board.vertices) vertex.building = null;
+    firstVolcano.number = 6;
+    secondVolcano.number = 6;
+    const struckCorner = firstVolcano.vertexIds[0]!;
+    const survivorCorner = firstVolcano.vertexIds[2]!;
+    const secondCorner = secondVolcano.vertexIds.find(id => !firstVolcano.vertexIds.includes(id))!;
+    game.board.vertices.find(vertex => vertex.id === struckCorner)!.building = { playerId: "player-1", kind: "city" };
+    game.board.vertices.find(vertex => vertex.id === survivorCorner)!.building = { playerId: "player-2", kind: "settlement" };
+    game.board.vertices.find(vertex => vertex.id === secondCorner)!.building = { playerId: "player-3", kind: "city" };
+
+    let nextId = 1;
+    const allocateId = () => nextId++;
+    const previous = room.snapshot().game!;
+    game.dice = [3, 3];
+    game.board.vertices.find(vertex => vertex.id === struckCorner)!.building = { playerId: "player-1", kind: "settlement" };
+    game.lastEruption = {
+      id: 1,
+      tileId: firstVolcano.id,
+      turnNumber: 3,
+      strikes: [{ vertexId: struckCorner, affectedPlayerId: "player-1", effect: "downgraded" }],
+      destroyedRoads: [],
+    };
+    const next = room.snapshot().game!;
+
+    expect(computeSharedRollProduction(previous, next)).toEqual({
+      producingTileIds: expect.arrayContaining([firstVolcano.id, secondVolcano.id]),
+      shortages: [],
+      eruptedTileId: firstVolcano.id,
+      eruptedStruckVertexIds: [struckCorner],
+    });
+    expect(detectSharedPublicEvents(previous, next, allocateId)).toEqual([
+      { id: 1, kind: "volcano", affectedNames: ["Ada"] },
+    ]);
+    expect(detectPlayerSabotages(previous, next, "player-1", allocateId)).toEqual([]);
+
+    // Harmless eruption emits volcano toast with empty affectedNames.
+    const beforeHarmless = room.snapshot().game!;
+    game.lastEruption = {
+      id: 2,
+      tileId: secondVolcano.id,
+      turnNumber: 4,
+      strikes: [{ vertexId: secondVolcano.vertexIds[4]!, affectedPlayerId: null, effect: "none" }],
+      destroyedRoads: [],
+    };
+    const afterHarmless = room.snapshot().game!;
+    expect(detectSharedPublicEvents(beforeHarmless, afterHarmless, allocateId)).toEqual([
+      { id: 2, kind: "volcano", affectedNames: [] },
+    ]);
+  });
 });

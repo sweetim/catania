@@ -33,10 +33,13 @@ and no game backend. All illustrations and assets are local.
 ### Dynamic Disasters, Sabotage & Tactical Counterplay
 
 - **Erupting Volcanoes** (*Volcano Islands* & *Custom World*): Volcano hexes
-  are off-limits to the robber. Rolling a volcano's number launches curved lava
-  streams at 1–3 random corners—destroying settlements (sparing a player's last
-  building) and connected roads while downgrading cities—and grants gold to
-  surviving neighbors.
+  are off-limits to the robber and tornado. Rolling a volcano's number erupts
+  one matching volcano, launching curved lava streams at 1–3 random corners—destroying
+  settlements (sparing a player's last building) and connected roads while
+  downgrading cities (struck corners yield no gold even if spared or blessed)—while
+  surviving corners and any other matching volcanoes on that roll harvest
+  **double gold** (`2` per settlement, `4` per city). Uncovering a fog-hidden
+  volcano grants **2 gold choices**.
 - **Roaming Tornado** (*Custom World*): Spawns on a random resource or gold hex
   and walks one hex on every rolled `7` (avoiding volcanoes, the robber, and the
   pirate, and prioritizing unexplored tiles). It blocks production, building,
@@ -100,6 +103,10 @@ and no game backend. All illustrations and assets are local.
   keyboard-accessible board placement, blocked-corner indicators, fill-with-water
   toggle, and viewport-locked layouts from narrow `320px` phones and unfolded
   foldables to desktop screens.
+- **Mathematically verified rules & protocol:** Backed by a four-tier formal
+  verification suite—`fast-check` property and differential tests, Quint model
+  checking with TypeScript trace replay, Z3 SMT proofs, and machine-checked
+  Lean 4 proofs ([`formal/DISCOVERED_BUGS.md`](formal/DISCOVERED_BUGS.md)).
 
 ## Quick Start
 
@@ -219,6 +226,10 @@ submits Android production builds directly to Google Play's closed testing
 
 ```bash
 bun run test
+bun run test:formal
+bun run verify:smt
+bun run verify:quint
+bun run verify:lean
 bun run typecheck
 bun run build
 bun run test:browser
@@ -226,7 +237,9 @@ bun run test:browser:pwa
 ```
 
 Browser tests require Chromium: `bunx playwright install chromium`.
-See the [testing guide](docs/testing.md) for test ports and manual checks.
+See the [testing guide](docs/testing.md) for test ports, formal verification tiers,
+and manual checks. Bugs surfaced by the proofs are cataloged in
+[`formal/DISCOVERED_BUGS.md`](formal/DISCOVERED_BUGS.md).
 
 ## Limitations
 

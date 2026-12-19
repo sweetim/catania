@@ -77,7 +77,7 @@ type HarvestBurst = {
   horizontal: number;
   vertical: number;
   terrain: Resource | "gold";
-  amount: 1 | 2;
+  amount: 1 | 2 | 4;
   index: number;
 };
 
@@ -182,6 +182,7 @@ type BoardMotionTracker = {
   lastHiddenTornadoTileId: string | undefined;
   lastRolledNumber: number | undefined;
   lastProducingKey: string;
+  lastSuppressedHarvestKey: string;
   lastEruptionId: number | null;
   lastBlessedKey: string;
   blessedPlayerIds: Set<string>;
@@ -237,6 +238,7 @@ function createBoardMotionTracker(): BoardMotionTracker {
     lastHiddenTornadoTileId: undefined,
     lastRolledNumber: undefined,
     lastProducingKey: "",
+    lastSuppressedHarvestKey: "",
     lastEruptionId: null,
     lastBlessedKey: "",
     blessedPlayerIds: new Set(),
@@ -1614,6 +1616,8 @@ export const Board = memo(function Board({
   showBlockedSettlementLocations = false,
   fillBoardWithWater = false,
   producingTileIds = EMPTY_STRING_LIST,
+  suppressedHarvestTileId,
+  suppressedHarvestVertexIds,
   rolledNumber,
   selectedId,
   confirmation,
@@ -1654,6 +1658,8 @@ export const Board = memo(function Board({
   showBlockedSettlementLocations?: boolean;
   fillBoardWithWater?: boolean;
   producingTileIds?: string[];
+  suppressedHarvestTileId?: string | null;
+  suppressedHarvestVertexIds?: string[];
   rolledNumber?: number;
   selectedId?: string | null;
   confirmation?: {
@@ -1924,6 +1930,9 @@ export const Board = memo(function Board({
   if (motionReference.current === null) motionReference.current = createBoardMotionTracker();
   const [motionRevision, setMotionRevision] = useState(0);
   const producingKey = producingTileIds.join(",");
+  const suppressedHarvestKey = suppressedHarvestVertexIds
+    ? `${suppressedHarvestTileId ?? ""}:${suppressedHarvestVertexIds.join(",")}`
+    : "";
   const blessedKey = players.filter(player => player.blessed).map(player => player.id).sort().join(",");
   const visibleTornadoTile = tornadoTileId
     ? (() => {
@@ -1957,6 +1966,7 @@ export const Board = memo(function Board({
       tracker.lastHiddenTornadoTileId === hiddenTornadoTileId &&
       tracker.lastRolledNumber === rolledNumber &&
       tracker.lastProducingKey === producingKey &&
+      tracker.lastSuppressedHarvestKey === suppressedHarvestKey &&
       tracker.lastBlessedKey === blessedKey;
 
     if (!sameInput) {
@@ -2485,7 +2495,11 @@ export const Board = memo(function Board({
         }
 
         const rollActivated = rolledNumber !== undefined &&
-          (tracker.lastRolledNumber !== rolledNumber || (producingKey !== "" && tracker.lastProducingKey !== producingKey));
+          (
+            tracker.lastRolledNumber !== rolledNumber ||
+            (producingKey !== "" && tracker.lastProducingKey !== producingKey) ||
+            (suppressedHarvestKey !== "" && tracker.lastSuppressedHarvestKey !== suppressedHarvestKey)
+          );
 
         if (rolledNumber === undefined) {
           tracker.harvestBursts = [];
@@ -2510,15 +2524,25 @@ export const Board = memo(function Board({
                 (isResource(tile.terrain) || tile.terrain === "gold" || tile.terrain === "volcano"),
               );
 
-          const gainsByVertex = new Map<string, { terrain: Resource | "gold"; amount: 1 | 2 }[]>();
+          const suppressedSet = suppressedHarvestVertexIds !== undefined ? new Set(suppressedHarvestVertexIds) : null;
+          const gainsByVertex = new Map<string, { terrain: Resource | "gold"; amount: 1 | 2 | 4 }[]>();
           for (const tile of activeProducingTiles) {
             const terrain: Resource | "gold" = tile.terrain === "volcano" ? "gold" : tile.terrain as Resource | "gold";
             for (const vertexId of tile.vertexIds) {
-              if (tile.terrain === "volcano" && lastEruption?.tileId === tile.id && lastEruption.strikes.some(strike => strike.vertexId === vertexId)) continue;
+              if (tile.terrain === "volcano") {
+                if (suppressedSet !== null) {
+                  if ((suppressedHarvestTileId == null || tile.id === suppressedHarvestTileId) && suppressedSet.has(vertexId)) continue;
+                } else if (lastEruption?.tileId === tile.id && lastEruption.strikes.some(strike => strike.vertexId === vertexId)) {
+                  continue;
+                }
+              }
               const vertex = verticesById.get(vertexId);
               if (!vertex?.building) continue;
+              const amount: 1 | 2 | 4 = tile.terrain === "volcano"
+                ? (vertex.building.kind === "city" ? 4 : 2)
+                : (vertex.building.kind === "city" ? 2 : 1);
               const entries = gainsByVertex.get(vertexId) ?? [];
-              entries.push({ terrain, amount: vertex.building.kind === "city" ? 2 : 1 });
+              entries.push({ terrain, amount });
               gainsByVertex.set(vertexId, entries);
             }
           }
@@ -2552,6 +2576,7 @@ export const Board = memo(function Board({
       tracker.lastHiddenTornadoTileId = hiddenTornadoTileId;
       tracker.lastRolledNumber = rolledNumber;
       tracker.lastProducingKey = producingKey;
+      tracker.lastSuppressedHarvestKey = suppressedHarvestKey;
       tracker.lastEruptionId = lastEruption?.id ?? null;
       tracker.lastBlessedKey = blessedKey;
       tracker.blessedPlayerIds = currentBlessedPlayerIds;
@@ -2563,7 +2588,7 @@ export const Board = memo(function Board({
     }
 
     return tracker;
-  }, [board, players, robberTileId, pirateTileId, visibleTornadoTile, hiddenTornadoTileId, tornadoRemoved, rolledNumber, producingKey, blessedKey, lastEruption, revealTornadoInFog]);
+  }, [board, players, robberTileId, pirateTileId, visibleTornadoTile, hiddenTornadoTileId, tornadoRemoved, rolledNumber, producingKey, suppressedHarvestTileId, suppressedHarvestVertexIds, suppressedHarvestKey, blessedKey, lastEruption, revealTornadoInFog]);
   const isMotionActive = useCallback(
     (key: string | null): key is string =>
       key !== null && !boardMotion.completedKeys.has(key),
@@ -3158,6 +3183,10 @@ export const Board = memo(function Board({
     return finalizeCropBounds(bounds, halfWidth, halfHeight);
   }, [activeBlessingBursts, activeHarvestBursts, nonTornadoSabotageBursts, halfWidth, halfHeight]);
   const activeMotionExpiries: { key: string; timeoutMs: number }[] = [
+    ...activeHarvestBursts.map(burst => ({
+      key: burst.key,
+      timeoutMs: Math.min(burst.index, 6) * 45 + 1500,
+    })),
     ...(tornadoTravelActive && tornadoTravelKey ? [{ key: tornadoTravelKey, timeoutMs: TORNADO_TRAVEL_DURATION + 1500 }] : []),
     ...(tornadoEnterActive && tornadoEnterKey ? [{ key: tornadoEnterKey, timeoutMs: TORNADO_ENTER_DURATION + 1500 }] : []),
     ...(tornadoExitActive && tornadoExitKey ? [{ key: tornadoExitKey, timeoutMs: TORNADO_EXIT_DURATION + 1500 }] : []),

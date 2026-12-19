@@ -60,6 +60,7 @@ import { useVibrateOnIncomingTrade, useVibrateOnYourTurn } from "../vibration";
 import { BOARD_THEMES, BoardThemeContext, type BoardThemeId } from "../themes";
 import { multiplayerUiTranslations } from "../translations/multiplayer-ui";
 import { getResourceGains } from "../resourceReceipt";
+import type { VolcanoStrikeOutcome } from "../rollPresentation";
 import { hostSession, joinSession } from "./session";
 import { PLAYER_COLORS } from "./state";
 import { parseInvitationUrl } from "./invitation";
@@ -332,6 +333,14 @@ const SharedBoardEventToast = memo(function SharedBoardEventToast({ event, varia
       accentColor: "#bb6549",
       tone: "alert" as const,
     }))
+    .with({ kind: "volcano" }, item => ({
+      text: item.affectedNames.length > 0
+        ? translateText("Volcano erupted — {names} hit", { names: item.affectedNames.join(language === "ja" ? "、" : ", ") })
+        : translateText("Volcano erupted harmlessly"),
+      icon: <span className="h-2.5 w-2.5 rounded-full bg-clay" />,
+      accentColor: "#bb6549",
+      tone: item.affectedNames.length > 0 ? "alert" as const : "event" as const,
+    }))
     .exhaustive();
 
   return (
@@ -476,14 +485,22 @@ function PlayerControls({ snapshot, disabled, syncing, error, perform, selectBui
     rollIdentity: string | null;
     resources: Resources;
     lastTheftId: number;
+    lastEruptionId: number;
   }>({
     gameId: game.gameId,
     phaseType: game.phase.type,
     rollIdentity,
     resources: { ...player.resources },
     lastTheftId: snapshot.privateThefts.at(-1)?.id ?? 0,
+    lastEruptionId: game.lastEruption?.id ?? 0,
   });
-  const [rollReceipt, setRollReceipt] = useState<{ identity: string; gains: Resources; anyGain: boolean } | null>(null);
+  const [rollReceipt, setRollReceipt] = useState<{
+    identity: string;
+    gains: Resources;
+    anyGain: boolean;
+    pendingGold: number;
+    volcanoStrike?: VolcanoStrikeOutcome;
+  } | null>(null);
   const discardCount = game.phase.type === "discard" ? game.phase.required[player.id] : undefined;
   const goldRequiredKeys = game.phase.type === "gold" ? Object.keys(game.phase.required) : [];
   const choosingGold = game.phase.type === "gold" && goldRequiredKeys[0] === player.id;
@@ -642,7 +659,29 @@ function PlayerControls({ snapshot, disabled, syncing, error, perform, selectBui
         setRollReceipt(null);
       } else if (rollChanged) {
         if (previous.phaseType === "roll" && diceTotal !== 7) {
-          setRollReceipt({ identity: rollIdentity, gains, anyGain: totalGained > 0 });
+          const pendingGold = game.phase.type === "gold" ? (game.phase.required[player.id] ?? 0) : 0;
+          const newEruption = game.lastEruption && game.lastEruption.id !== previous.lastEruptionId ? game.lastEruption : null;
+          let volcanoStrike: VolcanoStrikeOutcome | undefined;
+          if (newEruption) {
+            for (const strike of newEruption.strikes) {
+              if (strike.affectedPlayerId !== player.id || strike.effect === "none") continue;
+              const strikeOutcome: VolcanoStrikeOutcome = strike.effect === "destroyed" || strike.effect === "downgraded"
+                ? "struck"
+                : player.blessed
+                  ? "blessed"
+                  : "spared";
+              if (strikeOutcome === "struck" || !volcanoStrike) {
+                volcanoStrike = strikeOutcome;
+              }
+            }
+          }
+          setRollReceipt({
+            identity: rollIdentity,
+            gains,
+            anyGain: totalGained > 0,
+            pendingGold,
+            ...(volcanoStrike ? { volcanoStrike } : {}),
+          });
         } else {
           setRollReceipt(null);
         }
@@ -668,14 +707,17 @@ function PlayerControls({ snapshot, disabled, syncing, error, perform, selectBui
       rollIdentity,
       resources: { ...player.resources },
       lastTheftId: latestTheftId,
+      lastEruptionId: game.lastEruption?.id ?? 0,
     };
     return () => {
       if (rollReceiptTimer !== undefined) window.clearTimeout(rollReceiptTimer);
     };
-  }, [game.gameId, game.phase.type, game.winnerId, rollIdentity, player.id, player.resources, snapshot.privateThefts]);
+  }, [game.gameId, game.phase.type, game.winnerId, game.lastEruption?.id, rollIdentity, player.id, player.resources, player.blessed, snapshot.privateThefts]);
 
   const activeRollGains = rollReceipt && rollReceipt.identity === rollIdentity && rollReceipt.anyGain ? rollReceipt.gains : null;
-  const rollSettledWithNoGains = Boolean(rollReceipt && rollReceipt.identity === rollIdentity && !rollReceipt.anyGain);
+  const activeRollGold = rollReceipt && rollReceipt.identity === rollIdentity ? rollReceipt.pendingGold : 0;
+  const activeRollVolcanoStrike = rollReceipt && rollReceipt.identity === rollIdentity ? rollReceipt.volcanoStrike : undefined;
+  const rollSettledWithNoGains = Boolean(rollReceipt && rollReceipt.identity === rollIdentity && !rollReceipt.anyGain && rollReceipt.pendingGold === 0);
 
   useEffect(() => {
     setChosen(emptyResources());
@@ -1068,7 +1110,7 @@ function PlayerControls({ snapshot, disabled, syncing, error, perform, selectBui
           exitAction={{ label: translateText("Leave room"), icon: "leave", onSelect: () => onOpenDialog("leave") }}
         />
       </div>
-      <MultiplayerDice game={game} gains={activeRollGains} rollSettled={rollSettledWithNoGains} />
+      <MultiplayerDice game={game} gains={activeRollGains} goldCount={activeRollGold} volcanoStrike={activeRollVolcanoStrike} rollSettled={rollSettledWithNoGains} />
       <div data-testid="game-phase" data-phase={game.phase.type} data-active-player={activePlayer.name} className="private-instructions" aria-live="polite">
         <TurnInstructions title={instructionTitle} description={instructionDescription} computerActivity={!awaitingPlayer && activePlayer.control === "computer"} expandable />
       </div>
@@ -1214,7 +1256,12 @@ export function MultiplayerApp() {
   const [sharedEvents, setSharedEvents] = useState<SharedPublicEvent[]>([]);
   const nextSharedEventId = useRef(1);
   const previousSharedGameReference = useRef<PublicGame | null>(null);
-  const [sharedRollProduction, setSharedRollProduction] = useState<{ identity: string; producingTileIds: string[] } | null>(null);
+  const [sharedRollProduction, setSharedRollProduction] = useState<{
+    identity: string;
+    producingTileIds: string[];
+    eruptedTileId?: string;
+    eruptedStruckVertexIds: string[];
+  } | null>(null);
   const [victoryDismissed, setVictoryDismissed] = useState(false);
   const [victoryReady, setVictoryReady] = useState(false);
   const previousWinnerGameReference = useRef<{ gameId: string | null; winnerId: string | null }>({ gameId: null, winnerId: null });
@@ -1259,6 +1306,15 @@ export function MultiplayerApp() {
       : EMPTY_STRING_LIST,
     [host, sharedRollIdentity, sharedDiceRolling, sharedRollProduction],
   );
+  const settledSharedEruptedTileId = host && sharedRollIdentity && !sharedDiceRolling && sharedRollProduction?.identity === sharedRollIdentity
+    ? sharedRollProduction.eruptedTileId
+    : undefined;
+  const settledSharedStruckVertexIds = useMemo(
+    () => host && sharedRollIdentity && !sharedDiceRolling && sharedRollProduction?.identity === sharedRollIdentity
+      ? sharedRollProduction.eruptedStruckVertexIds
+      : EMPTY_STRING_LIST,
+    [host, sharedRollIdentity, sharedDiceRolling, sharedRollProduction],
+  );
   const activeSharedEvent = sharedEvents[0] ?? null;
 
   useEffect(() => {
@@ -1295,7 +1351,12 @@ export function MultiplayerApp() {
         : null;
       if (sharedRollIdentity && sharedRollIdentity !== previousRollIdentity) {
         const production = computeSharedRollProduction(previous, game);
-        setSharedRollProduction({ identity: sharedRollIdentity, producingTileIds: production.producingTileIds });
+        setSharedRollProduction({
+          identity: sharedRollIdentity,
+          producingTileIds: production.producingTileIds,
+          ...(production.eruptedTileId ? { eruptedTileId: production.eruptedTileId } : {}),
+          eruptedStruckVertexIds: production.eruptedStruckVertexIds ?? EMPTY_STRING_LIST,
+        });
         if (production.shortages.length > 0 && !game.winnerId) {
           const shortageEvent: SharedPublicEvent = {
             id: nextSharedEventId.current++,
@@ -1878,6 +1939,8 @@ export function MultiplayerApp() {
                 interactive={!disabled && activePlayer?.control !== "computer" && !game.winnerId} selectedId={currentSelection?.id ?? movingShipId}
                 showBlockedSettlementLocations={boardSettings.showBlockedSettlementLocations} fillBoardWithWater={boardSettings.fillBoardWithWater}
                 producingTileIds={settledSharedProducingTileIds}
+                suppressedHarvestTileId={settledSharedEruptedTileId}
+                suppressedHarvestVertexIds={settledSharedStruckVertexIds}
                 rolledNumber={settledSharedRolledNumber}
                 onChangeTheme={openThemeDialog}
                 onSelect={handleSharedBoardSelect}

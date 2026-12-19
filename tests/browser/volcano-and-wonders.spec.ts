@@ -41,6 +41,7 @@ test.describe("Volcano Islands and Custom World Volcanoes", () => {
     await expect(page.getByText(/The robber cannot be placed on a volcano/).first()).toBeVisible();
     await expect(page.getByText(/strikes 1 to 3 random corners/).first()).toBeVisible();
     await expect(page.getByText(/destroying roads connected to struck corners/).first()).toBeVisible();
+    await expect(page.getByText(/harvest double gold \(2 per settlement, 4 per city\)/).first()).toBeVisible();
     await expect(page.getByText(/There are 30 cards/).first()).toBeVisible();
     await expect(page.getByRole("heading", { name: "Blessing", exact: true })).toBeVisible();
     await expect(page.getByText(/2 in starting deck/).first()).toBeVisible();
@@ -56,6 +57,7 @@ test.describe("Volcano Islands and Custom World Volcanoes", () => {
     await expect(page.getByText(/盗賊は火山タイルには配置できません/).first()).toBeVisible();
     await expect(page.getByText(/ランダムな1〜3つの交差点に溶岩が流れます/).first()).toBeVisible();
     await expect(page.getByText(/当たった交差点につながる街道も破壊されます/).first()).toBeVisible();
+    await expect(page.getByText(/開拓地2枚、都市4枚/).first()).toBeVisible();
     await expect(page.getByText(/全30枚/).first()).toBeVisible();
     await expect(page.getByRole("heading", { name: "祝福", exact: true })).toBeVisible();
     await expect(page.getByText(/開始時の山札に2枚/).first()).toBeVisible();
@@ -193,6 +195,7 @@ test.describe("Volcano Islands and Custom World Volcanoes", () => {
   });
 
   test("buying and playing Golden alchemy turns a chosen volcano hex into gold and supports cancellation", { tag: "@desktop-only" }, async ({ page }) => {
+    test.slow();
     const VOLCANO_SEED = 6;
     await page.emulateMedia({ reducedMotion: "no-preference" });
     await page.goto("/?map=23456789&variant=volcano-islands");
@@ -303,5 +306,193 @@ test.describe("Volcano Islands and Custom World Volcanoes", () => {
     await expect(page.locator(".volcano-artwork")).toHaveCount(2);
     await expect(page.locator('.board-surface [aria-label*="Gold, gold, roll 5"]')).toHaveCount(1);
     await expect(handList).toHaveCount(0);
+  });
+
+  test("shows +2 volcano gold rewards on board and dice tray, explains struck corners, and fits EN/JA and 320px mobile", async ({ page, isMobile }) => {
+    test.slow();
+    const VOLCANO_SEED = 6;
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.goto("/?map=23456789&variant=volcano-islands");
+
+    const setupTab = page.getByRole("button", { name: "Setup", exact: true });
+    if (await setupTab.isVisible()) await setupTab.click();
+    await page.getByRole("combobox", { name: "Human players", exact: true }).selectOption("3");
+
+    const board = createBoard(seededRandom("23456789"), "volcano-islands");
+    let state = createGame(VOLCANO_PROFILES, lcgFromSeed(VOLCANO_SEED), board, "volcano-islands", 12);
+    const firstRollerId = state.players[0]!.id;
+    const mainVolcano = board.tiles.find(tile => tile.terrain === "volcano" && tile.islandId === "main")!;
+    const volcanoNumber = mainVolcano.number!;
+    const matchingVolcanoes = board.tiles.filter(tile => tile.terrain === "volcano" && tile.number === volcanoNumber);
+    const mainVolcanoIndex = matchingVolcanoes.findIndex(tile => tile.id === mainVolcano.id);
+    const volcanoSelectionDraw = matchingVolcanoes.length > 1 ? [(mainVolcanoIndex + 0.5) / matchingVolcanoes.length] : [];
+    const volcanoDice: [number, number] = volcanoNumber <= 7 ? [1, volcanoNumber - 1] : [volcanoNumber - 6, 6];
+    const safeNumber = volcanoNumber === 12 ? 2 : 12;
+    const safeDice: [number, number] = safeNumber === 12 ? [6, 6] : [1, 1];
+
+    await page.evaluate(startSeed => {
+      let seed = startSeed >>> 0;
+      Object.defineProperty(crypto, "getRandomValues", {
+        configurable: true,
+        value: (target: Uint32Array) => {
+          for (let position = 0; position < target.length; position++) {
+            seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+            target[position] = seed;
+          }
+          return target;
+        },
+      });
+    }, VOLCANO_SEED);
+    await page.getByRole("button", { name: "Let's settle in", exact: true }).click();
+
+    const navigation = page.getByRole("navigation", { name: "Game views" });
+    const showView = async (view: "hand" | "board") => {
+      if (await navigation.isVisible()) {
+        await navigation.getByRole("button", { name: view, exact: true }).click();
+      }
+    };
+    const revealHand = async () => {
+      const button = page.getByRole("button", { name: /^I'm .+\. Reveal my hand$/ });
+      if (await button.isVisible()) await button.click();
+    };
+    const queueDraws = async (draws: number[]) => {
+      await page.evaluate(values => {
+        let index = 0;
+        Object.defineProperty(crypto, "getRandomValues", {
+          configurable: true,
+          value: (target: Uint32Array) => {
+            for (let position = 0; position < target.length; position++) {
+              const fraction = values[index++] ?? 0;
+              target[position] = Math.floor(fraction * 0x100000000);
+            }
+            return target;
+          },
+        });
+      }, draws);
+    };
+
+    const tilesById = new Map(board.tiles.map(tile => [tile.id, tile]));
+    const verticesById = new Map(board.vertices.map(vertex => [vertex.id, vertex]));
+    const targetCorner = mainVolcano.vertexIds.find(id =>
+      verticesById.get(id)!.tileIds.every(tileId => tileId === mainVolcano.id || tilesById.get(tileId)!.number !== volcanoNumber),
+    ) ?? mainVolcano.vertexIds[0]!;
+    const targetCornerIndex = mainVolcano.vertexIds.indexOf(targetCorner);
+    const missCornerIndex = (targetCornerIndex + 3) % mainVolcano.vertexIds.length;
+    const reservedTarget = new Set([
+      targetCorner,
+      ...board.edges.filter(edge => edge.vertexIds.includes(targetCorner)).flatMap(edge => edge.vertexIds),
+    ]);
+    let firstRollerPlacements = 0;
+    while (state.phase.type.startsWith("setup")) {
+      await revealHand();
+      await showView("board");
+      const actor = state.activePlayerId;
+      const legalVertices = legalSettlementVertices(state, actor);
+      const vertexId = actor === firstRollerId && firstRollerPlacements++ === 0
+        ? targetCorner
+        : legalVertices.find(id =>
+            !reservedTarget.has(id) &&
+            !mainVolcano.vertexIds.includes(id) &&
+            verticesById.get(id)!.tileIds.every(tileId => tilesById.get(tileId)!.number !== volcanoNumber),
+          ) ??
+          legalVertices.find(id => !reservedTarget.has(id) && !mainVolcano.vertexIds.includes(id)) ??
+          legalVertices[0]!;
+      await page.getByRole("button", { name: `Place settlement at ${vertexId}`, exact: true }).click();
+      await page.getByRole("button", { name: "Confirm placement", exact: true }).click();
+      state = applyAction(state, actor, { type: "place-settlement", vertexId });
+
+      const legalRoads = legalRoadEdges(state, actor);
+      const edgeId = legalRoads[0]!;
+      await page.getByRole("button", { name: `Build road at ${edgeId}`, exact: true }).click();
+      const roadChoice = page.getByRole("button", { name: "Build road", exact: true });
+      if (await roadChoice.isVisible()) await roadChoice.click();
+      else await page.getByRole("button", { name: "Confirm placement", exact: true }).click();
+      state = applyAction(state, actor, { type: "place-road", edgeId });
+    }
+
+    // Turn 1: First roller rolls volcano number; strike hits empty corner while targetCorner survives -> +2 gold harvest chip & Gold +2 in dice tray.
+    await revealHand();
+    await showView("hand");
+    await queueDraws([
+      (volcanoDice[0] - 0.5) / 6,
+      (volcanoDice[1] - 0.5) / 6,
+      ...volcanoSelectionDraw,
+      0 / 3,
+      (missCornerIndex + 0.5) / mainVolcano.vertexIds.length,
+    ]);
+    await page.getByRole("button", { name: "Roll the dice", exact: true }).click();
+    await showView("board");
+    await expect(page.locator(".board-harvest-chip", { hasText: "+2" }).first()).toBeVisible();
+    await expect(page.getByRole("img", { name: new RegExp(`Volcano, volcano, roll ${volcanoNumber}.*produced resources this roll`) })).toBeVisible();
+    await expect(page.locator(".board-harvest-chip")).toHaveCount(0);
+
+    await showView("hand");
+    const summary = page.getByRole("region", { name: "Roll result", exact: true });
+    await expect(summary).toHaveAttribute("data-stage", "complete");
+    await expect(summary.getByRole("listitem", { name: "Gold +2", exact: true })).toBeVisible();
+    await expect(summary.getByText("You received no resources this roll.", { exact: true })).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Choose 2 gold resources", exact: true })).toBeVisible();
+    await expect(page.getByText("Pick any available resource cards from the bank.", { exact: true })).toBeVisible();
+
+    if (isMobile) {
+      await page.setViewportSize({ width: 320, height: 568 });
+      const overflowEn = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+      expect(overflowEn).toBe(false);
+    }
+
+    // Switch to Japanese and verify translated gold chip & instructions without overflow.
+    await page.getByRole("button", { name: "Game", exact: true }).click();
+    await page.getByRole("combobox", { name: "Language", exact: true }).selectOption("ja");
+    await page.keyboard.press("Escape");
+    const jaSummary = page.getByRole("region", { name: "サイコロの結果", exact: true });
+    await expect(jaSummary.getByRole("listitem", { name: "金 +2", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "金鉱から資源を2枚選ぶ", exact: true })).toBeVisible();
+    await expect(page.getByText("銀行にある好きな資源カードを選んでください。", { exact: true })).toBeVisible();
+    if (isMobile) {
+      const overflowJa = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+      expect(overflowJa).toBe(false);
+    }
+
+    // Switch back to English, collect 2 gold cards, and cycle turns back to the first roller.
+    await page.getByRole("button", { name: "ゲーム", exact: true }).click();
+    await page.getByRole("combobox", { name: "言語", exact: true }).selectOption("en");
+    await page.keyboard.press("Escape");
+    const goldPicker = page.getByRole("region", { name: "Choose 2 gold resources", exact: true });
+    await goldPicker.getByRole("button", { name: "Add Wood", exact: true }).click();
+    await goldPicker.getByRole("button", { name: "Add Brick", exact: true }).click();
+    await goldPicker.getByRole("button", { name: "Collect 2 resources", exact: true }).click();
+    await page.getByRole("button", { name: /^End turn/ }).click();
+
+    for (let step = 0; step < 2; step++) {
+      await revealHand();
+      await queueDraws([(safeDice[0] - 0.5) / 6, (safeDice[1] - 0.5) / 6]);
+      await page.getByRole("button", { name: "Roll the dice", exact: true }).click();
+      await page.getByRole("button", { name: /^End turn/ }).click();
+    }
+
+    // Turn 2: First roller rolls volcano number again; lava strikes targetCorner directly -> explicit lava-struck message in dice tray.
+    await revealHand();
+    await showView("hand");
+    await queueDraws([
+      (volcanoDice[0] - 0.5) / 6,
+      (volcanoDice[1] - 0.5) / 6,
+      ...volcanoSelectionDraw,
+      0 / 3,
+      (targetCornerIndex + 0.5) / mainVolcano.vertexIds.length,
+    ]);
+    await page.getByRole("button", { name: "Roll the dice", exact: true }).click();
+    await expect(summary).toHaveAttribute("data-stage", "complete");
+    await expect(summary.getByText("Struck by lava — no gold produced.", { exact: true })).toBeVisible();
+    await expect(summary.getByText("You received no resources this roll.", { exact: true })).toHaveCount(0);
+    await expect(page.locator(".board-harvest-chip")).toHaveCount(0);
+
+    await page.getByRole("button", { name: "Game", exact: true }).click();
+    await page.getByRole("combobox", { name: "Language", exact: true }).selectOption("ja");
+    await page.keyboard.press("Escape");
+    await expect(jaSummary.getByText("溶岩が直撃したため、金は産出されませんでした。", { exact: true })).toBeVisible();
+    if (isMobile) {
+      const overflowStruck = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+      expect(overflowStruck).toBe(false);
+    }
   });
 });
