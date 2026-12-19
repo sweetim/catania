@@ -169,8 +169,7 @@ bun run test:browser:pwa
 
 Browser tests require Chromium: `bunx playwright install chromium`.
 See the [testing guide](docs/testing.md) for test ports, formal verification tiers,
-and manual checks. Bugs surfaced by the proofs are cataloged in
-[`formal/DISCOVERED_BUGS.md`](formal/DISCOVERED_BUGS.md).
+and manual checks.
 
 ## Limitations
 

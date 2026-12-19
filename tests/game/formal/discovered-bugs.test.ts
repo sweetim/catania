@@ -240,4 +240,40 @@ describe("formal verification discovered bugs (regression suite)", () => {
       expect(() => decodeServerWireMessage(encodeWireMessage({ type: "snapshot", snapshot: malformed }))).toThrow("The host sent an invalid network message.");
     },
   );
+
+  test(
+    "empty-bank gold roll and mid-queue bank depletion skip straight to actions",
+    () => {
+      const state = createGame(
+        [
+          { name: "Ada", color: "#b85d47", control: "human" },
+          { name: "Grace", color: "#477c91", control: "human" },
+          { name: "Lin", color: "#c1953d", control: "human" },
+        ],
+        seededRandom("GLDEMPTY"),
+        undefined,
+        "seafarers",
+      );
+      const activePlayerId = state.activePlayerId;
+      const otherPlayerId = state.players.find(player => player.id !== activePlayerId)!.id;
+      const goldTile = state.board.tiles.find(tile => tile.terrain === "gold")!;
+      for (const tile of state.board.tiles) tile.number = tile.id === goldTile.id ? 6 : null;
+      state.board.vertices.find(vertex => vertex.id === goldTile.vertexIds[0])!.building = { playerId: activePlayerId, kind: "settlement" };
+      state.phase = { type: "roll" };
+      state.bank = { wood: 0, brick: 0, wool: 0, grain: 0, ore: 0 };
+
+      const afterEmptyRoll = applyAction(state, activePlayerId, { type: "roll" }, () => 0.4);
+      expect(afterEmptyRoll.phase).toEqual({ type: "actions" });
+
+      // Multi-recipient gold phase exits immediately once the first recipient takes the final bank card.
+      const multiGold = structuredClone(state);
+      multiGold.phase = { type: "gold", required: { [activePlayerId]: 1, [otherPlayerId]: 1 } };
+      multiGold.bank = { wood: 1, brick: 0, wool: 0, grain: 0, ore: 0 };
+      const afterChoice = applyAction(multiGold, activePlayerId, {
+        type: "choose-gold",
+        resources: { wood: 1, brick: 0, wool: 0, grain: 0, ore: 0 },
+      });
+      expect(afterChoice.phase).toEqual({ type: "actions" });
+    },
+  );
 });

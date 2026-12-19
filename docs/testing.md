@@ -20,15 +20,14 @@ bun run test:browser:pwa
 
 ## Formal Verification
 
-Catania ships a four-tier mathematical verification suite (all proofs live outside
-`src/` and report confirmed bugs in [`formal/DISCOVERED_BUGS.md`](../formal/DISCOVERED_BUGS.md)):
+Catania ships a four-tier mathematical verification suite (all proofs live outside `src/`):
 
 1. **Executable property & differential specs (`bun run test:formal`):** `fast-check`
    suites under `tests/game/formal/` verify engine conservation/caps/distance/award/victory
    invariants, deadlock freedom, cancel-card invertibility, `getLongestRoadLength` vs. a
    brute-force reference oracle (including `>30`-edge graphs), multiplayer non-interference,
    delta round-trip soundness, wire protocol fuzzing, board incidence/determinism, and AI
-   legality. Confirmed bugs have deterministic `test.failing(...)` reproductions in
+   legality. Regressions for bugs uncovered by formal verification live in
    `tests/game/formal/discovered-bugs.test.ts`.
 2. **Model checking & trace replay (`bun run verify:quint`):** Quint specs in
    `formal/quint/game_phase.qnt` (all 12 `GamePhase` variants) and
@@ -37,8 +36,8 @@ Catania ships a four-tier mathematical verification suite (all proofs live outsi
    replays generated ITF traces against the real TypeScript `applyAction` and `HostRoom`.
 3. **Automated SMT proofs (`bun run verify:smt`):** `formal/smt/verify.ts` uses `z3-solver`
    (WASM) to prove universal arithmetic bounds (`mysteryWorldTerrainCounts`, `isCustomMapConfig`),
-   economic conservation across transfers, protocol discard/gold/score caps (including latent
-   audit checks), and `getLongestRoadLength` degree-2 contraction equivalence.
+   economic conservation across transfers, protocol discard/gold/score caps, and
+   `getLongestRoadLength` degree-2 contraction equivalence.
 4. **Machine-checked Lean 4 proofs (`bun run verify:lean`):** Standalone Lake project in
    `formal/lean/` (Lean 4.16.0, zero `sorry`s) proving `reachable_preserves_supply`
    (`Conservation.lean`), `non_interference` (`NonInterference.lean`), and degree-2 contraction

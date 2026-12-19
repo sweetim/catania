@@ -298,13 +298,14 @@ module game_phase {
     all {
       bank' = bank - gain,
       hands' = hands.set(player, hands.get(player) + gain),
-      goldQueue' = restQueue,
-      if (restQueue.length() == 0) all {
+      if (restQueue.length() == 0 or bank - gain == 0) all {
+        goldQueue' = [],
         phase' = if (goldResumePhase == "none") "actions" else goldResumePhase,
         activePlayer' = if (goldResumePlayer == -1) activePlayer else goldResumePlayer,
         goldResumePhase' = "none",
         goldResumePlayer' = -1,
       } else all {
+        goldQueue' = restQueue,
         phase' = "gold",
         activePlayer' = activePlayer,
         goldResumePhase' = goldResumePhase,

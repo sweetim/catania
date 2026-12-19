@@ -1306,6 +1306,47 @@ describe("pirate and gold", () => {
     state.bank = emptyResources();
     expect(applyAction(state, state.activePlayerId, { type: "choose-gold", resources: emptyResources() }).phase.type).toBe("actions");
   });
+
+  test("gold phase is skipped when the bank is empty or drained during production or an earlier choice", () => {
+    const emptyBankRoll = newGame();
+    const active = emptyBankRoll.players.find(player => player.id === emptyBankRoll.activePlayerId)!;
+    const other = emptyBankRoll.players.find(player => player.id !== active.id)!;
+    const goldTile = emptyBankRoll.board.tiles.find(tile => tile.terrain === "gold")!;
+    for (const tile of emptyBankRoll.board.tiles) tile.number = tile.id === goldTile.id ? 6 : null;
+    emptyBankRoll.board.vertices.find(vertex => vertex.id === goldTile.vertexIds[0])!.building = { playerId: active.id, kind: "settlement" };
+    emptyBankRoll.phase = { type: "roll" };
+    emptyBankRoll.bank = emptyResources();
+    const afterEmptyRoll = applyAction(emptyBankRoll, active.id, { type: "roll" }, () => 0.4);
+    expect(afterEmptyRoll.phase).toEqual({ type: "actions" });
+
+    // Regular production on the same roll drains the bank's final card, skipping gold.
+    const drainedRoll = newGame();
+    const drainedActive = drainedRoll.players.find(player => player.id === drainedRoll.activePlayerId)!;
+    const drainedGold = drainedRoll.board.tiles.find(tile => tile.terrain === "gold")!;
+    const drainedWood = drainedRoll.board.tiles.find(tile => tile.terrain === "wood")!;
+    for (const tile of drainedRoll.board.tiles) {
+      tile.number = tile.id === drainedGold.id || tile.id === drainedWood.id ? 6 : null;
+    }
+    const drainedBoardIndex = getBoardIndex(drainedRoll.board);
+    const goldVertex = drainedBoardIndex.verticesById.get(drainedGold.vertexIds[0]!)!;
+    const blockedByGold = new Set([goldVertex.id, ...(drainedBoardIndex.adjacentVerticesByVertexId.get(goldVertex.id) ?? [])]);
+    const woodVertex = drainedWood.vertexIds.map(vertexId => drainedBoardIndex.verticesById.get(vertexId)!).find(vertex => !blockedByGold.has(vertex.id))!;
+    goldVertex.building = { playerId: drainedActive.id, kind: "settlement" };
+    woodVertex.building = { playerId: drainedActive.id, kind: "settlement" };
+    drainedRoll.phase = { type: "roll" };
+    drainedRoll.bank = resources({ wood: 1 });
+    const afterDrainedRoll = applyAction(drainedRoll, drainedActive.id, { type: "roll" }, () => 0.4);
+    expect(resourceTotal(afterDrainedRoll.bank)).toBe(0);
+    expect(afterDrainedRoll.phase).toEqual({ type: "actions" });
+
+    // First recipient takes the bank's final card, ending the multi-recipient gold phase immediately.
+    const multiGold = newGame();
+    multiGold.phase = { type: "gold", required: { [active.id]: 1, [other.id]: 1 } };
+    multiGold.bank = resources({ grain: 1 });
+    const afterFirstChoice = applyAction(multiGold, active.id, { type: "choose-gold", resources: resources({ grain: 1 }) });
+    expect(resourceTotal(afterFirstChoice.bank)).toBe(0);
+    expect(afterFirstChoice.phase).toEqual({ type: "actions" });
+  });
 });
 
 describe("island scoring and multiplayer", () => {

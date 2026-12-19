@@ -1464,7 +1464,9 @@ export function applyAction(
           : canMoveRobberOrPirate ? { type: "robber", returnPhase: "actions" } : { type: "actions" };
       } else {
         const required = produce(state, total, random);
-        state.phase = Object.keys(required).length ? { type: "gold", required } : { type: "actions" };
+        state.phase = Object.keys(required).length > 0 && resourceTotal(state.bank) > 0
+          ? { type: "gold", required }
+          : { type: "actions" };
       }
     })
     .with({ type: "choose-gold" }, action => {
@@ -1476,7 +1478,7 @@ export function applyAction(
         "Choose exactly {count} available resources for gold production.", { count });
       transfer(state.bank, player.resources, action.resources);
       delete state.phase.required[playerId];
-      if (Object.keys(state.phase.required).length === 0) {
+      if (Object.keys(state.phase.required).length === 0 || resourceTotal(state.bank) === 0) {
         const { resumePhase, resumePlayerId } = state.phase;
         state.phase = resumePhase ?? { type: "actions" };
         if (resumePlayerId) state.activePlayerId = resumePlayerId;
