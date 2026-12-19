@@ -252,9 +252,23 @@ export function portAnchor(board: Board, port: Port): { x: number; y: number; po
   const neighbors = sea === undefined ? [] : adjacentTiles(board, sea);
   const lake = neighbors.length === 6 && neighbors.every(tile => tile.terrain !== "sea");
   // A Foggy World harbor may sit beside unrevealed fog; point its label away from the board center instead.
-  const coastDistance = land === undefined ? distance : Math.hypot(x - land.x, y - land.y);
-  const directionX = land !== undefined && isSeafarers(board.variant) ? (x - land.x) / coastDistance : x / distance;
-  const directionY = land !== undefined && isSeafarers(board.variant) ? (y - land.y) / coastDistance : y / distance;
+  const rawDirectionX = land !== undefined && isSeafarers(board.variant)
+    ? x - land.x
+    : distance > 0
+      ? x
+      : sea !== undefined
+        ? sea.x - x
+        : -(second.y - first.y);
+  const rawDirectionY = land !== undefined && isSeafarers(board.variant)
+    ? y - land.y
+    : distance > 0
+      ? y
+      : sea !== undefined
+        ? sea.y - y
+        : second.x - first.x;
+  const directionLength = Math.hypot(rawDirectionX, rawDirectionY);
+  const directionX = directionLength > 0 ? rawDirectionX / directionLength : 0;
+  const directionY = directionLength > 0 ? rawDirectionY / directionLength : -1;
   const walkway = lake ? 30 : 51;
   return { x, y, portX: x + directionX * walkway, portY: y + directionY * walkway };
 }

@@ -145,9 +145,10 @@ async function runSmtProofs(): Promise<void> {
     solver.add(Not(And(paySafe, bankTradeSafe, monopolySafe, produceSingleSafe, produceMultiSafe)));
   });
 
-  // Theorem 4: Protocol bound audit on src/multiplayer/protocol.ts:236 (`integer(count, 47)` for gold).
+  // Theorem 4: Protocol bound checks on src/multiplayer/protocol.ts:236-237
+  // (`integer(count, 47)` for discard and `integer(count, 95)` for gold).
   // Encodes max discard = floor(95/2) = 47, vs max gold earned in one roll by a single player
-  // on a 42-hex Custom World board (up to 4 cities + 5 settlements, each touching up to 3 gold hexes
+  // on a 42-hex Custom World board (up to 4 cities + 5 settlements, each touching up to 3 gold/volcano hexes
   // with the same rolled number).
   await checkUnsat("T4a: Max discard obligation never exceeds protocol.ts bound of 47", (solver) => {
     const totalCards = Int.const("totalCards");
@@ -157,7 +158,7 @@ async function runSmtProofs(): Promise<void> {
     solver.add(Not(And(required.ge(0), required.le(47))));
   });
 
-  await checkUnsat("T4b: Max single-roll gold demand vs protocol.ts bound of 47 (expected unsat for 1x gold)", (solver) => {
+  await checkUnsat("T4b: Max single-roll 1x/2x gold demand never exceeds protocol.ts bound of 95", (solver) => {
     const cities = Int.const("cities");
     const settlements = Int.const("settlements");
     const cityGoldHits = Int.const("cityGoldHits");
@@ -170,26 +171,22 @@ async function runSmtProofs(): Promise<void> {
     solver.add(settlementGoldHits.ge(0), settlementGoldHits.le(settlements.mul(3)));
 
     const goldEarnedOneX = cityGoldHits.mul(2).add(settlementGoldHits);
-    solver.add(Not(goldEarnedOneX.le(47)));
+    solver.add(Not(goldEarnedOneX.le(95)));
   });
 
-  // Audit: what about 2x gold volcano rewards (e.g., if a player has 4 cities + 5 settlements all bordering 3 matching volcanoes)?
-  await checkUnsat(
-    "T4c (AUDIT): Max 2x volcano gold demand vs protocol.ts bound of 47 (checks if 2x gold violates master cap)",
-    (solver) => {
-      const cities = Int.const("cities");
-      const settlements = Int.const("settlements");
-      const cityHits = Int.const("cityHits");
-      const settlementHits = Int.const("settlementHits");
-      solver.add(cities.ge(0), cities.le(4));
-      solver.add(settlements.ge(0), settlements.le(5));
-      solver.add(cityHits.ge(0), cityHits.le(cities.mul(3)));
-      solver.add(settlementHits.ge(0), settlementHits.le(settlements.mul(3)));
-      const goldEarnedTwoX = cityHits.mul(4).add(settlementHits.mul(2));
-      solver.add(Not(goldEarnedTwoX.le(47)));
-    },
-    true,
-  );
+  // PR #26 raised volcano gold rewards to 2 per settlement / 4 per city and raised the gold wire cap to 95.
+  await checkUnsat("T4c: Max single-roll 2x/4x volcano gold demand never exceeds protocol.ts bound of 95", (solver) => {
+    const cities = Int.const("cities");
+    const settlements = Int.const("settlements");
+    const cityHits = Int.const("cityHits");
+    const settlementHits = Int.const("settlementHits");
+    solver.add(cities.ge(0), cities.le(4));
+    solver.add(settlements.ge(0), settlements.le(5));
+    solver.add(cityHits.ge(0), cityHits.le(cities.mul(3)));
+    solver.add(settlementHits.ge(0), settlementHits.le(settlements.mul(3)));
+    const goldEarnedTwoX = cityHits.mul(4).add(settlementHits.mul(2));
+    solver.add(Not(goldEarnedTwoX.le(95)));
+  });
 
   // Theorem 5: getLongestRoadLength degree-2 contraction local equivalence (src/game/engine.ts:717-745).
   // For any two super-edges e1=(u, v) and e2=(v, w) meeting at a non-blocking degree-2 vertex v,

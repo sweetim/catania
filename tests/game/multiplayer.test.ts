@@ -3925,3 +3925,65 @@ describe("incremental phone snapshot deltas and resync", () => {
     }
   });
 });
+
+describe("formal verification regressions", () => {
+  test("trade-scoped commands match identical Resources regardless of key order and reject mismatches", () => {
+    const { room } = started(3);
+    const game = room.game!;
+    game.phase = { type: "actions" };
+    game.turnNumber = 2;
+    game.activePlayerId = "player-1";
+    give(game, "player-1", { wood: 2 });
+    give(game, "player-2", { brick: 2 });
+    room.version++;
+
+    expect(send(room, connectionFor("player-1"), {
+      type: "offer-trade",
+      give: resources({ wood: 1 }),
+      receive: resources({ brick: 1 }),
+    }).error).toBeNull();
+
+    // Unrelated version bump triggers structural trade-scoped identity checks.
+    room.version++;
+    const reorderedGive: Resources = { brick: 0, grain: 0, ore: 0, wood: 1, wool: 0 };
+    const reorderedReceive: Resources = { brick: 1, grain: 0, ore: 0, wood: 0, wool: 0 };
+    expect(send(room, connectionFor("player-2"), { type: "respond-trade", accept: true }, room.version - 1, {
+      offeredBy: "player-1",
+      give: { brick: 0, grain: 0, ore: 0, wood: 2, wool: 0 },
+      receive: reorderedReceive,
+    }).error).not.toBeNull();
+    expect(send(room, connectionFor("player-2"), { type: "respond-trade", accept: true }, room.version - 1, {
+      offeredBy: "player-1",
+      give: reorderedGive,
+      receive: reorderedReceive,
+    }).error).toBeNull();
+
+    room.version++;
+    expect(send(room, connectionFor("player-1"), { type: "complete-trade", playerId: "player-2" }, room.version - 1, {
+      offeredBy: "player-1",
+      give: reorderedGive,
+      receive: reorderedReceive,
+      partnerPrice: { brick: 0, grain: 0, ore: 0, wood: 2, wool: 0 },
+    }).error).not.toBeNull();
+    expect(send(room, connectionFor("player-1"), { type: "complete-trade", playerId: "player-2" }, room.version - 1, {
+      offeredBy: "player-1",
+      give: reorderedGive,
+      receive: reorderedReceive,
+      partnerPrice: reorderedGive,
+    }).error).toBeNull();
+  });
+
+  test("protocol validators reject null privatePlayer with non-empty privateMonopolies without throwing TypeError", () => {
+    const { room } = started(3);
+    const malformed = room.snapshot(connectionFor("player-1"));
+    malformed.playerId = null;
+    malformed.privatePlayer = null;
+    malformed.privateScore = null;
+    malformed.privateThefts = [];
+    malformed.privateMonopolies = [{ id: 1, playerId: "player-1", resource: "wood", losses: { "player-2": 1 } }];
+
+    expect(validatePhoneSnapshot(malformed)).toBe(false);
+    expect(() => parseServerMessage({ type: "snapshot", snapshot: malformed })).toThrow("The host sent an invalid network message.");
+    expect(() => decodeServerWireMessage(encodeWireMessage({ type: "snapshot", snapshot: malformed }))).toThrow("The host sent an invalid network message.");
+  });
+});

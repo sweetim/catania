@@ -1168,8 +1168,8 @@ function resolveExplorationGold(state: GameState, playerId: string, gold: number
   }
 }
 
-function exploreFog(state: GameState, playerId: string, edgeId: string): void {
-  if (!state.board.fogDiscoveryDeck && !isFogBoard(state.board)) return;
+function discoverFogAtEdge(state: GameState, playerId: string, edgeId: string): number {
+  if (!state.board.fogDiscoveryDeck && !isFogBoard(state.board)) return 0;
   const index = getBoardIndex(state.board);
   const edge = index.edgesById.get(edgeId)!;
   const tiles: Tile[] = [];
@@ -1185,7 +1185,11 @@ function exploreFog(state: GameState, playerId: string, edgeId: string): void {
   if (tiles.length > 1) {
     tiles.sort((first, second) => index.tileOrderById.get(first.id)! - index.tileOrderById.get(second.id)!);
   }
-  resolveExplorationGold(state, playerId, discoverFogTiles(state, playerFor(state, playerId), tiles));
+  return discoverFogTiles(state, playerFor(state, playerId), tiles);
+}
+
+function exploreFog(state: GameState, playerId: string, edgeId: string): void {
+  resolveExplorationGold(state, playerId, discoverFogAtEdge(state, playerId, edgeId));
 }
 
 function isLegalTornadoDestination(state: GameState, tile: Tile): boolean {
@@ -1410,6 +1414,7 @@ export function applyAction(
         delete edge.kind;
       }
       state.log.push({ key: ship ? "{player} builds a ship." : "{player} builds a road.", parameters: { player: player.name } });
+      const explorationGold = discoverFogAtEdge(state, playerId, edge.id);
       if (state.phase.type === "setup-road") {
         state.setupIndex++;
         if (state.setupIndex === state.setupOrder.length) {
@@ -1427,7 +1432,7 @@ export function applyAction(
           state.phase = { type: state.phase.returnPhase };
         }
       }
-      exploreFog(state, playerId, edge.id);
+      resolveExplorationGold(state, playerId, explorationGold);
     })
     .with({ type: "move-ship" }, action => {
       requireActions();
@@ -1459,7 +1464,9 @@ export function applyAction(
           : canMoveRobberOrPirate ? { type: "robber", returnPhase: "actions" } : { type: "actions" };
       } else {
         const required = produce(state, total, random);
-        state.phase = Object.keys(required).length ? { type: "gold", required } : { type: "actions" };
+        state.phase = Object.keys(required).length > 0 && resourceTotal(state.bank) > 0
+          ? { type: "gold", required }
+          : { type: "actions" };
       }
     })
     .with({ type: "choose-gold" }, action => {
@@ -1471,7 +1478,7 @@ export function applyAction(
         "Choose exactly {count} available resources for gold production.", { count });
       transfer(state.bank, player.resources, action.resources);
       delete state.phase.required[playerId];
-      if (Object.keys(state.phase.required).length === 0) {
+      if (Object.keys(state.phase.required).length === 0 || resourceTotal(state.bank) === 0) {
         const { resumePhase, resumePlayerId } = state.phase;
         state.phase = resumePhase ?? { type: "actions" };
         if (resumePlayerId) state.activePlayerId = resumePlayerId;

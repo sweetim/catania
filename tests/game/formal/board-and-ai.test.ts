@@ -71,11 +71,7 @@ describe("board topology invariants and AI soundness", () => {
             expect(index.edgesById.has(port.edgeId)).toBe(true);
             const anchor = portAnchor(board, port);
             expect(Number.isFinite(anchor.x) && Number.isFinite(anchor.y)).toBe(true);
-            // Narrow guard for BUG-01 (see discovered-bugs.test.ts): portAnchor divides 0/0 when an
-            // awaitingCoast port sits at board center (0, 0) on a 42-hex fog board.
-            if (!(port.awaitingCoast && Math.hypot(anchor.x, anchor.y) === 0)) {
-              expect(Number.isFinite(anchor.portX) && Number.isFinite(anchor.portY)).toBe(true);
-            }
+            expect(Number.isFinite(anchor.portX) && Number.isFinite(anchor.portY)).toBe(true);
           }
 
           // Custom World exact terrain count preservation (visible or under fog).
