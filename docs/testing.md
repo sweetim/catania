@@ -327,5 +327,24 @@ Ethernet and Android Chrome on Wi-Fi:
    exactly once per game, including after a mid-victory reload.
 
 Browser automation does not establish physical Android/iOS compatibility or public
-PeerJS Cloud availability. See the [multiplayer guide](multiplayer.md) for deployment,
+PeerJS Cloud availability. For native mobile builds containing
+`mobile/modules/catania-local-server/`, also test offline personal hotspot
+hosting on physical devices:
+
+8. Disable cellular data/internet on the host phone (or test in a location with
+   no upstream data), turn on its personal hotspot, open **Play across devices**,
+   and confirm the host enters **Local hotspot / Wi-Fi** mode. Before any guest
+   joins the hotspot, confirm waiting-for-hotspot guidance and **Refresh
+   network** appear; after a guest connects to the hotspot, confirm the QR code
+   switches to `http://<hotspot-ip>:<port>/...`.
+9. Have one guest join via the native app's **Scan to join a board** scanner
+   (confirming saved profile retention and native haptics) and another guest
+   open the same `http://<hotspot-ip>:<port>/...` link in Safari/Chrome without
+   internet access. Admit both, play a turn, background/foreground one guest,
+   and confirm automatic resync and reconnection.
+10. Switch the host between **Local hotspot / Wi-Fi** and **Online** in the
+    lobby and inside **Game > Show invitation** and confirm seated players stay
+    connected.
+
+See the [multiplayer guide](multiplayer.md) for deployment,
 network requirements, and reconnection limits.

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ComponentRef } from "react";
-import { Modal, Pressable, StyleSheet, Text, View } from "react-native";
+import { AppState, Modal, Pressable, StyleSheet, Text, View } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { StatusBar } from "expo-status-bar";
 import { CameraView, useCameraPermissions, type BarcodeScanningResult } from "expo-camera";
@@ -8,6 +8,7 @@ import * as Linking from "expo-linking";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import type { ShouldStartLoadRequest } from "react-native-webview/lib/WebViewTypes";
 import { CATANIA_WEB_BUNDLE_HTML } from "./generated/webBundle";
+import { CataniaLocalServer, type LocalNetworkAddress } from "./modules/catania-local-server";
 
 const WEB_ORIGIN = "https://catania.timx.co";
 const DEFAULT_URL = `${WEB_ORIGIN}/`;
@@ -16,6 +17,9 @@ const BARCODE_SCANNER_SETTINGS: ComponentProps<typeof CameraView>["barcodeScanne
   barcodeTypes: ["qr"],
 };
 const INVALID_NOTICE_THROTTLE_MILLISECONDS = 1000;
+const MINIMUM_LOCAL_PORT = 1024;
+const MAXIMUM_LOCAL_PORT = 65535;
+const LOCAL_SERVER_AVAILABLE = CataniaLocalServer !== null;
 
 type ScannerLanguage = "en" | "ja";
 type ScannerNoticeKind = "scanning" | "invalid";
@@ -48,7 +52,61 @@ const SCANNER_COPY: Record<ScannerLanguage, {
 
 type WebToNativeMessage =
   | { type: "haptic"; pattern: "turnStart" | "incomingTrade" }
-  | { type: "scanQr"; language?: ScannerLanguage };
+  | { type: "scanQr"; language?: ScannerLanguage }
+  | { type: "localServerStart"; preferredPort: number }
+  | { type: "localServerStop" }
+  | { type: "localServerRefreshAddresses" }
+  | { type: "localServerSend"; connectionId: string; payload: string }
+  | { type: "localServerCloseClient"; connectionId: string }
+  | { type: "localClientConnect"; clientId: string; host: string; port: number }
+  | { type: "localClientSend"; clientId: string; payload: string }
+  | { type: "localClientDisconnect"; clientId: string };
+
+type NativeToWebEvent =
+  | { type: "localServerStarted"; port: number; addresses: LocalNetworkAddress[] }
+  | { type: "localServerAddresses"; addresses: LocalNetworkAddress[] }
+  | { type: "localServerError"; message: string }
+  | { type: "localServerStopped" }
+  | { type: "localServerClientOpen"; connectionId: string }
+  | { type: "localServerClientMessage"; connectionId: string; payload: string }
+  | { type: "localServerClientClose"; connectionId: string }
+  | { type: "localClientOpen"; clientId: string }
+  | { type: "localClientMessage"; clientId: string; payload: string }
+  | { type: "localClientClose"; clientId: string }
+  | { type: "localClientError"; clientId: string; message: string };
+
+function parsePrivateIpv4Endpoint(value: string): string | null {
+  const separatorIndex = value.lastIndexOf(":");
+  if (separatorIndex <= 0 || separatorIndex === value.length - 1) return null;
+  const host = value.slice(0, separatorIndex);
+  const portText = value.slice(separatorIndex + 1);
+  if (!/^[0-9]+$/.test(portText)) return null;
+  if (portText.length > 1 && portText.startsWith("0")) return null;
+  const port = Number(portText);
+  if (!Number.isSafeInteger(port) || port < MINIMUM_LOCAL_PORT || port > MAXIMUM_LOCAL_PORT) return null;
+
+  const parts = host.split(".");
+  if (parts.length !== 4) return null;
+  const octets: number[] = [];
+  for (const part of parts) {
+    if (!/^[0-9]+$/.test(part) || part.length > 3) return null;
+    if (part.length > 1 && part.startsWith("0")) return null;
+    const valueNumber = Number(part);
+    if (valueNumber < 0 || valueNumber > 255) return null;
+    octets.push(valueNumber);
+  }
+  const first = octets[0]!;
+  const second = octets[1]!;
+  const third = octets[2]!;
+  const fourth = octets[3]!;
+  const isPrivate =
+    first === 10 ||
+    (first === 172 && second >= 16 && second <= 31) ||
+    (first === 192 && second === 168) ||
+    (first === 169 && second === 254) ||
+    (first === 127 && second === 0 && third === 0 && fourth === 1);
+  return isPrivate ? `${host}:${port}` : null;
+}
 
 function parseInvitationToAppUrl(rawText: string): string | null {
   try {
@@ -58,7 +116,21 @@ function parseInvitationToAppUrl(rawText: string): string | null {
     const hostId = hashParameters.get("host");
     const secret = hashParameters.get("secret");
     if (!hostId || !secret) return null;
-    return `${WEB_ORIGIN}/?multiplayer=1#host=${encodeURIComponent(hostId)}&secret=${encodeURIComponent(secret)}`;
+
+    const rawLocal = hashParameters.get("local");
+    let localEndpoint: string | null = null;
+    if (rawLocal !== null) {
+      localEndpoint = parsePrivateIpv4Endpoint(rawLocal);
+      if (!localEndpoint) return null;
+      if (parsedUrl.protocol === "http:") {
+        const originEndpoint = parsePrivateIpv4Endpoint(parsedUrl.host);
+        if (!originEndpoint || originEndpoint !== localEndpoint) return null;
+      }
+    }
+
+    const baseHash = `host=${encodeURIComponent(hostId)}&secret=${encodeURIComponent(secret)}`;
+    const hash = localEndpoint ? `${baseHash}&local=${encodeURIComponent(localEndpoint)}` : baseHash;
+    return `${WEB_ORIGIN}/?multiplayer=1#${hash}`;
   } catch {
     return null;
   }
@@ -83,6 +155,12 @@ function normalizeDeepLinkUrl(incomingUrl: string): string | null {
   return null;
 }
 
+function serializeForInjectedJavaScript(value: NativeToWebEvent): string {
+  return JSON.stringify(value)
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+}
+
 function CataniaMobileShell() {
   const webViewReference = useRef<ComponentRef<typeof WebView>>(null);
   const [currentUrl, setCurrentUrl] = useState<string>(DEFAULT_URL);
@@ -95,14 +173,96 @@ function CataniaMobileShell() {
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   const hasScannedReference = useRef<boolean>(false);
   const lastInvalidScanTimestampReference = useRef<number>(0);
+  const localServerRunningReference = useRef<boolean>(false);
+  const activeClientIdentifiersReference = useRef<Set<string>>(new Set());
   const scannerCopy = SCANNER_COPY[scannerLanguage];
+
+  const emitToWebView = useCallback((event: NativeToWebEvent) => {
+    const serialized = serializeForInjectedJavaScript(event);
+    webViewReference.current?.injectJavaScript(
+      `window.__cataniaNativeReceive && window.__cataniaNativeReceive(${serialized}); true;`,
+    );
+  }, []);
+
+  const cleanupNativeConnections = useCallback(() => {
+    if (!CataniaLocalServer) return;
+    if (localServerRunningReference.current) {
+      localServerRunningReference.current = false;
+      void CataniaLocalServer.stopServer().catch(() => {});
+    }
+    const clientIdentifiers = [...activeClientIdentifiersReference.current];
+    activeClientIdentifiersReference.current.clear();
+    for (const clientId of clientIdentifiers) {
+      void CataniaLocalServer.disconnectClient(clientId).catch(() => {});
+    }
+  }, []);
 
   const navigateOffline = useCallback((targetUrl: string, forceReload = false) => {
     if (!forceReload && targetUrl === currentUrlReference.current) return;
+    cleanupNativeConnections();
     currentUrlReference.current = targetUrl;
     setCurrentUrl(targetUrl);
     setReloadKey((previousKey) => previousKey + 1);
-  }, []);
+  }, [cleanupNativeConnections]);
+
+  useEffect(() => {
+    if (!CataniaLocalServer) return;
+    const subscriptions = [
+      CataniaLocalServer.addListener("onServerClientOpen", (event) => {
+        emitToWebView({ type: "localServerClientOpen", connectionId: event.connectionId });
+      }),
+      CataniaLocalServer.addListener("onServerClientMessage", (event) => {
+        emitToWebView({
+          type: "localServerClientMessage",
+          connectionId: event.connectionId,
+          payload: event.payload,
+        });
+      }),
+      CataniaLocalServer.addListener("onServerClientClose", (event) => {
+        emitToWebView({ type: "localServerClientClose", connectionId: event.connectionId });
+      }),
+      CataniaLocalServer.addListener("onServerError", (event) => {
+        emitToWebView({ type: "localServerError", message: event.message });
+      }),
+      CataniaLocalServer.addListener("onClientOpen", (event) => {
+        emitToWebView({ type: "localClientOpen", clientId: event.clientId });
+      }),
+      CataniaLocalServer.addListener("onClientMessage", (event) => {
+        emitToWebView({
+          type: "localClientMessage",
+          clientId: event.clientId,
+          payload: event.payload,
+        });
+      }),
+      CataniaLocalServer.addListener("onClientClose", (event) => {
+        activeClientIdentifiersReference.current.delete(event.clientId);
+        emitToWebView({ type: "localClientClose", clientId: event.clientId });
+      }),
+      CataniaLocalServer.addListener("onClientError", (event) => {
+        emitToWebView({
+          type: "localClientError",
+          clientId: event.clientId,
+          message: event.message,
+        });
+      }),
+    ];
+
+    const appStateSubscription = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "active" && localServerRunningReference.current) {
+        void CataniaLocalServer?.getLocalAddresses()
+          .then((addresses) => emitToWebView({ type: "localServerAddresses", addresses }))
+          .catch(() => {});
+      }
+    });
+
+    return () => {
+      appStateSubscription.remove();
+      for (const subscription of subscriptions) {
+        subscription.remove();
+      }
+      cleanupNativeConnections();
+    };
+  }, [cleanupNativeConnections, emitToWebView]);
 
   useEffect(() => {
     let active = true;
@@ -191,9 +351,71 @@ function CataniaMobileShell() {
 
       if (message.type === "scanQr") {
         void openScanner(message.language === "ja" ? "ja" : "en");
+        return;
+      }
+
+      if (!CataniaLocalServer) return;
+
+      switch (message.type) {
+        case "localServerStart":
+          localServerRunningReference.current = true;
+          void CataniaLocalServer.startServer(CATANIA_WEB_BUNDLE_HTML, message.preferredPort)
+            .then((info) => {
+              if (!localServerRunningReference.current) return;
+              emitToWebView({
+                type: "localServerStarted",
+                port: info.port,
+                addresses: info.addresses,
+              });
+            })
+            .catch((error: unknown) => {
+              localServerRunningReference.current = false;
+              const errorMessage = error instanceof Error ? error.message : "Could not start the local hotspot server.";
+              emitToWebView({ type: "localServerError", message: errorMessage });
+            });
+          break;
+        case "localServerStop":
+          localServerRunningReference.current = false;
+          void CataniaLocalServer.stopServer()
+            .then(() => {
+              emitToWebView({ type: "localServerStopped" });
+            })
+            .catch(() => {
+              emitToWebView({ type: "localServerStopped" });
+            });
+          break;
+        case "localServerRefreshAddresses":
+          void CataniaLocalServer.getLocalAddresses()
+            .then((addresses) => {
+              emitToWebView({ type: "localServerAddresses", addresses });
+            })
+            .catch(() => {});
+          break;
+        case "localServerSend":
+          void CataniaLocalServer.sendToClient(message.connectionId, message.payload).catch(() => {});
+          break;
+        case "localServerCloseClient":
+          void CataniaLocalServer.closeClient(message.connectionId).catch(() => {});
+          break;
+        case "localClientConnect":
+          activeClientIdentifiersReference.current.add(message.clientId);
+          void CataniaLocalServer.connectClient(message.clientId, message.host, message.port).catch((error: unknown) => {
+            activeClientIdentifiersReference.current.delete(message.clientId);
+            const errorMessage = error instanceof Error ? error.message : "Could not connect to the local host.";
+            emitToWebView({ type: "localClientError", clientId: message.clientId, message: errorMessage });
+            emitToWebView({ type: "localClientClose", clientId: message.clientId });
+          });
+          break;
+        case "localClientSend":
+          void CataniaLocalServer.sendFromClient(message.clientId, message.payload).catch(() => {});
+          break;
+        case "localClientDisconnect":
+          activeClientIdentifiersReference.current.delete(message.clientId);
+          void CataniaLocalServer.disconnectClient(message.clientId).catch(() => {});
+          break;
       }
     },
-    [openScanner],
+    [emitToWebView, openScanner],
   );
 
   const handleShouldStartLoadWithRequest = useCallback(
@@ -201,6 +423,11 @@ function CataniaMobileShell() {
       const requestUrl = request.url;
       if (requestUrl === "about:blank" || requestUrl === currentUrl) {
         return true;
+      }
+      const invitationUrl = parseInvitationToAppUrl(requestUrl);
+      if (invitationUrl) {
+        navigateOffline(invitationUrl);
+        return false;
       }
       if (requestUrl.startsWith(WEB_ORIGIN)) {
         navigateOffline(requestUrl);
@@ -215,9 +442,18 @@ function CataniaMobileShell() {
     [currentUrl, navigateOffline],
   );
 
+  const nativeWebBundleHtml = useMemo(
+    () =>
+      CATANIA_WEB_BUNDLE_HTML.replace(
+        "<head>",
+        `<head><script>window.__CATANIA_NATIVE_APP__=true;window.__CATANIA_LOCAL_SERVER__=${LOCAL_SERVER_AVAILABLE};</script>`,
+      ),
+    [],
+  );
+
   const webViewSource = useMemo(
-    () => ({ html: CATANIA_WEB_BUNDLE_HTML, baseUrl: currentUrl }),
-    [currentUrl],
+    () => ({ html: nativeWebBundleHtml, baseUrl: currentUrl }),
+    [nativeWebBundleHtml, currentUrl],
   );
 
   return (

@@ -222,6 +222,11 @@ export const gameMessages = {
   "The command could not reach the host. Reconnecting automatically.": "操作をホストに送信できませんでした。自動的に再接続します。",
   "Only the shared host can manage the lobby or start the game.": "ロビーの管理とゲームの開始ができるのは共有ホストだけです。",
   "Reconnecting to the host.": "ホストに再接続しています。",
+  "Could not start the local hotspot server.": "ローカルのテザリングサーバーを起動できませんでした。",
+  "Local hotspot server stopped unexpectedly.": "ローカルのテザリングサーバーが予期せず停止しました。",
+  "Open the host's http:// invitation link in your browser or scan it in the Catania app to join a local hotspot game.": "ローカルのテザリングゲームに参加するには、ブラウザーでホストの http:// 招待リンクを開くか、CataniaアプリでQRコードを読み取ってください。",
+  "Unable to connect to the local hotspot host. Make sure both devices are on the same hotspot or Wi-Fi network.": "ローカルのテザリングホストに接続できません。両方の端末が同じテザリングまたはWi-Fiに接続されていることを確認してください。",
+  "Local hotspot invitation is invalid.": "ローカルのテザリング招待リンクが無効です。",
 } as const;
 
 export type GameMessage = { key: keyof typeof gameMessages; parameters?: TranslationParameters };

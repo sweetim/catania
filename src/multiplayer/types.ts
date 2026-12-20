@@ -17,7 +17,12 @@ import type { Language } from "../i18n";
 import type { GameMessage } from "../game/messages";
 import type { ProfileStats } from "../profile";
 import type { BoardThemeId } from "../themes";
+import type { LocalNetworkAddress } from "../nativeBridge";
 import type { TradeIdentity } from "./protocol";
+
+export type { LocalNetworkAddress };
+export type HostConnectionMode = "local" | "online";
+export type LocalServerStatus = "idle" | "starting" | "running" | "error";
 
 export type BuildMode = "road" | "ship" | "move-ship" | "settlement" | "city" | "sabotage" | null;
 
@@ -164,12 +169,20 @@ export type RoomSnapshotDelta = {
   game?: PublicGameDelta;
 };
 
-export type Invitation = { hostId: string; secret: string };
+export type Invitation = { hostId: string; secret: string; localServer?: string };
 
 export type SessionView = {
   role: "host" | "player";
   status: "connecting" | "connected" | "disconnected" | "closed";
   signalingDisconnected?: boolean;
+  connectionMode?: HostConnectionMode;
+  localServerSupported?: boolean;
+  localServerStatus?: LocalServerStatus;
+  localServerPort?: number | null;
+  localAddresses?: LocalNetworkAddress[];
+  selectedLocalAddress?: string | null;
+  localError?: GameMessage | null;
+  transport?: "local" | "webrtc";
   invitationUrl: string | null;
   snapshot: RoomSnapshot | null;
   error: GameMessage | null;
@@ -194,6 +207,9 @@ export type MultiplayerSession = {
   perform: (action: GameAction, expectedVersion?: number, trade?: TradeIdentity) => void;
   selectBuild: (piece: BuildMode, expectedVersion?: number) => void;
   reconnect: () => void;
+  setConnectionMode?: (mode: HostConnectionMode) => void;
+  selectLocalAddress?: (address: string) => void;
+  refreshLocalNetwork?: () => void;
   refreshSignaling?: () => void;
   announceClose?: () => void;
   close: () => void;

@@ -28,7 +28,8 @@ and no game backend. All illustrations and assets are local.
 - **Offline single-device, PWA, and native mobile apps:** Play solo vs. AI or
   pass-and-play without a network, install Catania as an offline progressive web
   app, or build the bundled Expo iOS & Android app ([`mobile/`](mobile/)) with
-  native haptics, camera QR scanning, and Universal/App Links.
+  native haptics, camera QR scanning, offline personal-hotspot / local Wi-Fi
+  multiplayer hosting, and Universal/App Links.
 
 ### Dynamic Disasters, Sabotage & Tactical Counterplay
 
@@ -175,9 +176,11 @@ See the [multiplayer guide](docs/multiplayer.md) for setup and network requireme
 
 The [`mobile/`](mobile/) directory contains an Expo app (`co.timx.catania`) that
 embeds an offline bundle of the Catania web app inside a native WebView with native
-haptics (`expo-haptics`), native camera QR scanning (`expo-camera`), and deep linking
-(`catania://` and `https://catania.timx.co/`). The website build and deployment are
-unchanged.
+haptics (`expo-haptics`), native camera QR scanning (`expo-camera`), an embedded
+local HTTP/WebSocket server and client (`mobile/modules/catania-local-server/`) for
+offline personal-hotspot or local Wi-Fi multiplayer without internet, and deep
+linking (`catania://` and `https://catania.timx.co/`). The website build and
+deployment are unchanged.
 
 To refresh the embedded offline bundle from `src/` and start an EAS cloud build:
 
@@ -250,9 +253,13 @@ and manual checks.
   for three- and four-player tables. Custom World fills that frame with the terrain
   counts you configure (42 tiles total, at least 8 land), either as one visible
   connected island or fully hidden under fog. Other scenarios are not included.
-- Multiplayer targets devices on the same local network, including Ethernet and
-  Wi-Fi together. It uses PeerJS Cloud signaling and Google STUN address discovery,
-  requires internet access, and has no relay fallback.
+- Browser/PWA multiplayer targets devices on the same local network, including
+  Ethernet and Wi-Fi together. It uses PeerJS Cloud signaling and Google STUN
+  address discovery, requires internet access, and has no relay fallback. The
+  native iOS and Android apps add an embedded local HTTP/WebSocket server for
+  offline personal-hotspot and local Wi-Fi rooms (requiring a fresh native EAS
+  build; browser guests without the app can join by opening the host's
+  `http://<lan-ip>:<port>/` link on the same hotspot or Wi-Fi).
 - Single-device handoff hides cards on screen, but the shared browser holds all hands.
 
 ## Documentation

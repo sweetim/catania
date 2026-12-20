@@ -73,12 +73,6 @@ for (const scriptMatch of scriptMatches) {
   inlinedAssets.push({ name: source, content: javascriptContent });
 }
 
-// Mark the WebView runtime as native before the app boots so setupPwa() and native bridges initialize cleanly.
-html = html.replace(
-  "<head>",
-  "<head><script>window.__CATANIA_NATIVE_APP__=true;</script>",
-);
-
 const modifiedAsset = inlinedAssets.find(({ content }) => !html.includes(content));
 if (modifiedAsset) {
   await rm(temporaryOutdir, { recursive: true, force: true });
