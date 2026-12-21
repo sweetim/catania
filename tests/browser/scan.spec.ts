@@ -92,3 +92,71 @@ test("native mobile QR scan request forwards the selected language", async ({ pa
   const messages = await page.evaluate(() => (window as unknown as { __nativeMessages: string[] }).__nativeMessages.map(entry => JSON.parse(entry)));
   expect(messages).toContainEqual({ type: "scanQr", language: "ja" });
 });
+
+test("in-app QR scanner accepts validated local hotspot links and rejects foreign origins", async ({ page }) => {
+  await page.addInitScript(() => {
+    const win = window as unknown as Record<string, unknown>;
+    win.__mockQrText = "https://example.invalid/?multiplayer=1#host=host-1&secret=secret-1";
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: {
+        getUserMedia: async () => {
+          const fakeStream = new MediaStream();
+          fakeStream.getTracks = () => [{ stop: () => {} }] as unknown as MediaStreamTrack[];
+          return fakeStream;
+        },
+      },
+    });
+    Object.defineProperty(HTMLVideoElement.prototype, "videoWidth", { configurable: true, get: () => 320 });
+    Object.defineProperty(HTMLVideoElement.prototype, "videoHeight", { configurable: true, get: () => 320 });
+    HTMLMediaElement.prototype.play = async () => {};
+    const originalGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, contextId: string, options?: unknown) {
+      const context = originalGetContext.call(this, contextId as "2d", options as CanvasRenderingContext2DSettings);
+      if (contextId === "2d" && context) {
+        (context as CanvasRenderingContext2D).drawImage = () => {};
+      }
+      return context;
+    } as typeof HTMLCanvasElement.prototype.getContext;
+  });
+
+  // Render real QR PNGs via qrcode on demand so jsQR actually decodes them cleanly.
+  const QRCode = await import("qrcode");
+  const foreignUrl = "https://example.invalid/?multiplayer=1#host=host-1&secret=secret-1";
+  const localUrl = "http://127.0.0.1:49999/?multiplayer=1#host=host-1&secret=secret-1&local=127.0.0.1%3A49999";
+  const foreignQr = await QRCode.toDataURL(foreignUrl, { width: 320, margin: 2 });
+  const localQr = await QRCode.toDataURL(localUrl, { width: 320, margin: 2 });
+  await page.route("http://127.0.0.1:49999/**", route => route.fulfill({ status: 200, contentType: "text/html", body: "<h1>Local Hotspot Joined</h1>" }));
+
+  await page.goto("/");
+  await page.evaluate(async source => {
+    const image = new Image();
+    image.src = source;
+    await image.decode();
+    (window as unknown as Record<string, unknown>).__qrImage = image;
+    const originalGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, contextId: string, options?: unknown) {
+      const context = originalGetContext.call(this, contextId as "2d", options as CanvasRenderingContext2DSettings);
+      if (contextId === "2d" && context) {
+        (context as CanvasRenderingContext2D).drawImage = function () {
+          const current = (window as unknown as Record<string, unknown>).__qrImage as HTMLImageElement;
+          Reflect.apply(CanvasRenderingContext2D.prototype.drawImage, this, [current, 0, 0, this.canvas.width, this.canvas.height]);
+        };
+      }
+      return context;
+    } as typeof HTMLCanvasElement.prototype.getContext;
+  }, foreignQr);
+
+  await page.getByRole("region", { name: "Cross-device play" }).getByRole("button", { name: "Scan to join a board" }).click();
+  await expect(page.getByText("This invitation belongs to another address.")).toBeVisible();
+
+  await page.evaluate(async source => {
+    const image = new Image();
+    image.src = source;
+    await image.decode();
+    (window as unknown as Record<string, unknown>).__qrImage = image;
+  }, localQr);
+
+  await expect(page).toHaveURL(localUrl);
+  await expect(page.getByRole("heading", { name: "Local Hotspot Joined" })).toBeVisible();
+});

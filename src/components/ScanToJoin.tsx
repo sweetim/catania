@@ -58,7 +58,12 @@ export function ScanToJoin({ onClose }: { onClose: () => void }) {
         setNotice("invalid");
         return true;
       }
-      if (invitation.url.origin !== window.location.origin) {
+      const isValidatedLocalInvitation = Boolean(
+        invitation.localServer &&
+        invitation.url.protocol === "http:" &&
+        invitation.url.host === invitation.localServer,
+      );
+      if (invitation.url.origin !== window.location.origin && !isValidatedLocalInvitation) {
         setNotice("foreign");
         return true;
       }

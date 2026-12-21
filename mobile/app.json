@@ -20,6 +20,10 @@
       ],
       "infoPlist": {
         "NSCameraUsageDescription": "Catania uses the camera to scan multiplayer invitation QR codes.",
+        "NSLocalNetworkUsageDescription": "Catania uses your local network to host and join multiplayer rooms over Wi-Fi or a personal hotspot without internet.",
+        "NSAppTransportSecurity": {
+          "NSAllowsLocalNetworking": true
+        },
         "ITSAppUsesNonExemptEncryption": false
       }
     },
@@ -30,7 +34,9 @@
         "backgroundColor": "#f6f3eb"
       },
       "permissions": [
-        "android.permission.CAMERA"
+        "android.permission.CAMERA",
+        "android.permission.ACCESS_NETWORK_STATE",
+        "android.permission.ACCESS_WIFI_STATE"
       ],
       "blockedPermissions": [
         "android.permission.RECORD_AUDIO"

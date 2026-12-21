@@ -1292,6 +1292,19 @@ export function MultiplayerApp() {
   const openSeatColors = PLAYER_COLORS.filter(color => !(snapshot?.players ?? []).some(player => player.color === color));
   const sessionError = view?.error ? formatGameMessage(language, view.error) : "";
   const hostSignalingLost = Boolean(host && view?.signalingDisconnected && view?.status !== "closed");
+  const hostLocalMode = Boolean(host && view?.localServerSupported && view?.connectionMode === "local");
+  const localAddresses = view?.localAddresses ?? [];
+  const waitingForLocalNetwork = Boolean(
+    hostLocalMode && view?.localServerStatus === "running" && localAddresses.length === 0,
+  );
+  const localServerFailed = Boolean(hostLocalMode && view?.localServerStatus === "error");
+  const localNetworkLabel = (entry: NonNullable<SessionView["localAddresses"]>[number]) =>
+    translateText("{label} ({address})", {
+      label: translateText(
+        entry.kind === "hotspot" ? "Hotspot" : entry.kind === "wifi" ? "Wi-Fi" : "Local network",
+      ),
+      address: entry.address,
+    });
   const victoryWinner = game?.winnerId ? game.players.find(player => player.id === game.winnerId) : undefined;
   const sharedRollIdentity = host && game?.dice
     ? `${game.gameId}:${game.turnNumber}:${game.activePlayerId}:${game.dice[0]}:${game.dice[1]}`
@@ -1521,9 +1534,74 @@ export function MultiplayerApp() {
       setLocalError("Select and copy the invitation link to share it.");
     }
   }
-  const invitationQr = qrCode
-    ? <img src={qrCode} alt={translateText("Scan to join this game")} className="lobby-qr aspect-square w-full max-w-80 rounded-xl border border-line/70 bg-white p-1 shadow-[0_2px_10px_-6px_rgba(37,59,54,0.2)]" width={320} height={320} />
-    : <p className="lobby-qr py-16 text-sm text-muted">{translateText("Preparing your invitation...")}</p>;
+  const invitationQr = localServerFailed
+    ? <div className="lobby-qr flex w-full max-w-80 flex-col items-center justify-center gap-3 rounded-xl border border-clay/40 bg-white/90 p-4 text-center">
+        <p className="text-xs leading-5 text-clay">{sessionError || translateText("Retry local server")}</p>
+        <button type="button" className="button-secondary min-h-10 px-3 py-2 text-xs" onClick={() => session.current?.refreshLocalNetwork?.()}>
+          <LinkConnectIcon />
+          {translateText("Retry local server")}
+        </button>
+      </div>
+    : waitingForLocalNetwork
+      ? <div className="lobby-qr flex w-full max-w-80 flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-forest/50 bg-[#f4f1e6] p-4 text-center">
+          <p className="text-sm font-semibold text-ink">{translateText("Waiting for hotspot or Wi-Fi")}</p>
+          <p className="text-xs leading-5 text-muted">{translateText("Turn on your phone's hotspot and connect at least one other device, or join the same Wi-Fi, then refresh.")}</p>
+          <button type="button" className="button-secondary min-h-10 px-3 py-2 text-xs" onClick={() => session.current?.refreshLocalNetwork?.()}>
+            {translateText("Refresh network")}
+          </button>
+        </div>
+      : qrCode
+        ? <img src={qrCode} alt={translateText("Scan to join this game")} className="lobby-qr aspect-square w-full max-w-80 rounded-xl border border-line/70 bg-white p-1 shadow-[0_2px_10px_-6px_rgba(37,59,54,0.2)]" width={320} height={320} />
+        : <p className="lobby-qr py-16 text-sm text-muted">{translateText(hostLocalMode && view?.localServerStatus === "starting" ? "Starting local server..." : "Preparing your invitation...")}</p>;
+  const hostConnectionControls = host && view?.localServerSupported ? (
+    <div className="mt-2.5 flex w-full min-w-0 flex-col gap-2">
+      <div role="group" aria-label={translateText("Connection mode")} className="grid w-full grid-cols-2 gap-1 rounded-xl border border-line/80 bg-[#f4f1e6] p-1">
+        <button
+          type="button"
+          aria-pressed={view.connectionMode === "local"}
+          className={`min-h-9 min-w-0 rounded-lg px-2 py-1.5 text-[11px] font-semibold leading-tight transition-colors ${view.connectionMode === "local" ? "bg-white text-ink shadow-[0_1px_2px_rgba(37,59,54,0.12)]" : "text-muted hover:text-ink"}`}
+          onClick={() => session.current?.setConnectionMode?.("local")}
+        >
+          {translateText("Local hotspot / Wi-Fi")}
+        </button>
+        <button
+          type="button"
+          aria-pressed={view.connectionMode === "online"}
+          className={`min-h-9 min-w-0 rounded-lg px-2 py-1.5 text-[11px] font-semibold leading-tight transition-colors ${view.connectionMode === "online" ? "bg-white text-ink shadow-[0_1px_2px_rgba(37,59,54,0.12)]" : "text-muted hover:text-ink"}`}
+          onClick={() => session.current?.setConnectionMode?.("online")}
+        >
+          {translateText("Online")}
+        </button>
+      </div>
+      {hostLocalMode && view.localServerStatus === "running" && localAddresses.length > 0 && (
+        <div className="flex w-full min-w-0 flex-col gap-1.5 min-[380px]:flex-row min-[380px]:items-center">
+          {localAddresses.length > 1 ? (
+            <select
+              aria-label={translateText("Local network")}
+              className="field min-h-9 w-full min-w-0 py-1 text-xs min-[380px]:flex-1"
+              value={view.selectedLocalAddress ?? localAddresses[0]!.address}
+              onChange={event => session.current?.selectLocalAddress?.(event.target.value)}
+            >
+              {localAddresses.map(entry => (
+                <option key={entry.address} value={entry.address}>{localNetworkLabel(entry)}</option>
+              ))}
+            </select>
+          ) : (
+            <span className="w-full min-w-0 truncate rounded-lg border border-forest/40 bg-moss/60 px-2.5 py-1.5 text-[11px] font-semibold text-ink min-[380px]:flex-1">
+              {localNetworkLabel(localAddresses[0]!)}
+            </span>
+          )}
+          <button
+            type="button"
+            className="button-secondary min-h-9 w-full shrink-0 px-2.5 py-1 text-[11px] min-[380px]:w-auto"
+            onClick={() => session.current?.refreshLocalNetwork?.()}
+          >
+            {translateText("Refresh network")}
+          </button>
+        </div>
+      )}
+    </div>
+  ) : null;
   const invitationLink = view?.invitationUrl && <div className="lobby-invitation-link mt-4 w-full">
     <label htmlFor="room-invitation-url" className="block text-[10px] font-semibold uppercase tracking-[.12em] text-muted">{translateText("Game invitation")}</label>
     <div className="mt-1 flex min-w-0 items-stretch rounded-[10px] border border-[#253b36]/15 bg-[#fffdf7] shadow-[inset_0_1px_2px_rgba(37,59,54,0.04)] transition-shadow focus-within:border-[#557263] focus-within:ring-2 focus-within:ring-[#b0cdc1]/45">
@@ -1736,13 +1814,25 @@ export function MultiplayerApp() {
             <label className="block text-sm font-semibold">{translateText("Your name")}<input className="field mt-2" maxLength={20} autoComplete="nickname" value={name} onChange={event => setName(event.target.value)} required /></label>
             <button className="button-primary w-full" disabled={!name.trim()}><LinkConnectIcon />{translateText("Connect to game")}</button>
           </form>
-          <p className="mt-5 text-xs leading-6 text-muted">{translateText("PeerJS Cloud provides signaling, and STUN helps discover reachable addresses. Gameplay runs in the board browser over direct, encrypted connections, without a relay fallback. Ethernet and Wi-Fi can work together; guest Wi-Fi isolation can prevent connections.")}</p>
+          <p className="mt-5 text-xs leading-6 text-muted">{translateText(invitation.localServer
+            ? "Connected directly over your phone's local hotspot or Wi-Fi network without internet access."
+            : "PeerJS Cloud provides signaling, and STUN helps discover reachable addresses. Gameplay runs in the board browser over direct, encrypted connections, without a relay fallback. Ethernet and Wi-Fi can work together; guest Wi-Fi isolation can prevent connections.")}</p>
         </section>}
 
         {view && (!(privateGame || sharedGame || hostLobby) || view.status !== "connected" || hostSignalingLost) && <div className={privateGame ? "private-connection-notice" : "mb-4 flex flex-wrap items-center justify-between gap-2 text-xs"} role="status">
           <span>{translateText(view.pending ? "{screen} / {status} / Waiting for the host" : "{screen} / {status}", {
             screen: translateText(host ? "Shared board" : "Private player screen"),
-            status: translateText(hostSignalingLost ? "Connection lost" : view.status === "connected" ? "Connected" : view.status === "connecting" ? host ? "Connecting through PeerJS Cloud..." : "Connecting to the host..." : view.status === "closed" ? "Room closed" : "Connection lost"),
+            status: translateText(hostSignalingLost
+              ? "Connection lost"
+              : view.status === "connected"
+                ? "Connected"
+                : view.status === "connecting"
+                  ? host
+                    ? (hostLocalMode ? "Starting local hotspot server..." : "Connecting through PeerJS Cloud...")
+                    : (view.transport === "local" ? "Connecting over local network..." : "Connecting to the host...")
+                  : view.status === "closed"
+                    ? "Room closed"
+                    : "Connection lost"),
           })}</span>
           {(view.status === "disconnected" || hostSignalingLost) && <button className="button-secondary" onClick={() => session.current?.reconnect()}><LinkConnectIcon />{translateText("Reconnect")}</button>}
           {view.status === "closed" && <a className="underline underline-offset-4" href="/?multiplayer=1">{translateText("Start another room")}</a>}
@@ -1788,7 +1878,10 @@ export function MultiplayerApp() {
               <div className="lobby-invitation-heading text-center">
                 <p className="eyebrow">{translateText("Welcome to the table")}</p>
                 <h1 className="my-2 font-serif text-3xl">{translateText("Scan. Join. Settle in.")}</h1>
-                <p className="lobby-invitation-hint text-xs leading-5 text-muted">{translateText("Scan with a phone camera or share the link.")}</p>
+                <p className="lobby-invitation-hint text-xs leading-5 text-muted">{translateText(hostLocalMode
+                  ? "No internet needed. Guests on the same hotspot or Wi-Fi can scan with the Catania app or their phone camera."
+                  : "Scan with a phone camera or share the link.")}</p>
+                {hostConnectionControls}
               </div>
               {invitationQr}
               {invitationLink}
@@ -2029,7 +2122,10 @@ export function MultiplayerApp() {
         />
       )}
       {dialog === "invitation" && host && <Dialog title={translateText("Room invitation")} onClose={() => setDialog(null)}>
-        <p className="mb-5 text-sm leading-6">{translateText("Share this code or link to let a disconnected player rejoin their seat with the same profile or name.")}</p>
+        <p className="mb-5 text-sm leading-6">{translateText(hostLocalMode
+          ? "No internet needed. Guests on the same hotspot or Wi-Fi can scan with the Catania app or their phone camera."
+          : "Share this code or link to let a disconnected player rejoin their seat with the same profile or name.")}</p>
+        {hostConnectionControls && <div className="mb-4">{hostConnectionControls}</div>}
         {hostSignalingLost && (
           <div role="alert" className="mb-4 rounded-xl border border-clay/40 bg-white p-3 text-xs leading-5 text-clay">
             {sessionError && <p>{sessionError}</p>}

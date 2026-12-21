@@ -338,6 +338,43 @@ a removal notice and stops retrying automatically; **Reconnect** requests fresh
 admission instead of restoring that seat. An offline removed phone has its old
 credential rejected when it reconnects and can then request admission again.
 
+## Offline Personal Hotspot & Local Wi-Fi (Mobile App)
+
+The native iOS and Android app (`co.timx.catania`) includes an embedded local
+HTTP/WebSocket module (`mobile/modules/catania-local-server/`) that hosts rooms
+directly over a personal hotspot or local Wi-Fi network without internet access:
+
+1. Open Catania on the host device and choose **Play across devices**. When the
+   device is offline (or PeerJS Cloud signaling cannot be reached), the host
+   switches to **Local hotspot / Wi-Fi** automatically. You can also toggle
+   between **Local hotspot / Wi-Fi** and **Online** inside the invitation card
+   (in the lobby or under **Game > Show invitation**) without resetting the room
+   or disconnecting seated players.
+2. Turn on the phone's personal hotspot and connect at least one other device,
+   or join the same local Wi-Fi. On iOS (`bridge100`) and some Android versions,
+   the hotspot IPv4 address appears only after at least one client connects; the
+   app polls every two seconds and provides **Refresh network**. If multiple
+   private LAN addresses are active (for example, both hotspot and Wi-Fi), pick
+   the intended one from the **Local network** selector.
+3. Guests with the Catania mobile app scan the QR code using **Scan to join a
+   board** (connecting through the native WebSocket client while keeping saved
+   profiles, game history, and haptics on `https://catania.timx.co`). Guests
+   without the app—or using the phone's system camera—open the
+   `http://<lan-ip>:<port>/?multiplayer=1#host=...&secret=...&local=...` link
+   directly in Safari/Chrome; the host serves the bundled standalone web app
+   over HTTP and accepts same-origin `ws://` connections with zero internet.
+4. Only private LAN and loopback IPv4 addresses (`10.0.0.0/8`, `172.16.0.0/12`,
+   `192.168.0.0/16`, `169.254.0.0/16`, `127.0.0.1`) on ports `1024–65535` are
+   accepted for local invitations. On iOS, Local Network permission
+   (`NSLocalNetworkUsageDescription`) and `NSAllowsLocalNetworking` are declared;
+   on Android, the local WebSocket client uses raw sockets with private-IP
+   validation so global cleartext traffic does not need to be enabled.
+
+Because `catania-local-server` contains native Swift and Kotlin code, it takes
+effect in EAS/native builds (`bun run mobile:build:ios` /
+`bun run mobile:build:android`), not in Expo Go. Web/PWA hosts keep using
+PeerJS Cloud signaling.
+
 ## Privacy And Trust
 
 The host screen renders a public projection, and each phone receives only public
