@@ -512,11 +512,14 @@ public final class CataniaLocalServerModule: Module {
         return
       }
       let acceptKey = computeWebSocketAcceptKey(clientKey)
-      let response =
-        "HTTP/1.1 101 Switching Protocols\r\n" +
-        "Upgrade: websocket\r\n" +
-        "Connection: Upgrade\r\n" +
-        "Sec-WebSocket-Accept: \(acceptKey)\r\n\r\n"
+      let response = [
+        "HTTP/1.1 101 Switching Protocols",
+        "Upgrade: websocket",
+        "Connection: Upgrade",
+        "Sec-WebSocket-Accept: \(acceptKey)",
+        "",
+        "",
+      ].joined(separator: "\r\n")
       pendingClients.removeValue(forKey: client.connectionId)
       client.upgraded = true
       serverClients[client.connectionId] = client
@@ -551,15 +554,16 @@ public final class CataniaLocalServerModule: Module {
   private func sendHttpResponseAndCloseOnQueue(_ client: LocalServerClient, status: String, contentType: String, body: Data) {
     pendingClients.removeValue(forKey: client.connectionId)
     client.closed = true
-    var response = Data(
-      (
-        "HTTP/1.1 \(status)\r\n" +
-        "Content-Type: \(contentType)\r\n" +
-        "Content-Length: \(body.count)\r\n" +
-        "Cache-Control: no-store\r\n" +
-        "Connection: close\r\n\r\n"
-      ).utf8
-    )
+    let header = [
+      "HTTP/1.1 \(status)",
+      "Content-Type: \(contentType)",
+      "Content-Length: \(body.count)",
+      "Cache-Control: no-store",
+      "Connection: close",
+      "",
+      "",
+    ].joined(separator: "\r\n")
+    var response = Data(header.utf8)
     response.append(body)
     client.connection.send(content: response, completion: .contentProcessed { _ in
       client.connection.cancel()
